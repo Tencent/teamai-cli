@@ -6957,6 +6957,61 @@ describe('user-scope uninstall and the projects still set up (#1025)', () => {
     expect(await fse.readFile(path.join(app.dir, 'managed-local-mcp.json'), 'utf8')).toBe(records(app.anchor));
   });
 
+  it('home-only uninstall keeps a kept project\'s local-scope MCP servers and git exclude blocks while cleaning stale partitions', async () => {
+    const { homeDir, teamaiHome } = await setupFixture(tmpDir);
+    vi.stubEnv('HOME', homeDir);
+    vi.stubEnv('SHELL', '/bin/zsh');
+    mockAutoDetectInit.mockResolvedValue({ localConfig: null, teamConfig: null });
+
+    const server = { type: 'stdio', command: 'team-tool', args: [] };
+    const records = (key: string): string => JSON.stringify({ [`claude:local:${key}`]: [{ name: 'team-api', hash: entryHash(server) }] });
+    const app = await partition(teamaiHome, 'app', { 'config.yaml': 'scope: project\n' });
+    const stale = await partition(teamaiHome, 'stale', {});
+    for (const root of [app.anchor, stale.anchor]) {
+      execFileSync('git', ['init', '-q'], { cwd: root });
+    }
+    const appExclude = path.join(app.anchor, '.git', 'info', 'exclude');
+    const staleExclude = path.join(stale.anchor, '.git', 'info', 'exclude');
+    const appExcludeInitial = [
+      '# [teamai:delivered:start]',
+      '.claude/skills/team-skill',
+      '# [teamai:delivered:end]',
+      '# [teamai:mcp-exclude:start] project MCP configs holding resolved ${VAR} values',
+      '.mcp.json',
+      '# [teamai:mcp-exclude:end]',
+      '# [teamai:local-agent:start]',
+      '.claude/rules/agent-rule.md',
+      '# [teamai:local-agent:end]',
+      '',
+    ].join('\n');
+    await fse.outputFile(appExclude, appExcludeInitial);
+    await fse.outputFile(staleExclude, '# [teamai:delivered:start]\n.claude/skills/old-skill\n# [teamai:delivered:end]\n');
+    await fse.outputJson(path.join(app.dir, 'state.json'), { gitExcludeFiles: { delivered: [appExclude] } });
+    await fse.outputJson(path.join(stale.dir, 'state.json'), { gitExcludeFiles: { delivered: [staleExclude] } });
+    await fse.outputJson(path.join(teamaiHome, 'local-agent', 'git-exclude.json'), { 'local-agent': [appExclude] });
+    await fse.outputFile(path.join(app.dir, 'managed-local-mcp.json'), records(app.anchor));
+    await fse.outputFile(path.join(stale.dir, 'managed-local-mcp.json'), records(stale.anchor));
+
+    const claudeJson = path.join(homeDir, '.claude.json');
+    await fse.writeJson(claudeJson, { projects: {
+      [app.anchor]: { mcpServers: { 'team-api': server } },
+      [stale.anchor]: { mcpServers: { 'team-api': server } },
+    } });
+
+    await uninstall({ force: true });
+
+    const projects = (await fse.readJson(claudeJson)).projects;
+    expect(projects[app.anchor].mcpServers).toEqual({ 'team-api': server });
+    expect(projects[stale.anchor]?.mcpServers ?? {}).toEqual({});
+    expect(await fse.readFile(path.join(app.dir, 'managed-local-mcp.json'), 'utf8')).toBe(records(app.anchor));
+
+    const appExcludeAfter = await fse.readFile(appExclude, 'utf8');
+    expect(appExcludeAfter).toContain('# [teamai:delivered:start]\n.claude/skills/team-skill\n# [teamai:delivered:end]');
+    expect(appExcludeAfter).toContain('# [teamai:mcp-exclude:start]');
+    expect(appExcludeAfter).not.toContain('# [teamai:local-agent:start]');
+    expect(await fse.readFile(staleExclude, 'utf8')).not.toContain('# [teamai:delivered:start]');
+  });
+
   it('removes the servers of a partition that is not a project from WorkBuddy\'s local scope in .codebuddy.json (#1221)', async () => {
     const { homeDir, teamaiHome } = await userScope();
     const server = { type: 'stdio', command: 'team-tool', args: [] };

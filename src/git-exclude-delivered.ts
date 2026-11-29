@@ -131,15 +131,15 @@ export function deliveredOwner(localConfig: LocalConfig): GitExcludeOwner {
  * block, and projects sharing a tool home each drop only their own lines.
  */
 export function deliveredOwnerElsewhere(localConfig: LocalConfig): GitExcludeOwner {
-  return partitionOwner(localConfig, `${DELIVERED_OWNER}/${partitionId(localConfig)}`);
+  return partitionOwner(localConfig, deliveredElsewhereOwnerName(getDataHome(localConfig)));
 }
 
-/** The partition's 16-hex anchor hash, as its directory name ends (`projectSlug`), else a hash of its path. */
-function partitionId(localConfig: LocalConfig): string {
-  const dataHome = getDataHome(localConfig);
-
-  return /-([0-9a-f]{16})$/.exec(path.basename(dataHome))?.[1]
+/** The `delivered/<id>` git exclude owner name for a project partition's data home. */
+export function deliveredElsewhereOwnerName(dataHome: string): string {
+  const id = /-([0-9a-f]{16})$/.exec(path.basename(dataHome))?.[1]
     ?? createHash('sha256').update(path.resolve(dataHome)).digest('hex').slice(0, 16);
+
+  return `${DELIVERED_OWNER}/${id}`;
 }
 
 function partitionOwner(localConfig: LocalConfig, name: string): GitExcludeOwner {

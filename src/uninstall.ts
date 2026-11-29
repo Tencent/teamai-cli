@@ -3,7 +3,7 @@ import { lstat, readdir, realpath, rename, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { autoDetectInit, loadLocalConfig, loadStateForScope, readConfigFrom, resolveMemberToolRoots, saveLocalConfig, saveLocalConfigForScope, saveStateForScope, UnreadableProjectConfigError, detectProjectConfig } from './config.js';
-import { createDeliveryRecorder, deliveredOwner, deliveredOwnerElsewhere } from './git-exclude-delivered.js';
+import { createDeliveryRecorder, DELIVERED_OWNER, deliveredElsewhereOwnerName, deliveredOwner, deliveredOwnerElsewhere } from './git-exclude-delivered.js';
 import { gitExcludeFile, gitTracks, gitUntracked, MCP_EXCLUDE_OWNER, realFilePath, remove as removeGitExclude, stateHomeRecord, type GitExcludeFileRemoval } from './git-exclude.js';
 import {
   codexTrustPolicy, migrateLegacyManagedHooks, OPENCLAW_TOOLS, reconcileHooks, reconcileTeamHooksForConfig, reportCodexTrust, trustCodexForScope, hasTeamaiHooks, hasUnrecordedTeamHooks, mainCheckoutHookFile, resolveMainCheckoutHooks, selfLocalTeamHookFile,
@@ -2616,22 +2616,33 @@ function sayGitExcludeRemoval(results: GitExcludeFileRemoval[], othersBlock: (ow
   }
 }
 
-/** Where teamai's blocks are when uninstall finds no configuration: exclude files, and the checkouts that read them. */
+/** Where teamai's blocks are when uninstall finds no configuration: exclude files, the checkouts that read them, and the blocks kept projects still own. */
 interface HomeGitExcludeBlocks {
   files: string[];
   roots: string[];
+  keptBlock: (owner: string, excludeFile: string) => boolean;
 }
 
 /**
  * Where teamai's blocks are on a machine whose uninstall finds no
- * configuration: the exclude files every record under `home` names (each
- * project partition's state, the user scope's, the local agent's state home)
- * and those of the checkouts these records know, with every checkout git
- * lists for their repositories. Read before anything deletes the records.
+ * configuration: the exclude files every removed record under `home` names
+ * (each non-kept project partition's state, the user scope's, the local
+ * agent's state home) and those of the checkouts these records know, with
+ * every checkout git lists for their repositories. Partitions in `skip` belong
+ * to projects still set up on this machine (#1025): their own exclude files
+ * are left out, and their blocks stay untouched even in an exclude file shared
+ * with the local agent. Read before anything deletes the records.
  */
-async function planHomeGitExcludeBlocks(home: string): Promise<HomeGitExcludeBlocks> {
+async function planHomeGitExcludeBlocks(home: string, skip: readonly string[] = []): Promise<HomeGitExcludeBlocks> {
   const files = new Set<string>();
   const candidates = new Set<string>();
+  const keptExcludeFiles = new Set<string>();
+  const keptOwners = new Set<string>();
+
+  const recordKeptExclude = async (file: string): Promise<void> => {
+    keptExcludeFiles.add(file);
+    keptExcludeFiles.add(await realFilePath(file));
+  };
 
   try {
     const stateHome = path.join(home, 'local-agent');
@@ -2642,8 +2653,40 @@ async function planHomeGitExcludeBlocks(home: string): Promise<HomeGitExcludeBlo
     for (const root of await localAgentCheckouts()) candidates.add(root);
     const { projectsRootDir, readAnchorFile } = await import('./utils/partition.js');
     const partitions = (await listDirs(projectsRootDir())).map((dir) => path.join(projectsRootDir(), dir));
+    const skipSet = new Set(skip);
 
-    for (const dataHome of [home, ...partitions]) {
+    for (const dataHome of partitions.filter((dir) => skipSet.has(dir))) {
+      keptOwners.add(deliveredElsewhereOwnerName(dataHome));
+
+      const state = await readJson<{ gitExcludeFiles?: Record<string, string[]>; lastPullByWorkspace?: Record<string, { root?: string }> }>(
+        path.join(dataHome, 'state.json'));
+
+      for (const owner of Object.keys(state?.gitExcludeFiles ?? {})) {
+        if (owner.startsWith(`${DELIVERED_OWNER}/`)) keptOwners.add(owner);
+      }
+
+      for (const file of state?.gitExcludeFiles?.[DELIVERED_OWNER] ?? []) await recordKeptExclude(file);
+      const keptRoots = new Set<string>();
+
+      for (const { root } of Object.values(state?.lastPullByWorkspace ?? {})) if (root) keptRoots.add(root);
+      const anchor = await readAnchorFile(dataHome);
+
+      if (anchor) {
+        const { checkoutForRepoAnchor } = await import('./utils/git.js');
+        const checkout = await checkoutForRepoAnchor(anchor);
+
+        if (checkout) keptRoots.add(checkout);
+      }
+
+      for (const root of keptRoots) {
+        if (!await pathExists(root)) continue;
+        const placed = await gitExcludeFile(root);
+
+        if (placed) await recordKeptExclude(placed.excludeFile);
+      }
+    }
+
+    for (const dataHome of [home, ...partitions.filter((dir) => !skipSet.has(dir))]) {
       const state = await readJson<{ gitExcludeFiles?: Record<string, string[]>; lastPullByWorkspace?: Record<string, { root?: string }> }>(
         path.join(dataHome, 'state.json'));
 
@@ -2678,9 +2721,17 @@ async function planHomeGitExcludeBlocks(home: string): Promise<HomeGitExcludeBlo
   }
 
   // `<common dir>/info/exclude`: git lists the checkouts from the common directory.
-  for (const file of files) for (const root of await listWorktrees(path.dirname(path.dirname(file)))) roots.add(root);
+  for (const file of files) {
+    if (keptExcludeFiles.has(await realFilePath(file))) keptExcludeFiles.add(file);
 
-  return { files: [...files], roots: [...roots] };
+    for (const root of await listWorktrees(path.dirname(path.dirname(file)))) roots.add(root);
+  }
+
+  const keptBlock = (owner: string, excludeFile: string): boolean =>
+    keptOwners.has(owner)
+    || ((owner === DELIVERED_OWNER || owner === MCP_EXCLUDE_OWNER) && keptExcludeFiles.has(excludeFile));
+
+  return { files: [...files], roots: [...roots], keptBlock };
 }
 
 /**
@@ -2737,6 +2788,8 @@ async function removeHomeGitExcludeBlocks(blocks: HomeGitExcludeBlocks): Promise
   const results = await removeGitExclude('all', {
     files: blocks.files,
     keep: async ({ owner, line, excludeFile }) => {
+      if (blocks.keptBlock(owner, excludeFile)) return true;
+
       const behind = await modelFilesBehind(line, excludeFile, { roots: blocks.roots, withKey: owner === 'credentials' });
 
       if (behind === null) return true;
@@ -2752,10 +2805,10 @@ async function removeHomeGitExcludeBlocks(blocks: HomeGitExcludeBlocks): Promise
     },
   });
 
-  sayGitExcludeRemoval(results, () => false);
+  sayGitExcludeRemoval(results, blocks.keptBlock);
 
   for (const { excludeFile, kept } of results) {
-    const lines = kept.flatMap((block) => block.lines);
+    const lines = kept.filter((block) => !blocks.keptBlock(block.owner, excludeFile)).flatMap((block) => block.lines);
 
     if (lines.length === 0) continue;
     const files = [...left.get(excludeFile) ?? []];
@@ -4531,15 +4584,16 @@ async function removeHome(home: string, dataHomes: readonly string[], kept: Kept
       return;
     }
 
+    const keptDataHomes = kept.projects.map(({ dataHome }) => dataHome);
     // Read before the teardown and the removal below delete the records naming them (#915).
-    const blocks = await planHomeGitExcludeBlocks(home);
+    const blocks = await planHomeGitExcludeBlocks(home, keptDataHomes);
     // Its record of hooks that could not be removed stays for a retry.
     const { shutdownLocalAgentHttp } = await import('./local-agent.js');
     const shutdown = await shutdownLocalAgentHttp('teamai uninstall');
 
     if (shutdown === 'locked') return;
     // Their records go with the home: a server teamai could not take out keeps it (#915).
-    const mcpLeft = await removeHomeLocalScopeMcpServers();
+    const mcpLeft = await removeHomeLocalScopeMcpServers(keptDataHomes);
     await removeHomeGitExcludeBlocks(blocks);
 
     if (shutdown === 'incomplete') return;
