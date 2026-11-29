@@ -780,6 +780,13 @@ describe('session migrate interactive picker', () => {
     mocks.lineArmed = push; // 等第一次 createInterface
   }
 
+  it('rejects a partial number in the source platform menu', async () => {
+    feedAnswers(['1junk']);
+    await runSession('migrate');
+    expect(process.exitCode).toBe(1);
+    expect(errored.join('\n')).toContain('Invalid selection: 1junk');
+  });
+
   it('pages with n and migrates a session from the second page', async () => {
     // 12 sessions: the picker shows 10, the 11th is reachable only after paging.
     const sessions = Array.from({ length: 12 }, (_, i) =>
