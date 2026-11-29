@@ -144,15 +144,17 @@ describe('push publishes the env files env add leaves in a standalone clone (#88
   });
 
   /** A teammate's commit on the remote, made after this clone was last pulled. */
-  async function teammatePushes(envYaml: string): Promise<void> {
+  async function teammatePushes(envYaml: string | null): Promise<void> {
     const mate = path.join(tmpDir, 'mate');
     await simpleGit().clone(remote, mate);
     const mateGit = simpleGit(mate);
     await mateGit.addConfig('user.email', 'm@t.com');
     await mateGit.addConfig('user.name', 'm');
-    fs.writeFileSync(path.join(mate, 'env', 'env.yaml'), envYaml);
+    const envFile = path.join(mate, 'env', 'env.yaml');
+    if (envYaml === null) fs.unlinkSync(envFile);
+    else fs.writeFileSync(envFile, envYaml);
     await mateGit.add('.');
-    await mateGit.commit('add TEAMMATE_VAR');
+    await mateGit.commit('update team env');
     await mateGit.push('origin', 'main');
   }
 
@@ -184,6 +186,36 @@ describe('push publishes the env files env add leaves in a standalone clone (#88
     expect(errorOutput()).toContain('env/env.yaml');
     expect(await pushBranches(remote)).toEqual([]);
     expect(fs.readFileSync(path.join(teamRepo, 'env', 'env.yaml'), 'utf8')).toContain('value: theirs');
+  });
+
+  it('preserves an upstream variable deletion alongside a local addition', async () => {
+    const { envAdd } = await import('../env-commands.js');
+    const { push } = await import('../push.js');
+    await envAdd('LOCAL_VAR', 'mine', {});
+    await teammatePushes('variables: []\n');
+
+    await push({ all: true });
+
+    expect(process.exitCode).toBe(previousExitCode);
+    const [branch] = await pushBranches(remote);
+    expect(branch).toBeDefined();
+    const pushed = await simpleGit(remote).show([`${branch}:env/env.yaml`]);
+    expect(pushed).toContain('key: LOCAL_VAR');
+    expect(pushed).not.toContain('key: TEAM_VAR');
+  });
+
+  it('refuses to restore an edited env.yaml deleted upstream', async () => {
+    const { envAdd } = await import('../env-commands.js');
+    const { push } = await import('../push.js');
+    await envAdd('TEAM_VAR', 'mine', {});
+    await teammatePushes(null);
+
+    await push({ all: true });
+
+    expect(fs.existsSync(path.join(teamRepo, 'env', 'env.yaml'))).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(errorOutput()).toContain('env/env.yaml (The updated branch deleted the file.)');
+    expect(await pushBranches(remote)).toEqual([]);
   });
 
   it('pushes the env.yaml edit from env add', async () => {

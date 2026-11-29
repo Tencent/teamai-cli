@@ -1710,11 +1710,15 @@ async function pushCore(
 
       try {
         if (envBaseHead !== null && /\.ya?ml$/.test(relativePath)) {
-          const base = await getFileContentAtRev(localConfig.repo.localPath, envBaseHead, relativePath);
-          const current = await getFileContentAtRev(localConfig.repo.localPath, 'HEAD', relativePath);
+          const base = await readFileAtRev(localConfig.repo.localPath, envBaseHead, relativePath);
+          const current = await readFileAtRev(localConfig.repo.localPath, 'HEAD', relativePath);
 
-          if (current !== null && !current.equals(base ?? Buffer.alloc(0))) {
-            content = Buffer.from(mergeEnvFile(base?.toString() ?? null, content.toString(), current.toString()));
+          if ('absent' in current && 'text' in base) throw new Error('The updated branch deleted the file.');
+
+          const baseText = 'text' in base ? base.text : null;
+
+          if ('text' in current && current.text !== baseText) {
+            content = Buffer.from(mergeEnvFile(baseText, content.toString(), current.text));
             pendingEnvFiles.set(relativePath, { content, mode });
           }
         }
