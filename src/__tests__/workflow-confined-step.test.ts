@@ -88,6 +88,16 @@ describe('runConfinedStep', () => {
     expect(ended).toEqual({ kind: 'ran', report: { outcome: 'failed', tool: 'claude', message: expect.stringContaining('which is no longer a JSON file'), failure: { code: 'confined_invalid', message: expect.stringContaining(path.join(dir, 'reply.json')) } } });
   });
 
+  it('fails the step confined_invalid when its reply schema escapes the confined directory via symlink', async () => {
+    const outside = await dirWith(root, 'outside', { 'secret.json': '{"type":"object"}' });
+    const dir = await dirWith(root, 'evidence', {});
+    await fs.symlink(outside, path.join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+
+    const ended = await runConfinedStep({ config, run, secrets: {}, lease: leaseIn(dir, { confined: { dir, level: 'verified', tools: ['claude'], schema: path.join(dir, 'linked', 'secret.json') } }), resolveTool: await fakeClaude('') });
+
+    expect(ended).toEqual({ kind: 'ran', report: { outcome: 'failed', tool: 'claude', message: expect.stringContaining('which is not inside'), failure: { code: 'confined_invalid', message: expect.stringContaining(path.join(dir, 'linked', 'secret.json')) } } });
+  });
+
   it('keeps the output of a tool that failed in the attempt result file, which the failure names', async () => {
     const dir = await dirWith(root, 'evidence', {});
     const resolveTool = await fakeClaude("console.log('rate limited'); process.exit(3);");
