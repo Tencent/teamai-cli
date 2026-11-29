@@ -10,6 +10,7 @@ import { log } from '@teamai/shared/log';
 import { pullLatest, runManifestEdit, pushManifestChange } from './manifest-edit.js';
 import type { GlobalOptions, LocalConfig, TeamaiConfig } from './types.js';
 import { askQuestion, askConfirmation } from './utils/prompt.js';
+import { namespacesNamingNothing, withoutNamespaces } from './namespace-resolver.js';
 
 /**
  * Parse a comma-separated string into a trimmed, non-empty string array.
@@ -538,8 +539,20 @@ export async function rolesUpdate(
         }
 
         if (hasRemoveNs) {
-            const toRemove = new Set(parseNamespaces(options.removeNamespaces!));
-            updatedNamespaces = updatedNamespaces.filter((ns) => !toRemove.has(ns));
+            const toRemove = parseNamespaces(options.removeNamespaces!);
+            const namingNothing = namespacesNamingNothing(updatedNamespaces, toRemove);
+
+            if (namingNothing.length > 0) {
+                log.error(
+                    `Role "${roleId}" has no namespace ${namingNothing.map((name) => `"${name}"`).join(', ')}. `
+                    + `Its namespaces: ${updatedNamespaces.join(', ')}. Nothing was changed.`,
+                );
+                process.exitCode = 1;
+
+                return;
+            }
+
+            updatedNamespaces = withoutNamespaces(updatedNamespaces, toRemove);
         }
 
         if (updatedNamespaces.length === 0) {

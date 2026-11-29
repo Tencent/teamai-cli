@@ -215,6 +215,26 @@ describe('roles admin — the exit code of a refusal', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('update: 1 when --remove-namespaces names no namespace of the role, instead of reporting a change that did not happen', async () => {
+    await writeManifest(['hai'], ['common', 'hai']);
+
+    await rolesUpdate('hai', { removeNamespaces: 'ghost' });
+
+    expect(errors()).toContain('Role "hai" has no namespace "ghost"');
+    expect(process.exitCode).toBe(1);
+    expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
+  });
+
+  it('update: removes a namespace named in another case, as a declaration matches its directory', async () => {
+    await writeManifest(['hai'], ['common', 'hai']);
+
+    await rolesUpdate('hai', { removeNamespaces: 'HAI' });
+
+    expect(process.exitCode).toBe(0);
+    const roles = YAML.parse(await fse.readFile(manifestPath(), 'utf8')).roles;
+    expect(roles[0].resources.skills).toEqual(['common']);
+  });
+
   it('stays 0 when the change goes through', async () => {
     await writeManifest(['hai']);
 

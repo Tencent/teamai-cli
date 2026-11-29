@@ -39,6 +39,24 @@ export function isActiveNamespace(active: readonly string[], namespace: string):
 }
 
 /**
+ * The entries of `requested` that name none of `namespaces`, by the rule
+ * `isActiveNamespace` applies. A namespace command refuses these instead of
+ * reporting a change it did not make: an admin who typos
+ * `--remove-namespaces` otherwise reads success while the role or project keeps
+ * the namespace, and its resources stay delivered.
+ */
+export function namespacesNamingNothing(namespaces: readonly string[], requested: readonly string[]): string[] {
+  return requested.filter((name) => !isActiveNamespace(namespaces, name));
+}
+
+/** `namespaces` without the entries `remove` names exactly or case-folded, as `isActiveNamespace` matches them. */
+export function withoutNamespaces(namespaces: readonly string[], remove: readonly string[]): string[] {
+  const folded = new Set(remove.map(caseFoldKey));
+
+  return namespaces.filter((namespace) => !remove.includes(namespace) && !folded.has(caseFoldKey(namespace)));
+}
+
+/**
  * The position of `namespace` in `active`, 1-based, or 0 when it is not active.
  * The root has no namespace and ranks 0.
  *
