@@ -152,6 +152,18 @@ describe('roles admin — the exit code of a refusal', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('add: writes each namespace once when --namespaces repeats one, as projects add does', async () => {
+    await writeManifest(['hai']);
+
+    await rolesAdd('qa', { namespaces: 'qa,common,qa' });
+
+    expect(process.exitCode).toBe(0);
+    const qa = YAML.parse(await fse.readFile(manifestPath(), 'utf8')).roles[1];
+    expect(qa.resources.skills).toEqual(['qa', 'common']);
+    expect(qa.resources.knowledge).toEqual(['qa', 'common']);
+    expect(qa.resources.agents).toEqual(['qa', 'common']);
+  });
+
   it('remove: 1 when the manifest cannot be read', async () => {
     await fse.ensureDir(path.dirname(manifestPath()));
     await fse.writeFile(manifestPath(), 'version: 1\nroles: [\n');
