@@ -15,10 +15,12 @@ import { askQuestion, askConfirmation } from './utils/prompt.js';
  * Parse a comma-separated string into a trimmed, non-empty string array.
  */
 function parseNamespaces(input: string): string[] {
-    return input
+    // A repeated name is kept once, as `projects add --namespaces` does: two
+    // identical entries in a role's resource lists say nothing new.
+    return [...new Set(input
         .split(',')
         .map((s) => s.trim())
-        .filter(Boolean);
+        .filter(Boolean))];
 }
 
 // ─── roles init ─────────────────────────────────────────
