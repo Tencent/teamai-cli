@@ -33,7 +33,7 @@ import {
   deliveredDocFiles, describeLinkedDocsRoot, isLinkedDocsRoot, isTeamDocsDirectory, keepDocsSearchWhitelist, listStaleDocDirectories, membersDocs,
   resolveDesiredDocs, resolveDocsDestination,
 } from './resources/docs.js';
-import { ResourceHandler } from './resources/base.js';
+import { isSafeTombstoneName, ResourceHandler } from './resources/base.js';
 import { codexSkillsSplit, mayDeleteSkillCopy, readsCodexSharedSkills, skillOrigin } from './resources/skills.js';
 import { TeamSkillSource } from './resources/team-skill-source.js';
 import { installOf, locate, locatingOnce, ownOf, SHARED_AGENT_SKILLS_PATH, toolPathUnder, writable, writesOf, type Install } from './locate.js';
@@ -730,6 +730,12 @@ function tombstoneExtensions(type: ResourceType, tool: string): readonly string[
   return [''];
 }
 
+function isStrictDescendant(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
 /**
  * Delete the local copies of every resource the team has tombstoned.
  *
@@ -821,6 +827,8 @@ async function cleanupTombstonedResources(
       for (const stem of flatStems) {
         const localPath = path.join(typeDir, `${stem}${ruleFileExtensionForTool(tool)}`);
 
+        if (!isStrictDescendant(typeDir, localPath)) continue;
+
         if (ledger.previous?.[localPath] === undefined || !await pathExists(localPath)) continue;
 
         if (await judgeRemoval(ledger.previous, localPath) !== 'remove') {
@@ -835,8 +843,12 @@ async function cleanupTombstonedResources(
       }
 
       for (const name of tombstones) {
+        if (!isSafeTombstoneName(name, type)) continue;
+
         for (const extension of tombstoneExtensions(type, tool)) {
           const localPath = path.join(typeDir, `${name}${extension}`);
+
+          if (!isStrictDescendant(typeDir, localPath)) continue;
 
           if (!await pathExists(localPath)) continue;
 
