@@ -198,6 +198,12 @@ export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> 
     const cwd = process.cwd();
     const { idArg, apply, reject, allApply, maxRisk = 'medium', json: jsonMode, dryRun = false } = opts;
 
+    // Rejecting wins over applying in the branches below, so a call that asks
+    // for both would silently discard the item it was told to apply.
+    if (apply && reject) {
+        throw new Error('--apply and --reject cannot be combined');
+    }
+
     // ── all-apply 模式 ────────────────────────────────────
     if (allApply) {
         if (maxRisk !== 'high' && maxRisk !== 'medium' && maxRisk !== 'low') {
