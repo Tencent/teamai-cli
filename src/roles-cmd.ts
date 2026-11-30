@@ -304,7 +304,7 @@ export async function rolesSet(
     }
 
     // Validate additional roles
-    const additionalRoles = (options.add ?? []).filter((id) => id !== primaryRole);
+    const additionalRoles = [...new Set((options.add ?? []).filter((id) => id !== primaryRole))];
 
     for (const id of additionalRoles) {
         if (!validIds.has(id)) {
