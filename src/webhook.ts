@@ -180,8 +180,15 @@ export async function testWebhook(url?: string, options: { dryRun?: boolean } = 
     return;
   }
 
-  if (endpoints.length === 0) {
+  if (config.endpoints.length === 0) {
     log.warn('No webhook endpoints configured.');
+
+    return;
+  }
+
+  if (endpoints.length === 0) {
+    log.error(`No webhook endpoint matches ${url}.`);
+    process.exitCode = 1;
 
     return;
   }
