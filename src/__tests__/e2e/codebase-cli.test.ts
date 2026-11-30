@@ -69,6 +69,12 @@ describe('teamai codebase: teamai import extracts, codebase maintains', () => {
     expect(extract.output).toContain("unknown option '--extract'");
   });
 
+  it('refuses a --severity value that is not a level instead of quietly showing everything', async () => {
+    const result = await runCLI(['codebase', '--lint', '--severity', 'urgent']);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("option '--severity <level>' argument 'urgent' is invalid");
+  });
+
   it('import --dir --output writes <output>/teamwiki and nothing into the source', async () => {
     const { parent, dir } = makeSource('slice360');
     const output = path.join(parent, 'out');
