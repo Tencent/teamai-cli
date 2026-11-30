@@ -52,7 +52,7 @@ async function promptSelect(question: string, options: string[]): Promise<string
   const ans = await ask('Select (number or name): ');
 
   if (!ans) throw new Error('Selection cancelled');
-  const num = parseInt(ans, 10);
+  const num = /^[0-9]+$/.test(ans.trim()) ? Number(ans) : NaN;
 
   if (!Number.isNaN(num) && num >= 1 && num <= options.length) {
     return options[num - 1];
