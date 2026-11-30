@@ -87,6 +87,26 @@ describe('review-cmd', () => {
         expect(removePendingReview).not.toHaveBeenCalled();
     });
 
+    it('fails when the id names no pending item, whatever the mode', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+
+        await expect(reviewCmd({ idArg: 'missing', reject: true })).resolves.toBe(1);
+        await expect(reviewCmd({ idArg: 'missing', json: true })).resolves.toBe(1);
+        await expect(reviewCmd({ idArg: 'missing', apply: true })).resolves.toBe(1);
+        expect(removePendingReview).not.toHaveBeenCalled();
+    });
+
+    it('fails a reject that removed nothing', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([makeItem()]);
+        (removePendingReview as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+
+        await expect(reviewCmd({ idArg: 'abc123def456', reject: true, json: true })).resolves.toBe(1);
+
+        const output = consoleSpy.mock.calls.map((call) => call[0]).find((line) => typeof line === 'string' && line.startsWith('{'));
+
+        expect(JSON.parse(output as string)).toMatchObject({ ok: false, action: 'reject', id: 'abc123def456' });
+    });
+
     // ── list 模式 ─────────────────────────────────────────
 
     it('无 args → list 调用 loadPendingReview', async () => {
