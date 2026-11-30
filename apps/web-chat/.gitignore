@@ -1,0 +1,4 @@
+# The saved provider config holds the API key; it must never be committed.
+data/
+node_modules/
+dist/

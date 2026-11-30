@@ -16,6 +16,8 @@
     ".pi/**",
     ".roo/**",
     ".windsurf/**",
+    // Standalone apps with their own toolchains under apps/, not part of the CLI source tree.
+    "apps/**",
     // Vendored unchanged from anti-slop, and linted there.
     "oxlint-plugin-teamai/anti-slop/rules/**",
     "oxlint-plugin-teamai/anti-slop/shared/**",
