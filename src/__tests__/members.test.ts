@@ -313,12 +313,14 @@ describe('listMembers', () => {
 
   it('should warn on invalid member YAML files', async () => {
     await writeReportsMember('broken.yaml', '{{broken yaml [[[');
+    await writeReportsMember('empty.yaml', '');
 
     mockRequireInit(cloneDir, 'other');
 
     await listMembers({});
 
     expect(log.warn).toHaveBeenCalledWith('Invalid member file: broken.yaml');
+    expect(log.warn).toHaveBeenCalledWith('Invalid member file: empty.yaml');
   });
 
   it('should handle legacy YAML with extra role field gracefully', async () => {
