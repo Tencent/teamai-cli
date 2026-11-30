@@ -2283,14 +2283,14 @@ const maintenanceCmd = recallCmd
   .command('maintenance')
   .description('Automatic maintenance of team knowledge base')
   .option('--prune', 'Remove low-confidence learnings')
-  .option('--threshold <n>', 'Confidence threshold for pruning (default 0.15)', (value) => {
+  .option('--threshold <n>', 'With --prune: the confidence below which a learning is pruned (default 0.15)', (value) => {
     const threshold = value.trim() === '' ? NaN : Number(value);
 
     if (!Number.isFinite(threshold)) throw new Error('--threshold must be a finite number');
 
     return threshold;
   })
-  .option('--archive', 'Move to archive/ instead of deleting')
+  .option('--archive', 'With --prune: move the learning to archive/ instead of deleting it')
   .option('--confidence-writeback', 'Update frontmatter confidence scores')
   .option('--update-quality', 'Find stale docs/rules/skills and write a .draft.md update beside each: starts the default workflow teamai-draft-learning-updates on the driver workflows.driver names, else local, prints what it drafted, and exits 1 when an entry could not be drafted. --dry-run only lists the entries')
   .option('--json', 'With --update-quality: print the run\'s JSON envelope instead of its text')
@@ -2301,8 +2301,33 @@ const maintenanceCmd = recallCmd
     // actions do (#900).
     const cmdOpts = { ...program.opts<GlobalOptions>(), ...localOpts };
 
-    if (!cmdOpts.confidenceWriteback && !cmdOpts.prune && !cmdOpts.updateQuality) {
+    const modes = [
+      cmdOpts.prune ? '--prune' : undefined,
+      cmdOpts.confidenceWriteback ? '--confidence-writeback' : undefined,
+      cmdOpts.updateQuality ? '--update-quality' : undefined,
+    ].filter((mode): mode is string => mode !== undefined);
+
+    if (modes.length !== 1) {
+      log.error(modes.length === 0
+        ? 'Pass one of --prune, --confidence-writeback or --update-quality: each is a maintenance run of its own.'
+        : `${modes.join(' and ')} are separate maintenance runs, so pass one of --prune, --confidence-writeback or --update-quality.`);
       log.info('Usage: teamai recall maintenance --prune | --confidence-writeback | --update-quality');
+      process.exitCode = 1;
+
+      return;
+    }
+
+    // A flag that only tunes another mode used to be dropped here, so the run
+    // did what the mode does and reported success for an option nobody read.
+    const misplaced = [
+      { flag: '--threshold', mode: '--prune', given: cmdOpts.prune ? undefined : cmdOpts.threshold },
+      { flag: '--archive', mode: '--prune', given: cmdOpts.prune ? undefined : cmdOpts.archive },
+      { flag: '--json', mode: '--update-quality', given: cmdOpts.updateQuality ? undefined : cmdOpts.json },
+    ].find((option) => option.given !== undefined && option.given !== false);
+
+    if (misplaced) {
+      log.error(`${misplaced.flag} belongs to ${misplaced.mode}, so pass them together.`);
+      process.exitCode = 1;
 
       return;
     }
