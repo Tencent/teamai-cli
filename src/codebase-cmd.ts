@@ -135,6 +135,22 @@ export async function codebaseCmd(opts: CodebaseCmdOptions): Promise<void> {
     }
 
     if (!opts.lint && !opts.reconcile && !opts.deepEnrich) {
+        const candidates: Array<[string, unknown]> = [
+            ['--json', opts.json],
+            ['--severity', opts.severity],
+            ['--output', opts.output],
+            ['--project', opts.project],
+        ];
+
+        const flags = candidates.flatMap(([flag, given]) => given === undefined || given === false ? [] : [flag]);
+
+        if (flags.length > 0) {
+            log.error(`invalid_arguments: ${flags.join(', ')} ${flags.length === 1 ? 'needs' : 'need'} a mode: --lint, --reconcile, --deep-enrich or --status.`);
+            process.exitCode = 1;
+
+            return;
+        }
+
         console.log('teamai codebase — team codebase knowledge management');
         console.log('');
         console.log('Usage:');
