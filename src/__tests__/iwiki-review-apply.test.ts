@@ -92,9 +92,10 @@ describe('iwiki review apply 闭环 e2e', () => {
     let originalCwd: string;
 
     beforeEach(async () => {
-        cwd = await makeWorkdir();
         originalCwd = process.cwd();
-        process.chdir(cwd);
+        process.chdir(await makeWorkdir());
+        // The CLI resolves targets from process.cwd(), which can canonicalize symlinked temp paths on macOS.
+        cwd = process.cwd();
         vi.clearAllMocks();
     });
 
