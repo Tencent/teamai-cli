@@ -9,7 +9,7 @@ import { type JsonValue, JsonObjectSchema } from '@teamai/shared/json';
 import { SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
 import type { TeamaiInit } from './config.js';
 import { log } from '@teamai/shared/log';
-import { remotesMatch } from './utils/git.js';
+import { normalizeRepoUrlForCompare, remotesMatch } from './utils/git.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
 import { shellQuoteValue } from './utils/shell-profile.js';
 import { copyRegularTree, moveRegularTree, readRegularFile } from '@teamai/shared/regular-file';
@@ -302,6 +302,13 @@ export async function localCheckoutSlug(opts: { sourceDir: string; slug: string;
         + 'remove it and import again; otherwise import this checkout from a directory with another name.');
     }
 
+    if (published?.kind === 'remote' && !remotesMatch(published.repoUrl, repoUrl)) {
+      // Two different repositories can flatten to one slug (a nested GitLab
+      // group and a flat owner with the same hyphenated name). Keep the first
+      // one's evidence and publish this checkout under a repository-keyed slug.
+      return remoteRepoSlug({ slug, repoUrl, wikiRoot });
+    }
+
     return slug;
   }
 
@@ -339,6 +346,51 @@ async function suffixedSlugs(sourceDir: string, slug: string): Promise<string[]>
   const digest = createHash('sha256').update(await fs.realpath(sourceDir)).digest('hex');
 
   return [`${slug}-${digest.slice(0, 8)}`, `${slug}-${digest}`];
+}
+
+/**
+ * The slug a remote repository publishes under, when another repository already holds the canonical one.
+ *
+ * `getRepoSlug` flattens a nested owner to `group-subgroup`, which is also the
+ * spelling of a flat owner named `group-subgroup`: both `gitlab/group/subgroup/repo`
+ * and `gitlab/group-subgroup/repo` ask for `gitlab__group-subgroup__repo`. The
+ * second import then refuses to replace the first one's evidence. Keep the
+ * canonical slug where it is free or already belongs to this repository, and
+ * publish the collision under `<slug>-<hash8(normalized repo URL)>`, then the
+ * full digest. Keying the suffix on repository identity (not local path) means
+ * the same repository keeps its slug from any checkout, just like a `--dir`
+ * checkout with an origin keeps the suffix it published under before (#1422).
+ */
+export async function remoteRepoSlug(opts: { slug: string; repoUrl: string; wikiRoot: string; quiet?: boolean }): Promise<string> {
+  const { slug, repoUrl, wikiRoot, quiet } = opts;
+  const canonical = await readCodebaseSource(path.join(wikiRoot, 'evidence', 'code', slug));
+
+  if (!canonical || canonical.kind !== 'remote' || remotesMatch(canonical.repoUrl, repoUrl)) return slug;
+
+  const digest = createHash('sha256').update(normalizeRepoUrlForCompare(repoUrl)).digest('hex');
+
+  for (const candidate of [`${slug}-${digest.slice(0, 8)}`, `${slug}-${digest}`]) {
+    const candidateDir = path.join(wikiRoot, 'evidence', 'code', candidate);
+    const occupant = await readCodebaseSource(candidateDir);
+
+    if (occupant && (occupant.kind !== 'remote' || !remotesMatch(occupant.repoUrl, repoUrl))) continue;
+
+    // Already published under the suffix: keep the same slug without warning
+    // on every later import.
+    if (await fs.pathExists(candidateDir)) return candidate;
+
+    if (!quiet) {
+      log.warn(`teamwiki/evidence/code/${slug}/ holds the evidence of ${describeSource(canonical)}, and this repository is `
+        + `${repoUrl}. Not replacing it: published under teamwiki/evidence/code/${candidate}/ instead. `
+        + `If ${slug} is the older name of this repository, move any curated docs you want to keep from it `
+        + 'and change any resources.wiki entry that means this repository to the new slug.');
+    }
+
+    return candidate;
+  }
+
+  throw new Error(`teamwiki/evidence/code/${slug}/ and both of its repository-suffixed slugs hold evidence of other `
+    + 'repositories. Not replacing them.');
 }
 
 /**

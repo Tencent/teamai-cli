@@ -299,6 +299,7 @@ async function updateTeamwiki(team: TeamaiInit, drafts: readonly RunDraft[]): Pr
   if (mrUrlsByRepo.size === 0) return;
   const { ImportFromRepo } = await import('./import-from-repo.js');
   const { repoSlugForUrl } = await import('./import-repo.js');
+  const { remoteRepoSlug } = await import('./import-codebase.js');
   const { pathExists } = await import('./utils/fs.js');
   let isUpdated = false;
 
@@ -307,7 +308,7 @@ async function updateTeamwiki(team: TeamaiInit, drafts: readonly RunDraft[]): Pr
     const { exitCode } = process;
 
     try {
-      const slug = repoSlugForUrl(repoUrl);
+      const slug = await remoteRepoSlug({ slug: repoSlugForUrl(repoUrl), repoUrl, wikiRoot: teamwikiRoot, quiet: true });
 
       if (!(await pathExists(path.join(teamwikiRoot, 'evidence', 'code', slug)))) {
         log.info(`Incremental teamwiki update skipped: no existing evidence for ${slug}`);
