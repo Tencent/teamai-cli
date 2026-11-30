@@ -382,8 +382,7 @@ export async function remoteRepoSlug(opts: { slug: string; repoUrl: string; wiki
     if (!quiet) {
       log.warn(`teamwiki/evidence/code/${slug}/ holds the evidence of ${describeSource(canonical)}, and this repository is `
         + `${repoUrl}. Not replacing it: published under teamwiki/evidence/code/${candidate}/ instead. `
-        + `If ${slug} is the older name of this repository, move any curated docs you want to keep from it `
-        + 'and change any resources.wiki entry that means this repository to the new slug.');
+        + `If a resources.wiki entry was meant to name this repository, change its ${slug} to ${candidate}.`);
     }
 
     return candidate;
