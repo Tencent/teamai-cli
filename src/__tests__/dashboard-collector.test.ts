@@ -1728,8 +1728,10 @@ describe('local request log', () => {
 
   it('keeps the cost Pi reported for each request', async () => {
     const transcriptPath = path.join(tmpDir, 'pi-session.jsonl');
+    // Within the request log's 90-day retention window: a fixed date falls out of it as the clock passes it.
+    const timestamp = new Date(Date.now() - 60_000).toISOString();
     fs.writeFileSync(transcriptPath, JSON.stringify({
-      type: 'message', id: '8b1d4e6a', timestamp: '2026-09-01T15:01:51.019Z',
+      type: 'message', id: '8b1d4e6a', timestamp,
       message: { role: 'assistant', provider: 'openai-codex', model: 'gpt-5.6-sol', usage: { input: 2_039, output: 921, cacheRead: 87_808, cacheWrite: 0, cost: { total: 0.0616992 } } },
     }) + '\n');
 
