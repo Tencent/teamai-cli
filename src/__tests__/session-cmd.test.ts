@@ -799,6 +799,18 @@ describe('session migrate batch limit', () => {
   });
 });
 
+describe('session migrate of a missing session', () => {
+  it('fails when a named session id is absent from an empty source', async () => {
+    fakeAdapter([]);
+    mocks.adaptersByPlatform['tgtplat'] = { platform: 'tgtplat' };
+
+    await runSession('migrate', 'gone-1', '-s', 'fakeplat', '-t', 'tgtplat', '--cwd', '/run/dir');
+
+    expect(process.exitCode).toBe(1);
+    expect(errored.join('\n')).toContain('No fakeplat session gone-1 in /run/dir.');
+  });
+});
+
 describe('session migrate interactive picker', () => {
   /**
    * 预先把答案排进 ask() 的队列。
