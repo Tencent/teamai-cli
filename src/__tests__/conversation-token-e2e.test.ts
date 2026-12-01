@@ -72,32 +72,48 @@ async function runHook(payload: Record<string, unknown>, tool = 'claude'): Promi
 }
 
 /**
+ * A day inside the request log's 90-day retention window, at the given UTC time.
+ * The window moves with the clock, so a fixed calendar date falls out of it as
+ * the clock passes it and the record is pruned before the assertion reads it back.
+ */
+function daysAgoUtc(days: number, hour: number, minute: number): string {
+  const d = new Date(Date.now() - days * 86_400_000);
+  d.setUTCHours(hour, minute, 0, 0);
+  return d.toISOString();
+}
+
+/**
  * Write a transcript that mirrors the real Claude Code schema, including the
  * quirk that a single assistant turn (one message.id) is split across multiple
  * content-block lines that each repeat the SAME usage object.
+ *
+ * The two turns sit on separate days of the window, so the daily breakdown below
+ * still has two buckets to tell apart.
  */
-function writeTranscript(): string {
+function writeTranscript(): { transcriptPath: string; days: [string, string] } {
   const p = path.join(tmpDir, 'transcript.jsonl');
   const usage1 = { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 200 };
   const usage2 = { input_tokens: 20, output_tokens: 80, cache_read_input_tokens: 1500, cache_creation_input_tokens: 0 };
+  const turnOne = daysAgoUtc(2, 23, 59);
+  const turnTwo = daysAgoUtc(1, 0, 1);
   const lines = [
     JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'create hello.txt' }] } }),
     // Turn 1: one message id, two content-block lines (text + tool_use), same usage repeated.
-    JSON.stringify({ type: 'assistant', timestamp: '2026-09-01T23:59:00Z', message: { id: 'msg_A', model: 'claude-sonnet-5', usage: usage1, content: [{ type: 'text', text: 'sure' }] } }),
-    JSON.stringify({ type: 'assistant', timestamp: '2026-09-01T23:59:00Z', message: { id: 'msg_A', model: 'claude-sonnet-5', usage: usage1, content: [{ type: 'tool_use', id: 'toolu_1', name: 'Write' }] } }),
+    JSON.stringify({ type: 'assistant', timestamp: turnOne, message: { id: 'msg_A', model: 'claude-sonnet-5', usage: usage1, content: [{ type: 'text', text: 'sure' }] } }),
+    JSON.stringify({ type: 'assistant', timestamp: turnOne, message: { id: 'msg_A', model: 'claude-sonnet-5', usage: usage1, content: [{ type: 'tool_use', id: 'toolu_1', name: 'Write' }] } }),
     JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] } }),
     // Turn 2: different message id.
-    JSON.stringify({ type: 'assistant', timestamp: '2026-09-02T00:01:00Z', message: { id: 'msg_B', model: 'claude-sonnet-5', usage: usage2, content: [{ type: 'text', text: 'done' }] } }),
+    JSON.stringify({ type: 'assistant', timestamp: turnTwo, message: { id: 'msg_B', model: 'claude-sonnet-5', usage: usage2, content: [{ type: 'text', text: 'done' }] } }),
   ];
   fs.writeFileSync(p, lines.join('\n') + '\n');
-  return p;
+  return { transcriptPath: p, days: [turnOne.slice(0, 10), turnTwo.slice(0, 10)] };
 }
 
 describe('conversation + token metric — end to end', () => {
   it('captures prompt count + deduped token usage through the full pipeline', async () => {
     const sessionId = 'ct-e2e-1';
     const cwd = '/home/jeff/project';
-    const transcriptPath = writeTranscript();
+    const { transcriptPath, days } = writeTranscript();
 
     // A realistic hook sequence: two human turns, one tool use, then stop.
     await runHook({ hook_event_name: 'SessionStart', session_id: sessionId, cwd });
@@ -113,8 +129,8 @@ describe('conversation + token metric — end to end', () => {
     expect(stopEvent.tokens).toEqual({ input: 120, output: 130, cacheRead: 2500, cacheCreation: 200 });
     expect(stopEvent.requestMetrics).toMatchObject({ pricedRequests: 2, priceVersion: PRICE_CATALOG_VERSION });
     expect(stopEvent.requestDaily).toMatchObject({
-      '2026-09-01': { pricedRequests: 1 },
-      '2026-09-02': { pricedRequests: 1 },
+      [days[0]]: { pricedRequests: 1 },
+      [days[1]]: { pricedRequests: 1 },
     });
     const requestLines = fs.readFileSync(path.join(tmpDir, '.teamai', 'dashboard', 'requests.jsonl'), 'utf-8').trim().split('\n');
     expect(requestLines).toHaveLength(2);
