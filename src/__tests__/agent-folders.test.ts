@@ -15,6 +15,7 @@ vi.mock('@teamai/shared/log', () => ({
 
 import { AgentsHandler } from '../resources/agents.js';
 import { filterAgentsByNamespaces } from '../resources/desired.js';
+import { openLedger, type DeliveryLedger } from '../resources/delivered-copies.js';
 import { log } from '@teamai/shared/log';
 import { resetWarnOnce } from '../utils/warn-once.js';
 import { LocalConfigSchema, TeamaiConfigSchema, type LocalConfig, type TeamaiConfig } from '../types.js';
@@ -32,10 +33,10 @@ describe('agent folders', () => {
   const home = (...parts: string[]) => path.join(homeDir, ...parts);
   const forward = (file: string) => file.split(path.sep).join('/');
 
-  const pullAgents = async (config: LocalConfig = localConfig): Promise<void> => {
+  const pullAgents = async (config: LocalConfig = localConfig, ledger?: DeliveryLedger): Promise<void> => {
     const handler = new AgentsHandler();
 
-    for (const item of await handler.scanTeamForPull(teamConfig, config)) await handler.pullItem(item, teamConfig, config);
+    for (const item of await handler.scanTeamForPull(teamConfig, config)) await handler.pullItem(item, teamConfig, config, ledger);
   };
 
   beforeEach(async () => {
@@ -128,6 +129,19 @@ describe('agent folders', () => {
     await fse.appendFile(home('.claude', 'agents', 'reviewer.md'), 'An edit.\n');
 
     expect(await new AgentsHandler().scanLocalForPush(teamConfig, localConfig)).toEqual([]);
+  });
+
+  it('records the team folder a kept agent folder copy is edited in, not a push target', async () => {
+    const first = openLedger({});
+    await pullAgents(localConfig, first);
+    await fse.appendFile(home('.claude', 'agents', 'reviewer.md'), 'An edit.\n');
+
+    const second = openLedger(first.hashes);
+    await pullAgents(localConfig, second);
+
+    expect(second.kept).toEqual([
+      { dest: home('.claude', 'agents', 'reviewer.md'), teamRelPath: 'agents/reviewer/AGENT.md', teamChanged: false, editAt: 'agents/reviewer/' },
+    ]);
   });
 });
 

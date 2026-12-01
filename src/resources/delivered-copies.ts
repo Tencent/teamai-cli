@@ -68,7 +68,8 @@ export interface DeliveryLedger {
   readonly previous: DeliveredHashes | undefined;
   /** What the pull leaves on record: `previous` with its writes and removals applied. */
   readonly hashes: DeliveredHashes;
-  readonly kept: { dest: string; teamRelPath: string; teamChanged: boolean }[];
+  /** `editAt`: the team folder a change of the copy is made in, for a copy push takes nothing from (an agent or rule folder's). */
+  readonly kept: { dest: string; teamRelPath: string; teamChanged: boolean; editAt?: string }[];
   /** Files with no record that pull left as the member's, and the team resource each holds back (#993). */
   readonly members: { dest: string; teamRelPath: string; link?: true }[];
   /**
@@ -678,11 +679,13 @@ async function overwritesMembersFile(previous: DeliveredHashes, item: ResourceIt
  */
 export async function keepsEditedCopy(ledger: DeliveryLedger, item: ResourceItem, target: DeliveryTarget): Promise<boolean> {
   const verdict = await judgeCopy(ledger.previous, item, target);
+  // Push takes nothing from the copy of an agent or rule folder: the folder is edited in the team repo.
+  const editAt = item.folder === true ? `${path.posix.dirname(item.relativePath)}/` : undefined;
 
   if (verdict.kind === 'write') return false;
 
   if (verdict.kind === 'keep') {
-    ledger.kept.push({ dest: target.dest, teamRelPath: item.relativePath, teamChanged: verdict.teamChanged });
+    ledger.kept.push({ dest: target.dest, teamRelPath: item.relativePath, teamChanged: verdict.teamChanged, ...(editAt === undefined ? {} : { editAt }) });
 
     return true;
   }
@@ -695,7 +698,7 @@ export async function keepsEditedCopy(ledger: DeliveryLedger, item: ResourceItem
   } else if (recordedUnder(ledger.otherRecords, target.dest).length > 0) {
     const next = await nextHashes(ledger.otherRecords, item, target);
     const teamChanged = [...next].some(([file, hash]) => hash !== (ledger.otherRecords[file] ?? null));
-    ledger.kept.push({ dest: target.dest, teamRelPath: item.relativePath, teamChanged });
+    ledger.kept.push({ dest: target.dest, teamRelPath: item.relativePath, teamChanged, ...(editAt === undefined ? {} : { editAt }) });
   } else {
     ledger.members.push({ dest: target.dest, teamRelPath: item.relativePath });
   }
@@ -833,8 +836,10 @@ export async function removeDelivered(ledger: DeliveryLedger | undefined, dest: 
 
 /**
  * Name each copy pull kept, with the step that shares it or takes the team
- * version. The step for an edited copy is `pull --force`: this pull has
- * recorded the team revision, so a plain pull after it would skip the sync.
+ * version. A copy push takes nothing from, an agent or rule folder's, is named
+ * with the team folder to edit instead of a push that would propose nothing.
+ * The step for an edited copy is `pull --force`: this pull has recorded the
+ * team revision, so a plain pull after it would skip the sync.
  * A member's own file holds a team resource back, so a full pull that met one
  * does not count as synced (see the caller), and a plain pull delivers the
  * team version once the file is gone. Returns how many such files it named.
@@ -850,11 +855,25 @@ export function reportKept(ledger: DeliveryLedger, scopeLabel: string): number {
 
   const named = new Set<string>();
 
-  for (const { dest, teamRelPath, teamChanged } of ledger.kept.splice(0)) {
+  for (const { dest, teamRelPath, teamChanged, editAt } of ledger.kept.splice(0)) {
     if (named.has(dest)) continue;
     named.add(dest);
 
-    if (teamChanged) {
+    // A copy push takes nothing from (an agent or rule folder's) is edited in the team repo, so say where rather than
+    // sending the member to a push that proposes nothing.
+    if (editAt !== undefined && teamChanged) {
+      log.warn(
+        `[${scopeLabel}] Kept ${dest}: you changed it, and the version teamai would deploy there (${teamRelPath}) has changed since. `
+        + `Push does not take it from this copy: make the change in ${editAt} in the team repo, `
+        + 'or delete your copy and run `teamai pull --force` to take that version.',
+      );
+    } else if (editAt !== undefined) {
+      log.info(
+        `[${scopeLabel}] Kept ${dest}: you changed it since teamai delivered it. `
+        + `Push does not take it from this copy: make the change in ${editAt} in the team repo, `
+        + 'or delete your copy and run `teamai pull --force` to get the team version back.',
+      );
+    } else if (teamChanged) {
       log.warn(
         // The change may be the team's or the member's own model alias override.
         `[${scopeLabel}] Kept ${dest}: you changed it, and the version teamai would deploy there (${teamRelPath}) has changed since. `
