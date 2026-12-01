@@ -183,6 +183,10 @@ export const tools = {
         localScope: { file: { in: 'codebuddy-config-dir', path: '.codebuddy.json' }, key: 'realpath' },
         reads: [{ base: 'project', firstOf: ['.mcp.json', 'mcp.json'], when: 'cwdOnly', evidence: 'source' }],
       },
+      // Pro's own file in a project, in its root as WorkBuddy has one. Naming it keeps
+      // `locate` from taking Claude's `<root>/.mcp.json`, which Pro reads too, for Pro's
+      // built-in fallback while the team maps nothing for it (#882).
+      retired: { project: ['.workbuddypro/mcp.json'] },
     },
     // `settings.json` took teamai's hook entries on the live install (verified).
     // SubagentStop stays at WorkBuddy's conservative `false` until Pro's engine
