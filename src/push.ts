@@ -2415,6 +2415,34 @@ async function pushCore(
       return;
     }
 
+    // The scan leaves a copy another source installation owns (or a name a source installed with no record) out of a
+    // push; --skill refuses it too, with the same sentence, rather than force a push the scan would never propose
+    // (#1880).
+    let sourceRefusal: string | null = null;
+
+    try {
+      const { skillPushRefusal } = await import('./resources/skills.js');
+      const { getSourcePushQuarantineNames, getSourcePathOwners } = await import('./source.js');
+      const refusal = await skillPushRefusal(path.basename(skillPath), skillPath, {
+        names: await getSourcePushQuarantineNames(localConfig),
+        owners: await getSourcePathOwners(),
+      });
+
+      sourceRefusal = refusal === null ? null : refusal.message;
+    } catch (error) {
+      log.warn(`Skipping skill push because source ownership tracking could not be read safely: ${error instanceof Error ? error.message : String(error)}`);
+      process.exitCode = 2;
+
+      return;
+    }
+
+    if (sourceRefusal !== null) {
+      log.error(sourceRefusal);
+      process.exitCode = 2;
+
+      return;
+    }
+
     // Try to find matching skill from scan results first. --skill selects this
     // copy only: a same-named item from another tool cannot stand in for a
     // requested copy the scan skipped. One copy a workspace delivered for
@@ -2483,6 +2511,20 @@ async function pushCore(
           process.exitCode = 2;
 
           return;
+        }
+
+        // A copy holding a link of the member's is theirs, as pull keeps it and the scan refuses it; --skill must refuse
+        // it too. A new skill of the member's still pushes, with the links left out (#993).
+        if (destination.kind !== 'new') {
+          const { membersLinkAt, describeMembersLink } = await import('./resources/delivered-copies.js');
+          const link = await membersLinkAt(skillPath);
+
+          if (link !== null) {
+            log.error(describeMembersLink(link, `skills/${skillName}`));
+            process.exitCode = 2;
+
+            return;
+          }
         }
 
         const proven = destination.kind === 'team' && destination.proven;
