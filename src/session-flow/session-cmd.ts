@@ -1070,6 +1070,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
       // Previously a checkmark was printed whether or not it existed, so a silent no-op reported success and scripts could not tell whether it took effect.
       if (!deleted) {
         console.log(`\n  · Session not found: ${opts.platform}/${sessionId}, no changes (may have already been deleted)\n`);
+        process.exitCode = 1;
 
         return;
       }

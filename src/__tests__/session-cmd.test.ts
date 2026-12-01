@@ -287,6 +287,8 @@ function fakeAdapter(sessions: Session[], platform = 'fakeplat') {
       if (!s) throw new Error(`session not found: ${filePath ?? sessionId}`);
       return s;
     }),
+    // Rollback returns false when it confirmed nothing was deleted (session does not exist).
+    deleteSession: vi.fn(async (_sessionId: string, _cwd?: string) => false),
   };
   mocks.adaptersByPlatform[platform] = adapter;
   return adapter;
@@ -1653,6 +1655,16 @@ describe('session resume --dry-run', () => {
 });
 
 describe('session rollback', () => {
+  it('fails when the adapter confirms the session does not exist', async () => {
+    const adapter = fakeAdapter([]);
+
+    await runSession('rollback', 's-1', '--platform', 'fakeplat', '--cwd', '/run/dir');
+
+    expect(process.exitCode).toBe(1);
+    expect(adapter.deleteSession).toHaveBeenCalledWith('s-1', '/run/dir');
+    expect(out.join('\n')).toContain('Session not found: fakeplat/s-1');
+  });
+
   it('refuses a session id that is not a single path segment', async () => {
     const outside = path.join(repoRoot, 'outside.jsonl');
     fs.writeFileSync(outside, '{}\n');
