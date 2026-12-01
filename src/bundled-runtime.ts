@@ -129,16 +129,16 @@ function resolveWorkbuddyShell(): string | null {
     _wbShellCache = null;
 
     if (process.platform === 'win32') {
-      const dir = workbuddyVersionDirs('PortableGit')[0];
+      // Newest first, but a version dir whose sh has not been unpacked yet holds
+      // no shell: keep looking past it, as the Node resolver does for its binary.
+      for (const dir of workbuddyVersionDirs('PortableGit')) {
+        const shBin = ['bin', path.join('usr', 'bin')]
+          .map(rel => path.join(dir, rel, 'sh.exe'))
+          .find(file => fs.existsSync(file));
 
-      if (dir) {
-        for (const rel of ['bin', path.join('usr', 'bin')]) {
-          const shBin = path.join(dir, rel, 'sh.exe');
-
-          if (fs.existsSync(shBin)) {
-            _wbShellCache = shBin;
-            break;
-          }
+        if (shBin !== undefined) {
+          _wbShellCache = shBin;
+          break;
         }
       }
     }
