@@ -1940,6 +1940,31 @@ describe('rebuildSessions', () => {
     expect(sessions[0].status).toBe('running');
   });
 
+  it('anchors lastActivity to the surviving slot when a session ends on a collapsed cross-tool pair (#2160)', () => {
+    // A cross-tool duplicate pair is ONE activity observed twice within the
+    // dedup window. The surviving slot keeps the earlier timestamp (dedupe
+    // output stays ascending), so rebuildSessions folds lastActivity from that
+    // anchor — the later carrier must not rewind or fast-forward it — while
+    // the carrier's richer payload still rides on the collapsed slot.
+    const t = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+    const events: DashboardEvent[] = [
+      { type: 'session_start', timestamp: t(-3000), sessionId: 's1', tool: 'claude', cwd: '/proj' },
+      { type: 'tool_use', timestamp: t(-1000), sessionId: 's1', tool: 'claude', toolName: 'Bash' },
+      { type: 'tool_use', timestamp: t(800), sessionId: 's1', tool: 'claude-code', toolName: 'Bash', tokens: { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 } },
+    ];
+    const deduped = dedupeEvents(events);
+
+    // The collapsed slot is the stream's last event, anchored at the earlier time.
+    expect(deduped).toHaveLength(2);
+    expect(deduped[1].timestamp).toBe(events[1].timestamp);
+    expect(deduped[1].tokens).toEqual({ input: 10, output: 5, cacheRead: 0, cacheCreation: 0 });
+
+    const s1 = rebuildSessions(deduped).find((s) => s.sessionId === 's1');
+    expect(s1).toBeDefined();
+    // The later carrier's timestamp must NOT win: one activity, one anchor.
+    expect(s1!.lastActivity).toBe(events[1].timestamp);
+  });
+
   it('captures first prompt as summary', () => {
     const events: DashboardEvent[] = [
       { type: 'session_start', timestamp: now, sessionId: 's1', tool: 'claude', cwd: '/proj' },
