@@ -34,8 +34,11 @@ const SourceManifestFileSchema = z.object({
   language: z.string().optional().catch(undefined),
 }).nullable().catch(null);
 
+/** A git commit hash (short or full SHA-1/SHA-256); excludes flags such as `--output=` and ref expressions. */
+const GIT_COMMIT_SHA_RE = /^[0-9a-f]{4,64}$/i;
+
 /** An MR an import ingested, as source-manifest.json records it. */
-const IngestedMrSchema = z.looseObject({ url: z.string(), headSha: z.string().optional(), at: z.string() });
+const IngestedMrSchema = z.looseObject({ url: z.string(), headSha: z.string().regex(GIT_COMMIT_SHA_RE).optional().catch(undefined), at: z.string() });
 
 /**
  * source-manifest.json, the baseline an import writes beside its evidence. Every reader treats it as untrusted: a
@@ -43,7 +46,7 @@ const IngestedMrSchema = z.looseObject({ url: z.string(), headSha: z.string().op
  */
 export const SourceManifestSchema = z.object({
   version: z.number().optional().catch(undefined),
-  headSha: z.string().optional().catch(undefined),
+  headSha: z.string().regex(GIT_COMMIT_SHA_RE).optional().catch(undefined),
   project: z.unknown().optional(),
   repoUrl: z.string().optional().catch(undefined),
   repoIdentity: z.string().optional().catch(undefined),
@@ -244,8 +247,15 @@ export async function gitDiffNameStatus(
   oldSha: string,
   newSha: string,
 ): Promise<{ added: string[]; changed: string[]; deleted: string[] } | null> {
+  if (!GIT_COMMIT_SHA_RE.test(oldSha) || !GIT_COMMIT_SHA_RE.test(newSha)) return null;
+
   try {
-    const { stdout } = await execFileAsync("git", ["-C", root, "-c", "core.quotePath=false", "diff", "--name-status", "-M", "-C", oldSha, newSha], GIT_EXEC_OPTIONS);
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", root, "-c", "core.quotePath=false", "diff", "--name-status", "-M", "-C", oldSha, newSha, "--"],
+      GIT_EXEC_OPTIONS,
+    );
+
     const added: string[] = [];
     const changed: string[] = [];
     const deleted: string[] = [];

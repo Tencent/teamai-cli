@@ -43,7 +43,7 @@ describe('code-collector git helpers — windowsHide', () => {
   it('starts every git child so it cannot open a console window on Windows', async () => {
     await gitCommit('/repo');
     await isWorkingTreeClean('/repo');
-    await gitDiffNameStatus('/repo', 'old-sha', 'new-sha');
+    await gitDiffNameStatus('/repo', '11111111', '22222222');
 
     // rev-parse HEAD, status --porcelain, diff --name-status
     expect(vi.mocked(execFile).mock.calls.length).toBe(3);
