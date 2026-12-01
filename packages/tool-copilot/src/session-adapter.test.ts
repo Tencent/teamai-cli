@@ -33,13 +33,20 @@ function fixture(version: '0.0.411' | '1.0.107' = '1.0.107', workspaceOnly = fal
     event('user.message', { content: 'Fix the parser', messageId: 'user-1' }, 3),
     event('assistant.message', {
       messageId: 'assistant-1', model: 'gpt-5', content: '',
-      toolRequests: [{ toolCallId: 'call-1', name: 'view', arguments: { path: 'a.ts' } }],
+      toolRequests: [
+        { toolCallId: 'call-1', name: 'view', arguments: { path: 'a.ts' } },
+        { toolCallId: 'call-2', name: 'view', arguments: { path: 'missing.ts' } },
+      ],
     }, 4),
     event('tool.execution_start', { toolCallId: 'call-1', toolName: 'view', arguments: { path: 'a.ts' } }, 5),
     event('tool.execution_complete', {
       toolCallId: 'call-1', success: true, result: { content: 'source', detailedContent: 'ignored' },
     }, 6),
-    event('assistant.message', { messageId: 'assistant-2', content: 'Done', toolRequests: [] }, 7),
+    event('tool.execution_start', { toolCallId: 'call-2', toolName: 'view', arguments: { path: 'missing.ts' } }, 7),
+    event('tool.execution_complete', {
+      toolCallId: 'call-2', success: false, error: { message: 'File not found: missing.ts', code: 'ENOENT' },
+    }, 8),
+    event('assistant.message', { messageId: 'assistant-2', content: 'Done', toolRequests: [] }, 9),
   ];
   fs.writeFileSync(file, `${records.map((record) => JSON.stringify(record)).join('\n')}\n`, 'utf8');
   fs.writeFileSync(path.join(dir, 'workspace.yaml'), `id: ${id}\ncwd: ${JSON.stringify(cwd)}\n`, 'utf8');
@@ -52,14 +59,18 @@ describe('CopilotAdapter', () => {
     const { adapter, cwd, file, id } = fixture(version);
     const [listed] = await adapter.listConversations(cwd);
 
-    expect(listed).toMatchObject({ sessionId: id, title: 'Fix the parser', cwd, filePath: file, messageCount: 4 });
+    expect(listed).toMatchObject({ sessionId: id, title: 'Fix the parser', cwd, filePath: file, messageCount: 5 });
     const session = await adapter.readSession({ sessionId: id, filePath: file });
-    expect(session.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+    expect(session.messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'user', 'assistant']);
     expect(session.messages[1]!.content).toEqual([
       { type: 'tool_call', callId: 'call-1', toolName: 'view', arguments: { path: 'a.ts' } },
+      { type: 'tool_call', callId: 'call-2', toolName: 'view', arguments: { path: 'missing.ts' } },
     ]);
     expect(session.messages[2]!.content).toEqual([
       { type: 'tool_result', callId: 'call-1', content: 'source', isError: false },
+    ]);
+    expect(session.messages[3]!.content).toEqual([
+      { type: 'tool_result', callId: 'call-2', content: 'File not found: missing.ts', isError: true },
     ]);
     expect(session.metadata).toEqual({ model: 'gpt-5', version });
   });
