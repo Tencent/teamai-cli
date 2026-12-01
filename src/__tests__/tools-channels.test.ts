@@ -36,6 +36,7 @@ const BEFORE: {
     'trae-cn': TRAE_RULE_FORMAT,
     codebuddy: CODEBUDDY_RULE_FORMAT,
     workbuddy: CODEBUDDY_RULE_FORMAT,
+    workbuddypro: CODEBUDDY_RULE_FORMAT,
     omp: OMP_RULE_FORMAT,
     agy: AGY_RULE_FORMAT,
   },
@@ -68,7 +69,8 @@ describe('the descriptor\'s channels agree with the tables they replaced', () =>
   });
 
   it('renders agents for the same tools, and for the Trae editions their subagents directory added since', () => {
-    expect([...AGENT_TOOLS].sort()).toEqual([...BEFORE.agentTools, 'trae', 'trae-cn'].sort());
+    // WorkBuddy Pro joined after that snapshot, with the descriptor #2012 added.
+    expect([...AGENT_TOOLS].sort()).toEqual([...BEFORE.agentTools, 'trae', 'trae-cn', 'workbuddypro'].sort());
   });
 
   it('marks the tools earlier releases left hooks and MCP servers for in the default home', () => {

@@ -1074,8 +1074,8 @@ describe('every tool and toolPaths shape keeps its instructions (#945)', () => {
       }
       // OpenClaw is installed where its workspace resolves (#946).
       if (tool === 'openclaw') fs.mkdirSync(path.join(process.env.HOME, '.openclaw', 'workspace'), { recursive: true });
-      // WorkBuddy is installed where its .workbuddy is, whatever its entry maps (#1221).
-      if (tool === 'workbuddy') fs.mkdirSync(path.join(base, '.workbuddy'), { recursive: true });
+      // WorkBuddy and its Pro edition are installed where their own data root is, whatever their entry maps (#1221).
+      if (tool === 'workbuddy' || tool === 'workbuddypro') fs.mkdirSync(path.join(base, `.${tool}`), { recursive: true });
       const teamConfig = TeamaiConfigSchema.parse({ team: 't', repo: 'https://example.invalid/t.git', toolPaths: { [tool]: paths } });
 
       const { targets, hooks, stale } = await resolveInstructionTargets(teamConfig, localConfig);
