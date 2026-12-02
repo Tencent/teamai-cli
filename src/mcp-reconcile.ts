@@ -2348,6 +2348,7 @@ export async function recordedMcpFileEvidence(targets: McpTarget[], owned?: McpO
   // Each target's key read alone: another key's owner proves nothing of it (OpenCode's `mcp` beside `mcpServers`).
   for (const target of targets) {
     const placed = await mcpEntriesByPlacement(target);
+
     const other = unownedServer(owned(target), placed?.keyed.keys() ?? [])
       ?? unownedServer(owned(target, { bare: true }), placed?.bare.keys() ?? []);
 
