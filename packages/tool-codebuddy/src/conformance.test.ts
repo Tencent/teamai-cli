@@ -52,12 +52,13 @@ describeFamily('tool-codebuddy', family, {
       failed: { stdout: fixture('codebuddy-call-failed.json'), message: 'Authentication failed: run `codebuddy login` or set CODEBUDDY_API_KEY.' },
     },
   },
-  transcripts: { codebuddy: codebuddyTranscript, 'codebuddy-ide': codebuddyIdeTranscript, workbuddy: workbuddyTranscript },
+  transcripts: { codebuddy: codebuddyTranscript, 'codebuddy-ide': codebuddyIdeTranscript, workbuddy: workbuddyTranscript, workbuddypro: workbuddyTranscript },
   // CodeBuddy counts both cache buckets inside prompt_tokens: 12000 in, 9000 read and 500 written.
   tokens: { codebuddy: { text: fixture('codebuddy-transcript.jsonl'), tokens: { input: 2500, output: 180, cacheRead: 9000, cacheCreation: 500 } } },
   versions: {
     codebuddy: { command: 'codebuddy', stdout: '2.176.0', version: '2.176.0' },
     'codebuddy-ide': { unrecorded: 'read from /Applications/CodeBuddy.app/Contents/Info.plist, a path a test cannot place' },
     workbuddy: { unrecorded: 'read from /Applications/WorkBuddy.app/Contents/Info.plist, a path a test cannot place' },
+    workbuddypro: { unrecorded: 'read from /Applications/WorkBuddyPro.app/Contents/Info.plist, a path a test cannot place' },
   },
 });
