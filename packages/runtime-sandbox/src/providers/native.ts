@@ -324,7 +324,7 @@ export function nativeProvider({ sandbox, state, env, home }: { sandbox: NativeS
       return new Promise((resolve) => {
         // A process group of its own, so a stop ends the step and whatever it started.
         // Found on the runtime's PATH, never on one the step sets.
-        const child = spawn('/bin/sh', ['-c', LAUNCH, 'sh', pidsOf(id), command, ...args], { cwd: spec.cwd, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe'] });
+        const child = spawn('/bin/sh', ['-c', LAUNCH, 'sh', pidsOf(id), command, ...args], { cwd: spec.cwd, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe'], windowsHide: true });
         const pidFile = child.pid === undefined ? undefined : path.join(pidsOf(id), String(child.pid));
 
         if (pidFile) writeRegularFileSync(pidFile, '');

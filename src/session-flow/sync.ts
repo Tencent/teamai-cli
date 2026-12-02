@@ -150,6 +150,7 @@ export function getGitAuthor(cwd?: string): string {
         encoding: 'utf-8',
         timeout: 3000,
         stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
       });
 
       const val = result.trim();
@@ -180,6 +181,7 @@ export function getRepoIdentity(cwd?: string): string | null {
       encoding: 'utf-8',
       timeout: 3000,
       stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
     }).trim();
 
     if (!raw) return null;
@@ -198,7 +200,7 @@ export function repoIdentitiesOf(url: string, cwd?: string): string[] {
   const identities = [canonicalizeRemote(url)];
 
   try {
-    const rewritten = execFileSync('git', ['ls-remote', '--get-url', url], { cwd: cwd ?? process.cwd(), encoding: 'utf-8', timeout: 3000, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    const rewritten = execFileSync('git', ['ls-remote', '--get-url', url], { cwd: cwd ?? process.cwd(), encoding: 'utf-8', timeout: 3000, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }).trim();
 
     if (rewritten) identities.push(canonicalizeRemote(rewritten));
   } catch {
@@ -1753,6 +1755,7 @@ export class SyncManager {
         stdio: ['pipe', 'pipe', 'pipe'],
         // Untranslated, so the CLI's English output can quote git's reason.
         env: { ...process.env, LANGUAGE: 'en' },
+        windowsHide: true,
       }).trim();
     } catch (e) {
       if (check) throw e;
@@ -1837,7 +1840,7 @@ export class SyncManager {
 
   /** git's exit to `args`, as `git()` returns it, with a git that did not start told apart: for a question its exit code answers. */
   private askGit(args: string[]): GitResult {
-    const ran = spawnSync('git', args, { cwd: this.repoRoot, encoding: 'utf-8', timeout: 30_000, env: { ...process.env, LANGUAGE: 'en' } });
+    const ran = spawnSync('git', args, { cwd: this.repoRoot, encoding: 'utf-8', timeout: 30_000, env: { ...process.env, LANGUAGE: 'en' }, windowsHide: true });
 
     // A git with no pid never started; one stopped at its timeout has one, and a signal for its exit.
     if (ran.error && !ran.pid) return unstartedGit({ cwd: this.repoRoot, error: ran.error, isCwdThere: fs.statSync(this.repoRoot, { throwIfNoEntry: false })?.isDirectory() === true });

@@ -173,7 +173,7 @@ const started: ProcessIdentity[] = [];
  */
 export function runFakeAgent(executable: string, args: readonly string[], prompt: string, { cwd, env = {}, stopAfterOutputMs }: { cwd: string; env?: Readonly<Record<string, string>>; stopAfterOutputMs?: number }): Promise<{ stdout: string; code: number | null }> {
   return new Promise((resolve) => {
-    const child = spawn(executable, args, { cwd, env: { ...process.env, ...env }, detached: true });
+    const child = spawn(executable, args, { cwd, env: { ...process.env, ...env }, detached: true, windowsHide: true });
     const pid = child.pid;
     let stdout = '';
 
