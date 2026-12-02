@@ -82,6 +82,7 @@ packages/            # private npm workspace packages, bundled into teamai-cli b
   <name>/
     package.json     # "name": "@teamai/<name>", "private": true, "exports": { ".": "./src/index.ts" }
     src/             # source, with each test beside its file (index.ts, index.test.ts)
+  provider-*/        # one source-control provider each, over @teamai/provider-core (see docs/dev/adding-a-provider.md)
 ```
 
 `src/` imports a package by its name (`import { ... } from '@teamai/<name>'`), never by a relative path, and never imports a `runtime-*` package except `@teamai/runtime-protocol`, which holds the protocol both sides speak, and `@teamai/runtime-tools`, which runs in teamai's process (its tests may also import `@teamai/runtime-testing`); a package never imports `src/`. `teamai/package-boundaries` checks this. A package is not listed in the root `dependencies`: npm links it through `workspaces`, and tsup bundles it.
