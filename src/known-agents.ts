@@ -128,6 +128,7 @@ export const KNOWN_AGENTS: KnownAgent[] = [
   { id: 'easyclaw', displayName: 'EasyClaw', category: 'lobster', skillsPath: '.easyclaw/skills' },
   { id: 'autoclaw', displayName: 'AutoClaw', category: 'lobster', skillsPath: '.openclaw-autoclaw/skills' },
   { id: 'workbuddy', displayName: 'WorkBuddy', category: 'lobster', skillsPath: '.workbuddy/skills' },
+  { id: 'workbuddypro', displayName: 'WorkBuddy Pro', category: 'lobster', skillsPath: '.workbuddypro/skills' },
 
   // DeepSeek Harness (dsh) — plugin-based agent harness. Its skill-filesystem
   // provider scans user skill roots: ~/.dsh/skills (rank 400) and ~/.agents/skills
