@@ -1,6 +1,6 @@
 import { withFileLock } from './update.js';
 import { homeVariables, TOOL_ORDER, toolInstancesFor } from './tool-registry.js';
-import { envInstanceHome, envToolHome, isSameDirOn, realHost, type EnvToolHome, recordedHomes, reloadToolHomes, rememberToolHome, saveToolHomes, toolHomesPath, type Host } from './tool-home.js';
+import { envInstanceHome, envToolHome, isOmpHomeDir, isSameDirOn, realHost, type EnvToolHome, recordedHomes, reloadToolHomes, rememberToolHome, saveToolHomes, toolHomesPath, type Host } from './tool-home.js';
 import { log } from '@teamai/shared/log';
 import { warnOnce } from './utils/warn-once.js';
 import { errnoCode } from './utils/fs.js';
@@ -57,6 +57,12 @@ export async function nextToolHomes(
 
     if (blank) {
       changes.push({ tool, variable: blank, dir: null, previous: homes[tool] });
+      delete homes[tool];
+      continue;
+    }
+
+    if (by === 'init' && tool === 'pi' && moved === null && homes[tool] !== undefined && isOmpHomeDir(homes[tool], host)) {
+      changes.push({ tool, variable: 'PI_CODING_AGENT_DIR', dir: null, previous: homes[tool] });
       delete homes[tool];
       continue;
     }
