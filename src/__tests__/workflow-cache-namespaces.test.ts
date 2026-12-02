@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as configModule from '../config.js';
 import { syncScorersThenWorkflows } from '../scorers/team-sync.js';
 import type { LocalConfig } from '../types.js';
-import { listCachedWorkflows, loadCachedWorkflow, namespaceConflictOf } from '../workflow/cache.js';
+import { listCachedWorkflows, loadCachedWorkflow, namespaceConflictOf, resolveStart } from '../workflow/cache.js';
 
 const dirs: string[] = [];
 
@@ -236,6 +237,19 @@ projects:
     // Conflicted workflow must be dropped from cache
     const loaded = await loadCachedWorkflow(config, 'deploy');
     expect(loaded).toBeNull();
+
+    const user = testConfig();
+    user.scope = 'user';
+    const commitUser = initializeGit(user.repo.localPath);
+    fs.writeFileSync(path.join(user.repo.localPath, 'workflows', 'deploy.yaml'), SHARED_WORKFLOW);
+    commitUser('add user workflow');
+    await syncScorersThenWorkflows(user);
+    const scopeLookup = vi.spyOn(configModule, 'loadLocalConfigForScope').mockResolvedValue(user);
+    try {
+      expect(await resolveStart(config, 'deploy')).toEqual({ config, workflow: null });
+    } finally {
+      scopeLookup.mockRestore();
+    }
   });
 
   it('ignores workflows in namespaces that are not active', async () => {
