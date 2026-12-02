@@ -492,7 +492,7 @@ async function runHookDispatch(
   if (bgOnly) sweepStalePayloads();
 
   if (claudeHookRunsInAnotherHost(tool, process.env, false)) {
-    log.debug('hook-dispatch: skipping claude hooks because Cursor or Copilot CLI has its own teamai hooks');
+    log.debug('hook-dispatch: skipping claude hooks because Cursor, Copilot, or Grok has its own teamai hooks');
 
     return;
   }
@@ -687,7 +687,13 @@ async function runHookDispatch(
       settling = spawnBackground(event, tool, matcher, JSON.stringify(stdin), cwd);
     }
 
-    let output = await runDispatch(dispatcher, event, matcher, stdin, tool, 'foreground');
+    // Grok fires an extra Stop when the session closes. Nothing is left to continue, the host waits at most
+    // 1.5s, and it ignores a decision. Background reporting still runs; the foreground reply does not.
+    const grokClosingStop = event === 'stop'
+      && (toolOf(tool)?.base ?? tool) === 'grok'
+      && (stdin.reason === 'channel_closed' || stdin.reason === 'shutdown');
+
+    let output = grokClosingStop ? null : await runDispatch(dispatcher, event, matcher, stdin, tool, 'foreground');
 
     // agy's one hooks.json entry runs the team's hooks too, through the bridge, and agy reads its own reply shape.
     if (agy) {

@@ -41,10 +41,12 @@ import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename 
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
 import { resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
+import { grokModelsIn, writeGrokModels, type GrokModel } from './grok-models.js';
 import {
   supportsTransport,
   renderJsonEntry,
-  renderCodexBlock,
+  isTomlMcp,
+  renderTomlMcpBlock,
   entryHash,
   museEntryHash,
   serverNameProblem,
@@ -475,7 +477,7 @@ function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
 
   if (normalized === 'claude') return 'claude';
 
-  if (normalized === 'openclaw' || normalized === 'hermes' || normalized === 'dsh') return normalized;
+  if (normalized === 'openclaw' || normalized === 'hermes' || normalized === 'dsh' || normalized === 'grok') return normalized;
 
   return undefined;
 }
@@ -2851,7 +2853,7 @@ async function scanModelsFromDisk(tool: string, workspacePath?: string): Promise
   const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
   const agentKind = modelAgentKind(tool);
 
-  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh')) {
+  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok')) {
     if (workspacePath) return [];
     const record = manifest.deliveredModels?.[agentKind];
 
@@ -5399,7 +5401,7 @@ async function applyModelConfig(
 
   // The record is saved through `commit`, after the writes land: a failed record write rolls the files back instead
   // of leaving the member with models the manifest does not know teamai delivered.
-  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh') => async (record: ModelDeliveryRecord): Promise<void> => {
+  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok') => async (record: ModelDeliveryRecord): Promise<void> => {
     await writeJsonAtomic(getModelManifestPath(), {
       ...manifest,
       deliveredModels: { ...manifest.deliveredModels, [kind]: record },
@@ -5420,6 +5422,20 @@ async function applyModelConfig(
 
   if (agentKind === 'dsh') {
     await reconcileDshModels(models, fullSnapshot, manifest.deliveredModels?.dsh, toolHome('dsh'), saveDelivered('dsh'));
+
+    return;
+  }
+
+  if (agentKind === 'grok') {
+    if (scope === 'project' && !workspacePath) {
+      throw new Error('apply_model_config: workspace command is missing workspace_path');
+    }
+
+    const file = workspacePath
+      ? path.join(workspacePath, '.grok', 'config.toml')
+      : path.join(toolHome('grok'), 'config.toml');
+
+    await reconcileGrokModels(models, fullSnapshot, manifest.deliveredModels?.grok, file, saveDelivered('grok'));
 
     return;
   }
@@ -5953,8 +5969,8 @@ async function installMcpServer(
   const unreadableRecord = elsewhere.unreadable.length === 0 ? ''
     : '; an ownership record could not be read, so repair it if that server is teamai\'s';
 
-  if (format === 'codex') {
-    const block = renderCodexBlock(def);
+  if (isTomlMcp(format)) {
+    const block = renderTomlMcpBlock(format, def);
     const hash = entryHash(block);
     let source = (await readFileIfExists(targetFile)) ?? '';
     const present = new Set(codexServerNames(source));
@@ -6229,7 +6245,7 @@ async function uninstallMcpServer(
 
     if (shared) {
       // Nothing to write: the record below is all this scope gives up. The entry stays for its other owner.
-      if (format === 'codex') {
+      if (isTomlMcp(format)) {
         const block = codexBlockIn((await readFileIfExists(targetFile)) ?? '', slug);
 
         if (block !== null) keptHash = entryHash(block);
@@ -6240,7 +6256,7 @@ async function uninstallMcpServer(
 
         if (doc?.servers[slug] !== undefined) keptHash = entryHash(doc.servers[slug]);
       }
-    } else if (format === 'codex') {
+    } else if (isTomlMcp(format)) {
       const source = (await readFileIfExists(targetFile)) ?? '';
       const next = spliceCodexBlock(source, slug, null);
 
@@ -6723,7 +6739,7 @@ async function moveToLocalScope(
   const localKey = mcpManifestKey(local);
   const records = manifest[treeKey] ?? [];
 
-  if (records.length === 0 || tree.format === 'codex') return;
+  if (records.length === 0 || isTomlMcp(tree.format)) return;
   const serverKey = mcpKeyOf(tree);
   const there = describeMcpLocation(local);
   const from = await readJsonDoc(tree.file, serverKey, { syntax: tree.syntax, format: tree.format });
@@ -7749,7 +7765,7 @@ function stableJson(value: JsonValue): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-type ModelDeliveryValue = JsonObject | z.infer<typeof OpenclawModelSchema> | z.infer<typeof HermesModelSchema> | z.infer<typeof DshModelSchema>;
+type ModelDeliveryValue = JsonObject | z.infer<typeof OpenclawModelSchema> | z.infer<typeof HermesModelSchema> | z.infer<typeof DshModelSchema> | GrokModel;
 
 /** sha256 over a model entry or provider's stable JSON form. */
 function modelHash(value: ModelDeliveryValue): string {
@@ -9283,7 +9299,7 @@ export async function scanDeliveredModels(
     let entries: Map<string, ModelFileEntry>;
 
     try {
-      entries = agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : dshFileEntries(file, raw);
+      entries = agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : agent === 'grok' ? grokFileEntries(raw) : dshFileEntries(file, raw);
     } catch {
       continue;
     }
@@ -9334,6 +9350,57 @@ function hermesFileEntries(file: string, raw: string): Map<string, ModelFileEntr
   }
 
   return entries;
+}
+
+function grokFileEntries(raw: string): Map<string, ModelFileEntry> {
+  const entries = new Map<string, ModelFileEntry>();
+
+  for (const [id, value] of grokModelsIn(raw)) entries.set(id, { name: value.name, value });
+
+  return entries;
+}
+
+async function reconcileGrokModels(
+  models: readonly DeliveredModel[],
+  fullSnapshot: boolean,
+  previous: ModelDeliveryRecord | undefined,
+  file: string,
+  commit?: ModelDeliveryCommit,
+): Promise<ModelDeliveryRecord> {
+  checkModels(models);
+  const previousEntries = previous?.files[file]?.entries ?? {};
+  const previousIds = Object.keys(previousEntries);
+
+  await writeGrokModels(file, models, previousIds, fullSnapshot);
+  const raw = await readFileSafe(file);
+  const written = grokModelsIn(raw ?? '');
+  const entries: ModelDeliveryRecord['files'][string]['entries'] = {};
+
+  for (const model of models) {
+    const value = written.get(model.model_id);
+
+    if (!value) throw new Error(`apply_model_config: grok did not keep model "${model.model_id}" in ${file}`);
+    entries[model.model_id] = { provider: model.provider, name: model.name, hash: modelHash(value) };
+  }
+
+  const files = { ...previous?.files };
+
+  if (Object.keys(entries).length === 0) delete files[file];
+  else {
+    files[file] = {
+      agent: 'grok',
+      provider: models[0]?.provider ?? previous?.files[file]?.provider ?? 'grok',
+      entries,
+    };
+  }
+
+  const record: ModelDeliveryRecord = previous?.credentials
+    ? { version: 1, files, credentials: previous.credentials }
+    : { version: 1, files };
+
+  await commit?.(record);
+
+  return record;
 }
 
 function dshFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {

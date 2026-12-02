@@ -238,6 +238,23 @@ describe('hookDispatchCli', () => {
     expect(claudeHookRunsInAnotherHost('cursor', { CURSOR_VERSION: '1.2.3', HOME: home })).toBe(false);
     expect(claudeHookRunsInAnotherHost('copilot', { COPILOT_PROJECT_DIR: project })).toBe(false);
 
+    const grokHooks = path.join(home, '.grok', 'hooks', 'teamai.json');
+    const projectGrokHooks = path.join(project, '.grok', 'hooks', 'teamai.json');
+    fs.mkdirSync(path.dirname(grokHooks), { recursive: true });
+    fs.mkdirSync(path.dirname(projectGrokHooks), { recursive: true });
+    fs.writeFileSync(grokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"}]}]}}');
+    fs.writeFileSync(projectGrokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"}]}]}}');
+    // Grok runs Claude and Cursor hooks too. They step aside only once Grok's own file is on disk.
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare })).toBe(false);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(true);
+    expect(claudeHookRunsInAnotherHost('cursor', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(true);
+    expect(claudeHookRunsInAnotherHost('grok', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(false);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare, GROK_WORKSPACE_ROOT: project })).toBe(true);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: ' ', HOME: home })).toBe(false);
+    fs.writeFileSync(grokHooks, '{}');
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home, GROK_HOME: path.join(home, '.grok') })).toBe(false);
+    fs.writeFileSync(grokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"}]}]}}');
+
     const runPrefix = (extra: NodeJS.ProcessEnv, event?: string, matcher?: string): string => execFileSync(
       'sh',
       ['-c', `${claudeHookOtherHostSkip(event, matcher, 'echo RAN', 'linux')}echo RAN`],
@@ -246,6 +263,9 @@ describe('hookDispatchCli', () => {
     expect(runPrefix({ CURSOR_VERSION: '1.2.3' }, 'Stop')).toBe('RAN\n');
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', HOME: home }, 'Stop')).toBe('');
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', CURSOR_PROJECT_DIR: project }, 'Stop')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop' }, 'Stop')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', HOME: home }, 'Stop')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project }, 'Stop')).toBe('');
     // Copilot runs the team command itself only when the project's hook file delivers it.
     expect(runPrefix({ COPILOT_PROJECT_DIR: project }, 'Stop')).toBe('RAN\n');
     const builtinCopilotHooks = fs.readFileSync(copilotHooks, 'utf8');
@@ -331,6 +351,32 @@ describe('hookDispatchCli', () => {
       else process.env.COPILOT_CLI = previousCopilotCli;
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
+    }
+  });
+
+  it('skips Grok\'s foreground Stop reply when the session is already closing', async () => {
+    const stdinFile = path.join(os.tmpdir(), `grok-stop-${process.pid}-${Date.now()}.json`);
+    const child = {
+      on: vi.fn(),
+      stdin: { on: vi.fn(), end: vi.fn((_: string, done: () => void) => done()) },
+      unref: vi.fn(),
+    };
+    mockSpawn.mockReturnValue(child);
+    mockDispatcher.dispatch.mockClear();
+    mockSpawn.mockClear();
+    try {
+      for (const reason of ['channel_closed', 'shutdown']) {
+        fs.writeFileSync(stdinFile, JSON.stringify({ reason, session_id: 's', cwd: os.tmpdir() }));
+        mockDispatcher.dispatch.mockClear();
+        await hookDispatchCli('stop', 'grok', '*', { stdinFile });
+        expect(mockDispatcher.dispatch, reason).not.toHaveBeenCalled();
+      }
+
+      fs.writeFileSync(stdinFile, JSON.stringify({ reason: 'end_turn', session_id: 's', cwd: os.tmpdir() }));
+      await hookDispatchCli('stop', 'grok', '*', { stdinFile });
+      expect(mockDispatcher.dispatch).toHaveBeenCalled();
+    } finally {
+      fs.rmSync(stdinFile, { force: true });
     }
   });
 
