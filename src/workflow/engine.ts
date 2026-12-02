@@ -3029,6 +3029,9 @@ export function parseReport(value: unknown): ParsedReport | string {
       const count = z.number().safeParse(tokenFields[field]);
 
       if (!count.success) return `tokens.${field} must be a finite number`;
+
+      if (!Number.isSafeInteger(count.data) || count.data < 0) return `tokens.${field} must be a non-negative safe integer`;
+
       tokens[field] = count.data;
     }
 

@@ -150,6 +150,9 @@ describe('workflow engine', () => {
   });
 
   it.each([
+    [{ tokens: { input: -1 } }, 'tokens.input must be a non-negative safe integer'],
+    [{ tokens: { output: 1.5 } }, 'tokens.output must be a non-negative safe integer'],
+    [{ tokens: { cachedInput: Number.MAX_SAFE_INTEGER + 1 } }, 'tokens.cachedInput must be a non-negative safe integer'],
     [{ durationMs: -1 }, 'durationMs must be a non-negative integer of milliseconds'],
     [{ durationMs: 1.5 }, 'durationMs must be a non-negative integer of milliseconds'],
     [{ cost: { amount: 1 } }, 'cost must be an amount and a unit, as the tool stated it'],
