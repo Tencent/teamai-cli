@@ -111,8 +111,8 @@ async function configureGitUser(repoPath: string, provider: 'github' | 'tgit' | 
   }
 
   try {
-    execFileSync('git', ['config', 'user.name', name], { cwd: repoPath, stdio: 'ignore' });
-    execFileSync('git', ['config', 'user.email', email], { cwd: repoPath, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', name], { cwd: repoPath, stdio: 'ignore', windowsHide: true });
+    execFileSync('git', ['config', 'user.email', email], { cwd: repoPath, stdio: 'ignore', windowsHide: true });
     log.debug(`Git user: ${name} <${email}>`);
   } catch {
     log.debug('git config failed (not a git repo); skipping');
@@ -191,7 +191,7 @@ async function changedSourceFiles(businessRepo: string): Promise<string[]> {
     try {
       const diffOutput = execFileSync(
         'git', args,
-        { cwd: businessRepo, encoding: 'utf-8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] },
+        { cwd: businessRepo, encoding: 'utf-8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
       );
 
       const changedFiles = diffOutput.trim().split('\n')
