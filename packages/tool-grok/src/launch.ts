@@ -1,43 +1,63 @@
+import { z } from 'zod';
 import { answered, failed, type CallOutput, type CallReading, type LaunchAdapter, type StepArgsHow, type StepArgsInput } from '@teamai/tool-core/launch';
 import type { TokenUsage } from '@teamai/tool-core/tokens';
-import { parseJson, type JsonValue } from '@teamai/shared/json';
+import { parseJson } from '@teamai/shared/json';
 
 const HEADLESS = ['--output-format', 'json', '--no-auto-update'] as const;
 const UNATTENDED = ['--always-approve'] as const;
 
-function usageOf(value: unknown): TokenUsage | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const usage = value as Record<string, unknown>;
-  const number = (key: string): number => typeof usage[key] === 'number' ? usage[key] : 0;
+const Count = z.number().optional().catch(undefined);
+
+const Usage = z.object({
+  inputTokens: Count,
+  input_tokens: Count,
+  outputTokens: Count,
+  output_tokens: Count,
+  cachedReadTokens: Count,
+  cache_read_input_tokens: Count,
+  cacheCreationTokens: Count,
+  cache_creation_input_tokens: Count,
+});
+
+const Reply = z.object({
+  text: z.string().optional().catch(undefined),
+  stopReason: z.string().optional().catch(undefined),
+  error: z.string().optional().catch(undefined),
+  sessionId: z.string().optional().catch(undefined),
+  usage: Usage.optional().catch(undefined),
+});
+
+function usageOf(usage: z.infer<typeof Usage> | undefined): TokenUsage | undefined {
+  if (usage === undefined) return undefined;
 
   return {
-    input: number('inputTokens') || number('input_tokens'),
-    output: number('outputTokens') || number('output_tokens'),
-    cacheRead: number('cachedReadTokens') || number('cache_read_input_tokens'),
-    cacheCreation: number('cacheCreationTokens') || number('cache_creation_input_tokens'),
+    input: usage.inputTokens || usage.input_tokens || 0,
+    output: usage.outputTokens || usage.output_tokens || 0,
+    cacheRead: usage.cachedReadTokens || usage.cache_read_input_tokens || 0,
+    cacheCreation: usage.cacheCreationTokens || usage.cache_creation_input_tokens || 0,
   };
 }
 
 /** One JSON object on stdout: `text`, `stopReason`, `sessionId`, `usage`. */
 function readGrok({ stdout }: CallOutput): CallReading {
-  let parsed: JsonValue;
+  let stored: ReturnType<typeof parseJson>;
 
   try {
-    parsed = parseJson(stdout.trim());
+    stored = parseJson(stdout.trim());
   } catch {
     return { ok: false };
   }
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false };
-  const body = parsed;
-  const text = typeof body.text === 'string' ? body.text.trim() : '';
-  const stop = typeof body.stopReason === 'string' ? body.stopReason : '';
-  const error = typeof body.error === 'string' ? body.error : undefined;
+  const parsed = Reply.safeParse(stored);
 
-  if (!text || (stop !== '' && stop !== 'end_turn' && stop !== 'stop')) return failed(error);
-  const session = typeof body.sessionId === 'string' ? body.sessionId : undefined;
+  if (!parsed.success) return { ok: false };
+  const { text, stopReason, error, sessionId, usage } = parsed.data;
+  const answer = text?.trim() ?? '';
+  const stop = stopReason ?? '';
 
-  return answered(text, usageOf(body.usage), session);
+  if (!answer || (stop !== '' && stop !== 'end_turn' && stop !== 'stop')) return failed(error);
+
+  return answered(answer, usageOf(usage), sessionId);
 }
 
 function stepArgs(input: StepArgsInput, { interactive }: StepArgsHow): string[] {

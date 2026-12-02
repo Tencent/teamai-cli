@@ -5,7 +5,9 @@
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { z } from 'zod';
 import { parseJson } from '@teamai/shared/json';
+import { readRegularFile } from '@teamai/shared/regular-file';
 import { AgentAdapter, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
 import type { ContentBlock, Message, Session } from '@teamai/tool-core/sessions/ir';
 import { isSafeSessionFileId } from '@teamai/tool-core/sessions/ids';
@@ -21,15 +23,44 @@ interface Summary {
   dir: string;
 }
 
-function iso(value: unknown): string {
-  if (typeof value !== 'string' || value === '') return new Date(0).toISOString();
+const SummaryFile = z.object({
+  info: z.object({
+    id: z.string().optional().catch(undefined),
+    cwd: z.string().optional().catch(undefined),
+  }).optional().catch(undefined),
+  generated_title: z.string().optional().catch(undefined),
+  session_summary: z.string().optional().catch(undefined),
+  created_at: z.string().optional().catch(undefined),
+  updated_at: z.string().optional().catch(undefined),
+  num_chat_messages: z.number().optional().catch(undefined),
+});
+
+const UpdateLine = z.object({
+  timestamp: z.string().optional().catch(undefined),
+  params: z.object({
+    update: z.object({
+      sessionUpdate: z.enum(['user_message_chunk', 'agent_message_chunk']),
+      content: z.object({
+        type: z.literal('text'),
+        text: z.string(),
+      }),
+    }),
+  }),
+});
+
+function iso(value: string | undefined): string {
+  if (value === undefined || value === '') return new Date(0).toISOString();
   const parsed = Date.parse(value.replace(/(\.\d{3})\d+/, '$1'));
 
   return Number.isNaN(parsed) ? new Date(0).toISOString() : new Date(parsed).toISOString();
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+function titleOf(generated: string | undefined, summary: string | undefined, sessionId: string): string {
+  if (generated !== undefined && generated !== '') return generated;
+
+  if (summary !== undefined && summary !== '') return summary;
+
+  return fallbackTitle(sessionId);
 }
 
 function decodeCwd(name: string): string {
@@ -86,38 +117,33 @@ export class GrokAdapter extends AgentAdapter {
         let raw: string;
 
         try {
-          raw = await fs.readFile(path.join(dir, 'summary.json'), 'utf8');
+          raw = await readRegularFile(path.join(dir, 'summary.json'), 'utf8');
         } catch {
           continue;
         }
 
-        let parsed: ReturnType<typeof parseJson> | undefined;
+        let body: z.infer<typeof SummaryFile> | undefined;
 
         try {
-          parsed = parseJson(raw);
+          const parsed = SummaryFile.safeParse(parseJson(raw));
+
+          if (parsed.success) body = parsed.data;
         } catch {
-          parsed = undefined;
+          body = undefined;
         }
 
-        const body = asRecord(parsed);
-        const info = asRecord(body?.info);
-        const sessionId = typeof info?.id === 'string' ? info.id : id;
-        const recordedCwd = typeof info?.cwd === 'string' ? info.cwd : cwd;
+        const sessionId = body?.info?.id ?? id;
+        const recordedCwd = body?.info?.cwd ?? cwd;
 
         if (projectPath !== undefined && !sameDir(recordedCwd, projectPath)) continue;
-        const title = typeof body?.generated_title === 'string' && body.generated_title !== ''
-          ? body.generated_title
-          : typeof body?.session_summary === 'string' && body.session_summary !== ''
-            ? body.session_summary
-            : fallbackTitle(sessionId);
 
         found.push({
           id: sessionId,
           cwd: recordedCwd,
-          title,
+          title: titleOf(body?.generated_title, body?.session_summary, sessionId),
           createdAt: iso(body?.created_at),
           updatedAt: iso(body?.updated_at),
-          messageCount: typeof body?.num_chat_messages === 'number' ? body.num_chat_messages : undefined,
+          messageCount: body?.num_chat_messages,
           dir,
         });
       }
@@ -156,7 +182,7 @@ export class GrokAdapter extends AgentAdapter {
     let raw = '';
 
     try {
-      raw = await fs.readFile(file, 'utf8');
+      raw = await readRegularFile(file, 'utf8');
     } catch {
       raw = '';
     }
@@ -190,30 +216,28 @@ function messagesOf(raw: string): Message[] {
 
   for (const line of raw.split(/\r?\n/)) {
     if (line.trim() === '') continue;
-    let parsed: ReturnType<typeof parseJson>;
+    let stored: ReturnType<typeof parseJson>;
 
     try {
-      parsed = parseJson(line);
+      stored = parseJson(line);
     } catch {
       continue;
     }
 
-    const body = asRecord(parsed);
-    const update = asRecord(asRecord(body?.params)?.update);
-    const kind = update?.sessionUpdate;
-    const role = kind === 'user_message_chunk' ? 'user' : kind === 'agent_message_chunk' ? 'assistant' : undefined;
+    const parsed = UpdateLine.safeParse(stored);
 
-    if (!role) continue;
-    const content = asRecord(update?.content);
-    const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
+    if (!parsed.success) continue;
+    const { timestamp, params } = parsed.data;
+    const text = params.update.content.text;
 
     if (text === '') continue;
+    const role = params.update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant';
     const block: ContentBlock = { type: 'text', text };
-    const timestamp = iso(body?.timestamp);
+    const when = iso(timestamp);
     const previous = messages.at(-1);
 
     if (previous?.role === role) previous.content.push(block);
-    else messages.push({ role, content: [block], timestamp });
+    else messages.push({ role, content: [block], timestamp: when });
   }
 
   return messages;

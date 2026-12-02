@@ -1,22 +1,40 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
+import { z } from 'zod';
 import { parseJson } from '@teamai/shared/json';
+import { readRegularFile } from '@teamai/shared/regular-file';
 import type { TokenFormat, TokenReading, TokenRequest, TokenUsage } from '@teamai/tool-core/tokens';
 import { emptyTokenUsage } from '@teamai/tool-core/tokens';
 
-function count(value: unknown, key: string): number {
-  if (!value || typeof value !== 'object') return 0;
-  const found = (value as Record<string, unknown>)[key];
+const Count = z.number().finite().catch(0);
 
-  return typeof found === 'number' && Number.isFinite(found) ? found : 0;
+const Counts = z.object({
+  inputTokens: Count,
+  outputTokens: Count,
+  cachedReadTokens: Count,
+  cacheCreationTokens: Count,
+});
+
+const Turn = Counts.extend({
+  turnNumber: z.number().optional().catch(undefined),
+  endedAt: z.string().catch(''),
+  primaryModelId: z.string().catch(''),
+});
+
+const UsageFile = z.object({
+  session: Counts.optional().catch(undefined),
+  turns: z.array(z.unknown()).catch([]),
+});
+
+function emptyReading(): TokenReading {
+  return { tokens: emptyTokenUsage(), requests: [] };
 }
 
-function usageOf(value: unknown): TokenUsage {
+function usageOf(usage: z.infer<typeof Counts> | undefined): TokenUsage {
   return {
-    input: count(value, 'inputTokens'),
-    output: count(value, 'outputTokens'),
-    cacheRead: count(value, 'cachedReadTokens'),
-    cacheCreation: count(value, 'cacheCreationTokens'),
+    input: usage?.inputTokens ?? 0,
+    output: usage?.outputTokens ?? 0,
+    cacheRead: usage?.cachedReadTokens ?? 0,
+    cacheCreation: usage?.cacheCreationTokens ?? 0,
   };
 }
 
@@ -26,44 +44,44 @@ export const readGrokUsage: TokenFormat = async (source): Promise<TokenReading> 
     ? source.transcriptPath
     : source.transcriptPath ? path.join(path.dirname(source.transcriptPath), 'usage.json') : undefined;
 
-  if (!file) return { tokens: emptyTokenUsage(), requests: [] };
+  if (!file) return emptyReading();
 
   let raw: string;
 
   try {
-    raw = await fs.readFile(file, 'utf8');
+    raw = await readRegularFile(file, 'utf8');
   } catch {
-    return { tokens: emptyTokenUsage(), requests: [] };
+    return emptyReading();
   }
 
-  let parsed: ReturnType<typeof parseJson>;
+  let stored: ReturnType<typeof parseJson>;
 
   try {
-    parsed = parseJson(raw);
+    stored = parseJson(raw);
   } catch {
-    return { tokens: emptyTokenUsage(), requests: [] };
+    return emptyReading();
   }
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { tokens: emptyTokenUsage(), requests: [] };
-  }
+  const parsed = UsageFile.safeParse(stored);
 
-  const body = parsed;
-  const session = body.session;
-  const turns = Array.isArray(body.turns) ? body.turns : [];
-  const requests: TokenRequest[] = turns.flatMap((turn, index): TokenRequest[] => {
-    if (!turn || typeof turn !== 'object') return [];
-    const row = turn as Record<string, unknown>;
-    const model = typeof row.primaryModelId === 'string' ? row.primaryModelId : '';
+  if (!parsed.success) return emptyReading();
+  const { session, turns } = parsed.data;
+  const requests: TokenRequest[] = [];
 
-    return [{
-      key: `${source.sessionId}:${typeof row.turnNumber === 'number' ? row.turnNumber : index}`,
-      timestamp: typeof row.endedAt === 'string' ? row.endedAt : '',
-      model,
-      tokens: usageOf(row),
+  for (const [index, turn] of turns.entries()) {
+    const row = Turn.safeParse(turn);
+
+    if (!row.success) continue;
+    const recorded = row.data;
+
+    requests.push({
+      key: `${source.sessionId}:${recorded.turnNumber ?? index}`,
+      timestamp: recorded.endedAt,
+      model: recorded.primaryModelId,
+      tokens: usageOf(recorded),
       speed: 'standard',
-    }];
-  });
+    });
+  }
 
   return { tokens: usageOf(session), scope: 'session', requests };
 };

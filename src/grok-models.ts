@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { readRegularFile, writeRegularFile } from '@teamai/shared/regular-file';
 
 /** One model table teamai writes under `[model."<id>"]` in Grok's config.toml. */
 export const GrokModelSchema = z.object({
@@ -91,6 +92,7 @@ export function removeGrokModel(source: string, id: string): string {
     if (header) {
       const found = header[1] !== undefined ? unescapeKey(header[1]) : header[2];
       skipping = found === id;
+
       if (skipping) continue;
     } else if (skipping && /^\s*\[/.test(line)) {
       skipping = false;
@@ -130,7 +132,7 @@ export async function writeGrokModels(
   let source = '';
 
   try {
-    source = await fs.readFile(file, 'utf8');
+    source = await readRegularFile(file, 'utf8');
   } catch {
     source = '';
   }
@@ -148,7 +150,7 @@ export async function writeGrokModels(
   const next = models.length > 0 ? ensureDefault(`${body}\n`, models[0].model_id) : `${body}\n`;
 
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, next.endsWith('\n') ? next : `${next}\n`);
+  await writeRegularFile(file, next.endsWith('\n') ? next : `${next}\n`);
 }
 
 /** The model tables currently in `raw`, keyed by the id in the header. */
@@ -190,9 +192,9 @@ export function grokModelsIn(raw: string): Map<string, GrokModel> {
 
     if (value.startsWith('"')) {
       try {
-        const parsed = JSON.parse(value) as unknown;
+        const parsed = z.string().safeParse(JSON.parse(value));
 
-        if (typeof parsed === 'string') fields[field[1]] = parsed;
+        if (parsed.success) fields[field[1]] = parsed.data;
       } catch {
         // A value this parser does not own stays out of the hash.
       }
