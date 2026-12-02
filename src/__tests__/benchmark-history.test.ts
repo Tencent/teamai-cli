@@ -11,7 +11,7 @@ const NOW = new Date('2026-10-28T12:00:00Z');
 type Decider = NonNullable<TrialVerdict['decider']>;
 
 /** `team`: the pulled revision of the run when absent. */
-type Arm = { name: string; tool: string; model?: string; alias?: string; team?: ArmTeam; workflow?: { name: string; sourceHash: string }; role?: string };
+type Arm = { name: string; tool: string; model?: string; alias?: string; team?: ArmTeam; workflow?: { name: string; sourceHash: string }; role?: string; recall?: boolean };
 const CLAUDE: Arm = { name: 'claude', tool: 'claude', model: 'claude-opus-5-5' };
 const CODEX: Arm = { name: 'codex', tool: 'codex' };
 
@@ -144,6 +144,28 @@ describe('BenchmarkHistory', () => {
       cost: { kind: 'known', amount: 6, unit: 'USD', used: 6 },
       costPerPassedTrial: { kind: 'known', amount: 1.2, unit: 'USD' },
     });
+  });
+
+  it('keeps recall-enabled arms separate from disabled and legacy arms across runs and team revisions', () => {
+    const runs = [undefined, false, true].map((recall, index) => run({
+      id: `r${index}`, startedAt: `2026-10-${10 + index}T09:00:00Z`,
+      arms: [{ ...CLAUDE, recall }], trials: { login: { claude: ['passed'] } },
+    }));
+    const selected = BenchmarkHistory.of({ runs, query: { windowDays: 90 }, now: NOW }).selected;
+
+    expect(selected?.arms.map(({ isCurrent, points }) => ({ isCurrent, runs: points.map(({ run: id }) => id) }))).toEqual([
+      { isCurrent: true, runs: ['r2'] },
+      { isCurrent: false, runs: ['r0', 'r1'] },
+    ]);
+    const mixed = run({ id: 'mixed', startedAt: '2026-10-20T09:00:00Z', arms: [CLAUDE, { ...CLAUDE, name: 'recall', recall: true }, { ...CODEX, model: CLAUDE.model, recall: true }].map((arm) => ({ ...arm, team: { kind: 'pulled', revision: '1'.repeat(40) } })), trials: { login: { claude: ['passed'], recall: ['passed'], codex: ['failed'] } } });
+    const newer = structuredClone(mixed);
+    newer.run = 'newer';
+    newer.startedAt = '2026-10-21T09:00:00Z';
+    newer.benchmark.arms.forEach((arm) => { arm.team = { kind: 'pulled', revision: '2'.repeat(40) }; });
+    const mixedView = BenchmarkHistory.of({ runs: [mixed, newer], query: { windowDays: 90 }, now: NOW }).selected;
+
+    expect(mixedView?.teamChanges.configs).toHaveLength(3);
+    expect(mixedView?.comparisons).toHaveLength(1);
   });
 
   it('starts a new version when a task file changed, though suite.yaml did not', () => {
