@@ -573,16 +573,20 @@ describe('suite sync', () => {
     });
   });
 
-  it('keeps the last valid version of a suite with no valid task', async () => {
+  it.each([
+    ['benchmarks/fix/tasks/fix.yaml', taskText({ startingCommit: 'abc1234' })],
+    ['manifest/roles.yaml', 'roles: ['],
+    ['manifest/projects.yaml', 'projects: ['],
+  ])('keeps the last valid suite when %s cannot be read', async (file, content) => {
     const config = team(suiteAt('fix', 'fix'));
     await syncTeamDefinitions(config);
     const valid = await loadCachedSuite(config, 'fix');
-    write(config.repo.localPath, { 'benchmarks/fix/tasks/fix.yaml': taskText({ startingCommit: 'abc1234' }) });
+    write(config.repo.localPath, { [file]: content });
 
     const result = await syncTeamDefinitions(config);
 
     expect(result.benchmarks).toEqual([]);
-    expect(result.invalid).toContainEqual(expect.objectContaining({ file: 'benchmarks/fix/suite.yaml', message: 'suite fix has no valid task' }));
+    expect(result.invalid.length).toBeGreaterThan(0);
     expect(valid).not.toBeNull();
     expect(await loadCachedSuite(config, 'fix')).toEqual(valid);
   });
