@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import matter from 'gray-matter';
+import { parseMatter } from './frontmatter.js';
 
 import { listLearningFiles, type LearningFile } from './learnings-roots.js';
 import { log } from '@teamai/shared/log';
@@ -135,7 +135,7 @@ export async function findOverlappingLearnings(
       }
 
       const raw = await readRegularFile(filePath, 'utf8');
-      const { content: body } = matter(raw);
+      const { content: body } = parseMatter(raw);
       const fileKeywords = extractKeywords(body);
       const ratio = overlapRatio(draftKeywords, fileKeywords);
 
