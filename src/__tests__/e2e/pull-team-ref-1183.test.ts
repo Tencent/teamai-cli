@@ -696,7 +696,7 @@ it('pins after a plain dry run moved a submodule pointer', () => {
   write(stamp, JSON.stringify({ lastFetch: '2000-01-01T00:00:00.000Z' }));
   m.ok(['pull', '--dry-run']);
   expect(m.git(['status', '--porcelain'], m.clone())).toBe('');
-  expect(JSON.parse(read(stamp)).lastFetch).not.toBe('2000-01-01T00:00:00.000Z');
+  expect(JSON.parse(read(stamp)).lastFetch).toBe('2000-01-01T00:00:00.000Z');
   const pin = m.run(['pull', '--team-ref', 'trial']);
   expect(pin.output).not.toContain('uncommitted changes');
   expect(pin.code, pin.output).toBe(0);
