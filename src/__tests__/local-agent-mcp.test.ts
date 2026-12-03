@@ -1156,6 +1156,8 @@ describe('local-agent: MCP install/uninstall commands', () => {
       expect(git('status', '--porcelain', '--untracked-files=all', '--', '.grok/config.toml')).toBe('');
       expect(Object.entries((await fse.readJson(await workspaceFile('managed-mcp-files.json')) as { files: Record<string, { tools: string[] }> }).files))
         .toEqual([[expect.stringMatching(/\.grok\/config\.toml$/), { tools: ['grok'] }]]);
+      expect(Object.values(await fse.readJson(await workspaceFile('managed-mcp.json')) as Record<string, Array<{ name: string; resolved?: boolean }>>).flat())
+        .toEqual([expect.objectContaining({ name: 'clawpro', resolved: true })]);
 
       const tracked = path.join(tmpDir, 'projects', 'repo-grok-tracked');
 

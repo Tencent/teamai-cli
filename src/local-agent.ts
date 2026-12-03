@@ -41,7 +41,7 @@ import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename 
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
 import { resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
-import { grokModelsIn, removeGrokModel, writeGrokModels, type GrokModel } from './grok-models.js';
+import { grokModelsIn, removalKeepsMemberSettings, removeGrokModel, writeGrokModels, type GrokModel } from './grok-models.js';
 import {
   supportsTransport,
   renderJsonEntry,
@@ -5090,7 +5090,15 @@ async function removeWorkspaceModels(): Promise<string[]> {
       for (const [id, entry] of Object.entries(record.entries)) {
         const value = current.get(id);
 
-        if (value && modelHash(value) === entry.hash) next = removeGrokModel(next, id);
+        if (!value || modelHash(value) !== entry.hash) continue;
+        // A setting a member added under the table is not teamai's to take: the file keeps its record.
+        if (!removalKeepsMemberSettings(next, [id])) {
+          log.warn(`Could not remove teamai's model "${id}" from ${file}: its table holds a setting teamai does not manage.`);
+          left.push(file);
+          continue;
+        }
+
+        next = removeGrokModel(next, id);
       }
 
       if (next !== source) await writeFileAtomic(file, next);
@@ -6006,8 +6014,9 @@ async function installMcpServer(
     // A TOML entry carries a credential as a JSON one does, so the same Git protection applies, in the same order (#882).
     const inTree = projectScope && !active?.projectKey;
 
-    if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def, true);
-    updateManifestRecord(manifest, manifestKey, { name: slug, hash, file: targetFile });
+    // Check Git without changing it until ownership is persisted, as the JSON branch does below.
+    const credential = inTree && await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def, true);
+    updateManifestRecord(manifest, manifestKey, { name: slug, hash, file: targetFile, ...(projectScope ? { resolved: credential } : {}) });
     await save();
 
     if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def);

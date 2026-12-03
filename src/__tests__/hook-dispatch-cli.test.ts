@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import type { LocalConfig } from '../types.js';
+import type { HookDef, LocalConfig } from '../types.js';
 
 const { mockSpawn, mockDispatcher } = vi.hoisted(() => ({
   mockSpawn: vi.fn(),
@@ -207,6 +207,41 @@ describe('hookDispatchCli', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  it('steps a project team hook in Claude settings aside under Grok, whose own project file holds it gated', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'grok-gated-')));
+    const project = path.join(root, 'project');
+    const def: HookDef = { source: 'team', key: 'gated', event: 'Stop', command: 'echo hook-ran >> "$MARKER"', description: '[teamai:hook:gated] gated' };
+    const commands = async (file: string): Promise<string[]> => {
+      const strings = (value: unknown): string[] => typeof value === 'string' ? [value]
+        : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
+      return strings(JSON.parse(fs.readFileSync(file, 'utf8'))).filter((value) => value.includes('hook-ran'));
+    };
+
+    await reconcileHooks(path.join(project, '.claude', 'settings.json'), 'claude', [def], { manifestPath: path.join(root, 'managed-hooks.json'), teamHookProjectRoot: project });
+    await reconcileHooks(path.join(project, '.grok', 'hooks', 'teamai.json'), 'grok', [def], { manifestPath: path.join(root, 'grok-managed-hooks.json'), teamHookProjectRoot: project });
+
+    const marker = path.join(root, 'marker');
+    const env = { PATH: process.env.PATH ?? '', HOME: root, MARKER: marker, PWD: project, GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project };
+
+    for (const command of await commands(path.join(project, '.grok', 'hooks', 'teamai.json'))) execFileSync('sh', ['-c', command], { cwd: project, env, encoding: 'utf8' });
+    expect(fs.readFileSync(marker, 'utf8')).toBe('hook-ran\n');
+
+    for (const command of await commands(path.join(project, '.claude', 'settings.json'))) execFileSync('sh', ['-c', command], { cwd: project, env, encoding: 'utf8' });
+    expect(fs.readFileSync(marker, 'utf8')).toBe('hook-ran\n');
+
+    // Copilot's own project file holds the same gated command, in each of its command fields.
+    const copilotFile = path.join(project, '.github', 'hooks', 'teamai.json');
+    await reconcileHooks(copilotFile, 'copilot', [def], { manifestPath: path.join(root, 'copilot-managed-hooks.json'), teamHookProjectRoot: project });
+
+    for (const command of new Set(await commands(copilotFile))) execFileSync('sh', ['-c', command], { cwd: project, encoding: 'utf8', env: { ...env, GROK_HOOK_EVENT: '' } });
+    expect(fs.readFileSync(marker, 'utf8')).toBe('hook-ran\nhook-ran\n');
+
+    for (const command of await commands(path.join(project, '.claude', 'settings.json'))) {
+      execFileSync('sh', ['-c', command], { cwd: project, encoding: 'utf8', env: { ...env, GROK_HOOK_EVENT: '', COPILOT_PROJECT_DIR: project } });
+    }
+    expect(fs.readFileSync(marker, 'utf8')).toBe('hook-ran\nhook-ran\n');
+  });
+
   it('skips claude hooks only when the other host has its own teamai hooks', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-hooks-'));
     const home = path.join(root, 'home');

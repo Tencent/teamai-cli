@@ -316,6 +316,33 @@ export function removeGrokModel(source: string, id: string): string {
   return removeGrokDefault(kept.join('\n'), id);
 }
 
+/**
+ * Whether taking the model tables `ids` out of `raw` changes nothing teamai does not manage, as
+ * `writeGrokModels` refuses to: a table a member added under a delivered model stays. False when `raw`
+ * is not valid TOML, which leaves nothing to judge the removal by.
+ */
+export function removalKeepsMemberSettings(raw: string, ids: readonly string[]): boolean {
+  const teamai = new Set(ids);
+  const kept = memberSettingsOf(raw, teamai);
+
+  return kept !== undefined && isDeepStrictEqual(kept, memberSettingsOf(ids.reduce((source, id) => removeGrokModel(source, id), raw), teamai));
+}
+
+/** The model id the `[models]` table selects as the default, if it names one. */
+function selectedDefault(source: string): string | undefined {
+  for (const segment of tableSegments(source).segments) {
+    if (segment.key.length !== 1 || segment.key[0] !== 'models') continue;
+
+    for (const line of settingLines(segment.lines)) {
+      const value = defaultValue(line);
+
+      if (value !== undefined) return keyPart(value);
+    }
+  }
+
+  return undefined;
+}
+
 function ensureDefault(source: string, id: string): string {
   const parsed = tableSegments(source);
   const lines: string[] = [...parsed.preamble];
@@ -418,6 +445,8 @@ export async function writeGrokModels(
   const original = source;
   const present = modelTableIds(source);
   const current = grokModelsIn(source);
+  // The member may have selected another delivered model since: it stays selected while it is delivered again.
+  const selected = selectedDefault(source);
   const remove = new Set(fullSnapshot ? previous : previous.filter((id) => models.some((model) => model.model_id === id)));
   const replaced = new Set(previous);
 
@@ -444,7 +473,9 @@ export async function writeGrokModels(
 
   const blocks = models.map((model) => renderModel(model.model_id, grokModelOf(model)));
   const body = [source.trimEnd(), ...blocks].filter((part) => part !== '').join('\n\n');
-  const next = models.length > 0 ? ensureDefault(`${body}\n`, models[0].model_id) : `${body}\n`;
+  const next = models.length > 0
+    ? ensureDefault(`${body}\n`, selected !== undefined && models.some((model) => model.model_id === selected) ? selected : models[0].model_id)
+    : `${body}\n`;
 
   try {
     parseToml(next);

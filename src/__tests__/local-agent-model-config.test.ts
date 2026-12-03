@@ -579,6 +579,28 @@ describe('local-agent: apply_model_config', () => {
     expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(false);
   });
 
+  it('remove-http keeps a Grok config, and its record, when a member added a table under a delivered model', async () => {
+    const workspace = path.join(home, 'project');
+    await fse.ensureDir(workspace);
+    const configPath = path.join(home, '.teamai/local-agent/config.json');
+    const config = await fse.readJson(configPath);
+    config.workspaceBindings[workspace] = { projectId: 5, projectName: 'Project 5', boundAt: '2026-09-09T00:00:00.000Z', ideType: 'grok' };
+    await fse.writeJson(configPath, config);
+    stubSync({ id: 49, type: 'apply_model_config', scope: 'workspace', workspace_path: workspace, cmd: JSON.stringify(deliveredModel) });
+    const { reportAndSyncLocalAgent, removeLocalAgentHttp } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: workspace, tool: 'grok', status: 'running' });
+    const file = path.join(workspace, '.grok/config.toml');
+    const memberTable = `\n[model.${JSON.stringify(deliveredModel.model_id)}.extra]\nnote = "mine"\n`;
+    await fse.appendFile(file, memberTable);
+
+    process.exitCode = undefined;
+    await removeLocalAgentHttp();
+
+    expect(await fse.readFile(file, 'utf8')).toContain(memberTable);
+    expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(1);
+    expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(true);
+  });
+
   it('keeps the record of a workspace model remove-http could not take out, and takes it out on the retry', async () => {
     const workspace = path.join(home, 'project');
     await fse.ensureDir(workspace);

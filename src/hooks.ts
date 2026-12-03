@@ -1243,12 +1243,16 @@ function isProjectGatedCommand(command: string): boolean {
  * needs to know which tool it is rendering for, and `file` which file it
  * renders into: an instance's hooks are in a Claude settings file in a project
  * and in a home of its own in user scope.
+ *
+ * `stored` is the command as Copilot's and Grok's own files hold it, the
+ * project gate included: their entries have no guard, so a key taken from the
+ * ungated command would never match one and both copies would run.
  */
-function skipWhenAnotherHostLoadsClaudeSettings(def: HookDef, { tool, file }: HookFileTarget, legacyGuard = false): string {
+function skipWhenAnotherHostLoadsClaudeSettings(def: HookDef, { tool, file }: HookFileTarget, legacyGuard = false, stored = def.command): string {
   if (!readsClaudeSettings(tool, { file })) return def.command;
 
   const guard = legacyGuard ? LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP
-    : claudeHookOtherHostSkip(CLAUDE_TO_COPILOT_EVENTS[def.event] || def.event, toCopilotEntry(def).matcher, def.command);
+    : claudeHookOtherHostSkip(CLAUDE_TO_COPILOT_EVENTS[def.event] || def.event, toCopilotEntry(def).matcher, stored);
 
   return `${guard}${def.command}`;
 }
@@ -2010,11 +2014,12 @@ function scopedTeamDefs(
       && claudeHookUsesPowerShell();
 
     const rendered: HookDef = { ...def, command: projectFolderCommand(def, tool, powershell) };
-    const next: HookDef = { ...rendered, command: skipWhenAnotherHostLoadsClaudeSettings(rendered, { tool, file }, legacyGuard) };
+    // The gate as Copilot's and Grok's own entries carry it: neither takes the PowerShell form this one may.
+    const gated = gateTeamHookCommand(rendered.command, projectRoot, childRoots, rendered.shell);
 
-    if (powershell) next.shell = 'powershell';
+    if (powershell) rendered.shell = 'powershell';
 
-    return next;
+    return { ...rendered, command: skipWhenAnotherHostLoadsClaudeSettings(rendered, { tool, file }, legacyGuard, gated) };
   });
 
   if (!projectRoot) return prepared;

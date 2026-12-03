@@ -82,6 +82,7 @@ import { loadProjectMcpManifest } from './utils/mcp-manifest.js';
 import { isOnPath, SAFE_BIN_RE, type LookPathOptions } from '@teamai/shared/lookpath';
 import {
   carriesLocalAgentCredential,
+  carriesTomlMcpCredential,
   carriesResolvedValue,
   ensureExcludedFromGit,
   excludeFromGit,
@@ -3134,7 +3135,8 @@ export async function localAgentCredentialFiles(localConfig: LocalConfig, target
         // `resolved: false` speaks for the entry its install wrote: an older one a failed write left is judged by what it holds.
         const noted = record && (record.resolved === true || entryHash(entry) === record.hash) ? record.resolved : undefined;
 
-        return noted ?? carriesLocalAgentCredential(entry);
+        // A TOML server is the block itself: judged as the text it is.
+        return noted ?? (isTomlMcp(target.format) ? carriesTomlMcpCredential(String(entry)) : carriesLocalAgentCredential(entry));
       });
 
     if (credential) held.push(target);

@@ -274,6 +274,24 @@ describe('grok model delivery', () => {
     expect(grokModelsIn(written).has('B')).toBe(true);
   });
 
+  it('keeps the default the member selected when the snapshot delivers that model again', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const a = { ...delivered(), model_id: 'A', name: 'A' };
+    const b = { ...delivered(), model_id: 'B', name: 'B' };
+    const owned = () => true;
+
+    await writeGrokModels(file, [a, b], [], true, owned);
+    await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('default = "A"', 'default = "B"'));
+
+    await writeGrokModels(file, [a, b], ['A', 'B'], true, owned);
+    expect(await fs.readFile(file, 'utf8')).toContain('default = "B"');
+
+    await writeGrokModels(file, [b], ['A', 'B'], false, owned);
+    expect(await fs.readFile(file, 'utf8')).toContain('default = "B"');
+  });
+
   it('drops the default when a snapshot removes every model', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
     dirs.push(dir);
