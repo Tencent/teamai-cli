@@ -1,4 +1,4 @@
-import { findGitBashWindows } from './bundled-runtime.js';
+import { findGitBashWindows, findPortableGitBashWindows } from './bundled-runtime.js';
 import { log } from '@teamai/shared/log';
 
 let gitBash: string | null | undefined;
@@ -13,7 +13,7 @@ export function commandShell(env: NodeJS.ProcessEnv) {
   if (process.platform !== 'win32') return { shell: true, env };
 
   if (gitBash === undefined) {
-    gitBash = findGitBashWindows();
+    gitBash = findGitBashWindows() ?? findPortableGitBashWindows();
 
     if (gitBash === null) log.warn('Git Bash was not found, so workflow commands run in cmd.exe, where "$NAME" is not expanded. Install Git for Windows to run them as written.');
   }
