@@ -45,6 +45,7 @@ const LABELS: ReadonlyMap<string, ToolId> = new Map(Object.entries({
   Cursor: 'cursor',
   CodeBuddy: 'codebuddy',
   WorkBuddy: 'workbuddy',
+  'WorkBuddy Pro': 'workbuddypro',
   'GitHub Copilot CLI': 'copilot',
   OpenCode: 'opencode',
   'Pi Coding Agent': 'pi',
