@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -520,6 +521,37 @@ describe('local-agent: apply_model_config', () => {
     expect(await fse.pathExists(path.join(workspace, '.codebuddy/.gitignore'))).toBe(false);
     expect(await fse.pathExists(path.join(home, '.teamai/local-agent/git-exclude.json'))).toBe(false);
     expect(await fse.pathExists(path.join(home, '.workbuddy/models.json'))).toBe(false);
+    expect(acks[0]?.status).toBe('success');
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a workspace-scoped Grok API key out of git', async () => {
+    const workspace = path.join(home, 'project');
+    await fse.ensureDir(workspace);
+    expect(spawnSync('git', ['init', '-q'], { cwd: workspace }).status).toBe(0);
+    const configPath = path.join(home, '.teamai/local-agent/config.json');
+    const config = await fse.readJson(configPath);
+    config.workspaceBindings[workspace] = {
+      projectId: 5,
+      projectName: 'Project 5',
+      boundAt: '2026-09-09T00:00:00.000Z',
+      ideType: 'grok',
+    };
+    await fse.writeJson(configPath, config);
+    const acks = stubSync({
+      id: 46,
+      type: 'apply_model_config',
+      scope: 'workspace',
+      workspace_path: workspace,
+      cmd: JSON.stringify(deliveredModel),
+    });
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: workspace, tool: 'grok', status: 'running' });
+
+    expect(await fse.readFile(path.join(workspace, '.grok/config.toml'), 'utf8')).toContain('proxy-token');
+    const exclude = await fse.readFile(path.join(workspace, '.git/info/exclude'), 'utf8');
+    expect(exclude).toContain('# [teamai:credentials:start]');
+    expect(exclude).toContain('/.grok/config.toml');
     expect(acks[0]?.status).toBe('success');
   });
 

@@ -150,7 +150,7 @@ export async function writeGrokModels(
   const next = models.length > 0 ? ensureDefault(`${body}\n`, models[0].model_id) : `${body}\n`;
 
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await writeRegularFile(file, next.endsWith('\n') ? next : `${next}\n`);
+  await writeRegularFile(file, next.endsWith('\n') ? next : `${next}\n`, { mode: 0o600 });
 }
 
 /** The model tables currently in `raw`, keyed by the id in the header. */

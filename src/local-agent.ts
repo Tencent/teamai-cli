@@ -5435,6 +5435,7 @@ async function applyModelConfig(
       ? path.join(workspacePath, '.grok', 'config.toml')
       : path.join(toolHome('grok'), 'config.toml');
 
+    if (workspacePath && models.length > 0) await keepModelKeyOutOfGit(file);
     await reconcileGrokModels(models, fullSnapshot, manifest.deliveredModels?.grok, file, saveDelivered('grok'));
 
     return;

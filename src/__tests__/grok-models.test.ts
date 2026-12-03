@@ -48,4 +48,20 @@ describe('grok model delivery', () => {
       max_completion_tokens: 1024,
     });
   });
+
+  it('creates a new config with owner-only permissions', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, '.grok', 'config.toml');
+
+    await writeGrokModels(file, [{
+      provider: 'openai',
+      model_id: 'team/default',
+      name: 'Team',
+      base_url: 'https://example.test/v1',
+      api_key: 'secret',
+    }], [], false);
+
+    if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
 });
