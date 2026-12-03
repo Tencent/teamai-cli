@@ -80,7 +80,7 @@ function unescapeKey(value: string): string {
   return value.replace(/\\(["\\])/g, '$1');
 }
 
-/** Drop one `[model."<id>"]` table, including the lines that belong to it. */
+/** Drop one `[model."<id>"]` table, its default selection, and the lines that belong to it. */
 export function removeGrokModel(source: string, id: string): string {
   const lines = source.split(/\r?\n/);
   const kept: string[] = [];
@@ -101,7 +101,19 @@ export function removeGrokModel(source: string, id: string): string {
     if (!skipping) kept.push(line);
   }
 
-  return kept.join('\n').replace(/\n{3,}/g, '\n\n');
+  const text = kept.join('\n').replace(/\n{3,}/g, '\n\n');
+  const defaultValue = quote(id);
+  let inModels = false;
+  const withoutDefault: string[] = [];
+
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) inModels = line.trim() === '[models]';
+    const value = inModels ? /^\s*default\s*=\s*(.+?)\s*$/.exec(line)?.[1] : undefined;
+
+    if (value !== defaultValue) withoutDefault.push(line);
+  }
+
+  return withoutDefault.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
 function ensureDefault(source: string, id: string): string {

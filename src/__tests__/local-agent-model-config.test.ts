@@ -9,6 +9,7 @@ import JSON5 from 'json5';
 import { z } from 'zod';
 import * as localAgent from '../local-agent.js';
 import type { DeliveredModel, ModelDeliveryCommit, ModelDeliveryRecord } from '../local-agent.js';
+import { grokModelsIn } from '../grok-models.js';
 
 const { ModelDeliveryRecordSchema, scanDeliveredModels } = localAgent;
 
@@ -553,6 +554,29 @@ describe('local-agent: apply_model_config', () => {
     expect(exclude).toContain('# [teamai:credentials:start]');
     expect(exclude).toContain('/.grok/config.toml');
     expect(acks[0]?.status).toBe('success');
+  });
+
+  it('remove-http takes delivered Grok models out of their recorded config', async () => {
+    const workspace = path.join(home, 'project');
+    await fse.ensureDir(workspace);
+    const configPath = path.join(home, '.teamai/local-agent/config.json');
+    const config = await fse.readJson(configPath);
+    config.workspaceBindings[workspace] = { projectId: 5, projectName: 'Project 5', boundAt: '2026-09-09T00:00:00.000Z', ideType: 'grok' };
+    await fse.writeJson(configPath, config);
+    stubSync({ id: 49, type: 'apply_model_config', scope: 'workspace', workspace_path: workspace, cmd: JSON.stringify(deliveredModel) });
+    const { reportAndSyncLocalAgent, removeLocalAgentHttp } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: workspace, tool: 'grok', status: 'running' });
+    const file = path.join(workspace, '.grok/config.toml');
+    expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(1);
+
+    process.exitCode = undefined;
+    await removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    const cleaned = await fse.readFile(file, 'utf8');
+    expect(grokModelsIn(cleaned).size).toBe(0);
+    expect(cleaned).not.toContain(`default = ${JSON.stringify(deliveredModel.model_id)}`);
+    expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(false);
   });
 
   it('keeps the record of a workspace model remove-http could not take out, and takes it out on the retry', async () => {
@@ -2035,6 +2059,35 @@ describe('DeepSeek Harness delivered model candidates', () => {
 });
 
 describe('model delivery transaction', () => {
+  it('keeps earlier Grok models owned across incremental deliveries and drops them on an empty snapshot', async () => {
+    const file = path.join(root, '.grok', 'config.toml');
+    const a = await localAgent.reconcileGrokModels([model('a')], false, undefined, file);
+    const b = await localAgent.reconcileGrokModels([model('b')], false, a, file);
+
+    expect(Object.keys(b.files[file]?.entries ?? {})).toEqual(expect.arrayContaining(['a', 'b']));
+    expect(grokModelsIn(fs.readFileSync(file, 'utf8')).size).toBe(2);
+
+    const empty = await localAgent.reconcileGrokModels([], true, b, file);
+
+    expect(empty.files[file]).toBeUndefined();
+    const cleaned = fs.readFileSync(file, 'utf8');
+    expect(grokModelsIn(cleaned).size).toBe(0);
+    expect(cleaned).not.toContain('default = "a"');
+  });
+
+  it('restores a Grok config when the record commit fails', async () => {
+    const file = path.join(root, '.grok', 'config.toml');
+    const original = '# member config\n[session]\nauto_compact = true\n';
+
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, original);
+
+    await expect(localAgent.reconcileGrokModels([model('a')], false, undefined, file, async () => {
+      throw new Error('manifest write failed');
+    })).rejects.toThrow(/manifest write failed.*restored/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
   it('restores every written file when the record commit fails', async () => {
     const file = path.join(root, 'openclaw.json');
     const original = '// keep\n{\n  "models": { "providers": {} }\n}\n';

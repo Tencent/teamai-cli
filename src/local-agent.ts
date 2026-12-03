@@ -41,7 +41,7 @@ import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename 
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
 import { resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
-import { grokModelsIn, writeGrokModels, type GrokModel } from './grok-models.js';
+import { grokModelsIn, removeGrokModel, writeGrokModels, type GrokModel } from './grok-models.js';
 import {
   supportsTransport,
   renderJsonEntry,
@@ -5077,6 +5077,29 @@ async function removeWorkspaceModels(): Promise<string[]> {
     }
   }
 
+  for (const [file, record] of Object.entries(manifest.deliveredModels?.grok?.files ?? {})) {
+    if (record.agent !== 'grok') continue;
+
+    try {
+      const source = await readFileSafe(file);
+
+      if (source === null) continue;
+      const current = grokModelsIn(source);
+      let next = source;
+
+      for (const [id, entry] of Object.entries(record.entries)) {
+        const value = current.get(id);
+
+        if (value && modelHash(value) === entry.hash) next = removeGrokModel(next, id);
+      }
+
+      if (next !== source) await writeFileAtomic(file, next);
+    } catch (e) {
+      left.push(file);
+      log.warn(`Could not remove teamai's models from ${file}: ${messageOf(e)}`);
+    }
+  }
+
   return left;
 }
 
@@ -9361,7 +9384,7 @@ function grokFileEntries(raw: string): Map<string, ModelFileEntry> {
   return entries;
 }
 
-async function reconcileGrokModels(
+export async function reconcileGrokModels(
   models: readonly DeliveredModel[],
   fullSnapshot: boolean,
   previous: ModelDeliveryRecord | undefined,
@@ -9371,37 +9394,57 @@ async function reconcileGrokModels(
   checkModels(models);
   const previousEntries = previous?.files[file]?.entries ?? {};
   const previousIds = Object.keys(previousEntries);
+  const snapshot = await fileSnapshot(file);
 
-  await writeGrokModels(file, models, previousIds, fullSnapshot);
-  const raw = await readFileSafe(file);
-  const written = grokModelsIn(raw ?? '');
-  const entries: ModelDeliveryRecord['files'][string]['entries'] = {};
+  try {
+    await writeGrokModels(file, models, previousIds, fullSnapshot);
+    const raw = await readFileSafe(file);
+    const written = grokModelsIn(raw ?? '');
+    const entries: ModelDeliveryRecord['files'][string]['entries'] = {};
 
-  for (const model of models) {
-    const value = written.get(model.model_id);
+    for (const model of models) {
+      const value = written.get(model.model_id);
 
-    if (!value) throw new Error(`apply_model_config: grok did not keep model "${model.model_id}" in ${file}`);
-    entries[model.model_id] = { provider: model.provider, name: model.name, hash: modelHash(value) };
+      if (!value) throw new Error(`apply_model_config: grok did not keep model "${model.model_id}" in ${file}`);
+      entries[model.model_id] = { provider: model.provider, name: model.name, hash: modelHash(value) };
+    }
+
+    if (!fullSnapshot) {
+      for (const [id, entry] of Object.entries(previousEntries)) {
+        const value = written.get(id);
+
+        if (entries[id] === undefined && value && modelHash(value) === entry.hash) entries[id] = entry;
+      }
+    }
+
+    const files = { ...previous?.files };
+
+    if (Object.keys(entries).length === 0) delete files[file];
+    else {
+      files[file] = {
+        agent: 'grok',
+        provider: models[0]?.provider ?? previous?.files[file]?.provider ?? 'grok',
+        entries,
+      };
+    }
+
+    const record: ModelDeliveryRecord = previous?.credentials
+      ? { version: 1, files, credentials: previous.credentials }
+      : { version: 1, files };
+
+    await commit?.(record);
+
+    return record;
+  } catch (error) {
+    const unrestored = await restoreModelWrites([{ file, original: snapshot.content, originalMode: snapshot.mode, next: null, private: false }]);
+
+    throw new Error(
+      unrestored.length === 0
+        ? `${messageOf(error)}. The model files were restored.`
+        : `${messageOf(error)}. These files could not be restored: ${unrestored.join('; ')}`,
+      { cause: error },
+    );
   }
-
-  const files = { ...previous?.files };
-
-  if (Object.keys(entries).length === 0) delete files[file];
-  else {
-    files[file] = {
-      agent: 'grok',
-      provider: models[0]?.provider ?? previous?.files[file]?.provider ?? 'grok',
-      entries,
-    };
-  }
-
-  const record: ModelDeliveryRecord = previous?.credentials
-    ? { version: 1, files, credentials: previous.credentials }
-    : { version: 1, files };
-
-  await commit?.(record);
-
-  return record;
 }
 
 function dshFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {
