@@ -183,6 +183,7 @@ export const tools = {
         localScope: { file: { in: 'codebuddy-config-dir', path: '.codebuddy.json' }, key: 'realpath' },
         reads: [{ base: 'project', firstOf: ['.mcp.json', 'mcp.json'], when: 'cwdOnly', evidence: 'source' }],
       },
+      retired: { project: ['.workbuddypro/mcp.json'] },
     },
     // `settings.json` took teamai's hook entries on the live install (verified).
     // SubagentStop stays at WorkBuddy's conservative `false` until Pro's engine
