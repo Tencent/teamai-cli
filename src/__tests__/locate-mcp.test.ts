@@ -726,7 +726,7 @@ const COMPLETE_ROWS: readonly MatrixRow[] = [
     existingDirs: ['~/.workbuddypro'],
     installed: { probe: '~/.workbuddypro', met: true },
     reads: [{ at: '~/.workbuddypro/.mcp.json', key: ['mcpServers'], when: 'always' }, { at: '~/.workbuddypro/mcp.json', key: ['mcpServers'], when: 'always', shadowedBy: '~/.workbuddypro/.mcp.json' }],
-    source: 'WorkBuddy Pro live install: user servers in ~/.workbuddypro, .mcp.json before mcp.json',
+    source: 'CodeBuddy engine; WorkBuddy Pro launcher binding of ~/.workbuddypro',
     retired: [{ at: '~/.workbuddypro/mcp.json', was: 'lookup' }],
   },
   {
@@ -735,8 +735,8 @@ const COMPLETE_ROWS: readonly MatrixRow[] = [
     existingDirs: ['<root>/.workbuddypro'],
     installed: { probe: '<root>/.workbuddypro', met: true },
     reads: [{ at: '<root>/.mcp.json', key: ['mcpServers'], when: 'cwdOnly' }, { at: '<root>/mcp.json', key: ['mcpServers'], when: 'cwdOnly', shadowedBy: '<root>/.mcp.json' }, { at: '~/.codebuddy.json', key: ['mcpServers'], projectKey: '<root>', when: 'cwdOnly' }],
-    source: 'WorkBuddy Pro shares the engine project MCP files; its own root only says it is installed',
-    retired: [{ at: '<root>/mcp.json', was: 'lookup' }, { at: '~/.codebuddy.json', was: 'other-scope' }],
+    source: 'CodeBuddy engine; WorkBuddy Pro launcher binding of ~/.workbuddypro',
+    retired: [{ at: '<root>/.workbuddypro/mcp.json', was: 'default' }, { at: '<root>/mcp.json', was: 'lookup' }, { at: '~/.codebuddy.json', was: 'other-scope' }],
     broken: { 'project-subdir': { reason: 'cwd-only', issue: '#1221' } },
   },
   {

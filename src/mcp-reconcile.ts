@@ -2350,8 +2350,8 @@ export async function recordedMcpFileEvidence(targets: McpTarget[], owned?: McpO
   for (const target of targets) {
     const placed = await mcpEntriesByPlacement(target);
 
-    const other = [...placed?.keyed.keys() ?? []].find((name) => !owned(target).includes(name))
-      ?? [...placed?.bare.keys() ?? []].find((name) => !owned(target, { bare: true }).includes(name));
+    const other = unownedServer(owned(target), placed?.keyed.keys() ?? [])
+      ?? unownedServer(owned(target, { bare: true }), placed?.bare.keys() ?? []);
 
     if (other !== undefined) {
       return `teamai may have written a resolved value to it for ${targets.map((t) => t.tool).join(', ')} under an earlier toolPaths mapping, `
@@ -2384,24 +2384,47 @@ async function mcpEntriesByPlacement(target: McpTarget): Promise<{ keyed: Map<st
 
 /**
  * For a target of a file other tools map today, the servers their records own under its key, or, with
- * `bare`, at a Copilot project file's top level, where only Copilot writes.
+ * `bare`, at a Copilot project file's top level, where only Copilot writes. Null when none of those
+ * tools has a record: the file was never noted, so a server there may still be an earlier write.
  */
-export type McpOwnedFor = (target: McpTarget, options?: { bare?: boolean }) => readonly string[];
+export type McpOwnedFor = (target: McpTarget, options?: { bare?: boolean }) => readonly string[] | null;
+
+/**
+ * A server in `present` that the mappers' records do not account for. An empty record list owns
+ * nothing, so what remains is the member's. Null records (no tool noted the file) leave every server open.
+ */
+function unownedServer(owned: readonly string[] | null, present: Iterable<string>): string | undefined {
+  const names = [...present];
+
+  if (owned === null) return names[0];
+
+  if (owned.length === 0) return undefined;
+
+  return names.find((name) => !owned.includes(name));
+}
 
 /**
  * `McpOwnedFor` from `mappedBy`, the tools a file's mapping reaches today: only the records of those that
  * keep their servers under the judged target's key count (#882). Undefined when no tool maps it today.
+ * Null from the function when none of them has a record for that key.
  */
 export function ownedByMappers(mappedBy: readonly string[], manifest: ManagedMcpManifest | undefined): McpOwnedFor | undefined {
   if (mappedBy.length === 0) return undefined;
 
-  return (target, options = {}) => mappedBy
-    .filter((tool) => {
+  return (target, options = {}) => {
+    const recorded = mappedBy.flatMap((tool) => {
       const format = mcpFormatOf(tool);
 
-      return format !== null && (options.bare ? format === 'copilot' : sameServerKey(format, target.format));
-    })
-    .flatMap((tool) => manifest?.[managedMcpManifestKey(tool, true)] ?? []).map((record) => record.name);
+      if (format === null || (options.bare ? format !== 'copilot' : !sameServerKey(format, target.format))) return [];
+      const list = manifest?.[managedMcpManifestKey(tool, true)];
+
+      return list === undefined ? [] : [list];
+    });
+
+    if (recorded.length === 0) return null;
+
+    return recorded.flat().map((record) => record.name);
+  };
 }
 
 /**
@@ -2449,7 +2472,7 @@ async function observeMcpConfigs(
     const holding = !stillTracked && await recordedMcpFileEvidence(group, owned) !== null;
 
     for (const target of group) {
-      const observation: McpFileObservation = { file, tool: target.tool, state, holding, owned: owned ? [...owned(target)] : [] };
+      const observation: McpFileObservation = { file, tool: target.tool, state, holding, owned: owned?.(target) ?? [] };
 
       if (tracked) observation.tracked = stillTracked;
 
@@ -3227,7 +3250,7 @@ async function protectProjectMcpConfigs(
     const holding = await earlierMappedMcpFileEvidence(target, teamDefs, vars, ctx, owned) !== null;
 
     if (holding) found.push(target.file);
-    const observation: McpFileObservation = { file: target.file, tool: target.tool, state, holding, owned: owned ? [...owned(target)] : [] };
+    const observation: McpFileObservation = { file: target.file, tool: target.tool, state, holding, owned: owned?.(target) ?? [] };
 
     if (owned) observation.remapped = true;
     observations.push(observation);
