@@ -4911,7 +4911,7 @@ async function mayHoldModelKey(file: string): Promise<boolean> {
   let content: string | null;
 
   try {
-    content = await readFileSafe(file);
+    content = await readFileIfExists(file);
   } catch {
     return true;
   }
@@ -4990,7 +4990,7 @@ export async function modelFilesBehind(
 
     const there = options.withKey
       ? await mayHoldModelKey(file)
-      : await fs.promises.lstat(file).then(() => true, () => false);
+      : await fs.promises.lstat(file).then(() => true, (error) => errnoCode(error) !== 'ENOENT');
 
     if (there) files.add(file);
   }
@@ -5084,7 +5084,7 @@ async function removeWorkspaceModels(): Promise<string[]> {
 
     try {
       await withMcpLock(async () => {
-        const source = await readFileSafe(file);
+        const source = await readFileIfExists(file);
 
         if (source === null) return;
         const current = grokModelsIn(source);
@@ -5123,7 +5123,7 @@ interface BuddyModelsDocument {
 }
 
 async function readBuddyModelEntries(filePath: string): Promise<BuddyModelsDocument> {
-  const source = await readFileSafe(filePath);
+  const source = await readFileIfExists(filePath);
 
   // The current WorkBuddy / CodeBuddy documentation uses an object wrapper.
   // Product releases also accept the legacy top-level array, so preserve that
@@ -5221,7 +5221,11 @@ async function reconcileBuddyModels(
   }
 
   const document = doc ?? preserved;
-  const present = await fs.promises.lstat(targetFile).catch(() => null);
+
+  const present = await fs.promises.lstat(targetFile).catch((error) => {
+    if (errnoCode(error) === 'ENOENT') return null;
+    throw error;
+  });
 
   if (workspacePath && Object.keys(nextManaged).length === 0 && holdsNoModels(document)) {
     if (!present || (scopeManifest.createdModelsFile && !present.isSymbolicLink() && await gitUntracked(targetFile))) {

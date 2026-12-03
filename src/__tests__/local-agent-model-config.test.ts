@@ -125,6 +125,26 @@ const deliveredModel = {
   context_window: 128000,
 };
 
+async function deliverWorkspaceModel(tool: 'grok' | 'workbuddy', git = false) {
+  const workspace = path.join(home, 'project');
+  await fse.ensureDir(workspace);
+  if (git) expect(spawnSync('git', ['init', '-q'], { cwd: workspace }).status).toBe(0);
+  const config = path.join(home, '.teamai/local-agent/config.json');
+  const settings = await fse.readJson(config);
+  settings.workspaceBindings[workspace] = { projectId: 5, projectName: 'Project 5', boundAt: '2026-09-09T00:00:00.000Z', ideType: tool };
+  await fse.writeJson(config, settings);
+  const acks = stubSync({ id: 49, type: 'apply_model_config', scope: 'workspace', workspace_path: workspace, cmd: JSON.stringify(deliveredModel) });
+  await localAgent.reportAndSyncLocalAgent({ cwd: workspace, tool, status: 'running' });
+  expect(acks[0]?.status).toBe('success');
+
+  return {
+    workspace,
+    config,
+    file: path.join(workspace, tool === 'grok' ? '.grok/config.toml' : '.codebuddy/models.json'),
+    manifest: path.join(home, '.teamai/local-agent/model-manifest.json'),
+  };
+}
+
 describe('local-agent: apply_model_config', () => {
   it('persists a direct model payload for CodeBuddy, then acks with the task type', async () => {
     await fse.outputJson(path.join(home, '.codebuddy/models.json'), {
@@ -617,6 +637,101 @@ describe('local-agent: apply_model_config', () => {
     expect(await fse.readFile(file, 'utf8')).toContain(memberTable);
     expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(1);
     expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(true);
+  });
+
+  it.each([
+    { tool: 'grok', operation: 'open', code: 'EACCES' },
+    { tool: 'workbuddy', operation: 'open', code: 'EIO' },
+    { tool: 'workbuddy', operation: 'lstat', code: 'EACCES' },
+  ] as const)('remove-http can retry $tool cleanup after $operation fails with $code', async ({ tool, operation, code }) => {
+    const { config, file, manifest } = await deliverWorkspaceModel(tool);
+    const original = await fse.readFile(file, 'utf8');
+    const record = await fse.readFile(manifest, 'utf8');
+    const denied = Object.assign(new Error(`simulated ${operation} failure`), { code });
+    const open = fs.promises.open.bind(fs.promises);
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    const failure = operation === 'open'
+      ? vi.spyOn(fs.promises, 'open').mockImplementation(async (target, ...args) => {
+        if (target === file) throw denied;
+        return open(target, ...args);
+      })
+      : vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target, ...args) => {
+        if (target === file) throw denied;
+        return lstat(target, ...args);
+      });
+
+    process.exitCode = undefined;
+    try {
+      await localAgent.removeLocalAgentHttp();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      failure.mockRestore();
+      process.exitCode = undefined;
+    }
+
+    expect(await fse.readJson(config)).toMatchObject({ disabled: true });
+    expect(await fse.readFile(file, 'utf8')).toBe(original);
+    expect(await fse.readFile(manifest, 'utf8')).toBe(record);
+
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    if (tool === 'grok') expect(await fse.readFile(file, 'utf8')).not.toContain('proxy-token');
+    else expect(await fse.pathExists(file)).toBe(false);
+    expect(await fse.pathExists(manifest)).toBe(false);
+  });
+
+  it.each(['grok', 'workbuddy'] as const)('remove-http succeeds when the recorded %s config is already missing', async (tool) => {
+    const { file, manifest } = await deliverWorkspaceModel(tool);
+    await fse.remove(file);
+    process.exitCode = undefined;
+
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    expect(await fse.pathExists(file)).toBe(false);
+    expect(await fse.pathExists(manifest)).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('uninstall keeps the Grok cleanup record and Git protection when the config is unreadable', async () => {
+    const { workspace, file, manifest } = await deliverWorkspaceModel('grok', true);
+    const exclude = path.join(workspace, '.git/info/exclude');
+    const original = await fse.readFile(file, 'utf8');
+    const record = await fse.readFile(manifest, 'utf8');
+    const configModule = await import('../config.js');
+    vi.spyOn(configModule, 'autoDetectInit').mockRejectedValue(new Error('no valid TeamAI configuration'));
+    const { uninstall } = await import('../uninstall.js');
+    const denied = Object.assign(new Error('simulated access failure'), { code: 'EACCES' });
+    const open = fs.promises.open.bind(fs.promises);
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    const readFailure = vi.spyOn(fs.promises, 'open').mockImplementation(async (target, ...args) => {
+      if (target === file) throw denied;
+      return open(target, ...args);
+    });
+    const statFailure = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target, ...args) => {
+      if (target === file) throw denied;
+      return lstat(target, ...args);
+    });
+
+    process.exitCode = undefined;
+    try {
+      await uninstall({ force: true });
+      expect(process.exitCode).toBe(1);
+    } finally {
+      readFailure.mockRestore();
+      statFailure.mockRestore();
+      process.exitCode = undefined;
+    }
+
+    expect(await fse.readFile(file, 'utf8')).toBe(original);
+    expect(await fse.readFile(manifest, 'utf8')).toBe(record);
+    expect(await fse.readFile(exclude, 'utf8')).toContain('/.grok/config.toml');
+
+    await uninstall({ force: true });
+
+    expect(process.exitCode).toBeUndefined();
+    expect(await fse.readFile(file, 'utf8')).not.toContain('proxy-token');
+    expect(await fse.pathExists(manifest)).toBe(false);
   });
 
   it('keeps the record of a workspace model remove-http could not take out, and takes it out on the retry', async () => {
