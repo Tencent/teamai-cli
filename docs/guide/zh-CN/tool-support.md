@@ -167,3 +167,4 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 - Codex CLI (`codex`): `CODEX_HOME`
 - Pi Coding Agent (`pi`): `PI_CODING_AGENT_DIR`
 - CodeBuddy (`codebuddy`): `CODEBUDDY_CONFIG_DIR`
+- Grok (`grok`): `GROK_HOME`

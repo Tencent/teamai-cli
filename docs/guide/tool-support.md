@@ -167,3 +167,4 @@ A workflow step on one of these tools starts it with the variable after it set t
 - Codex CLI (`codex`): `CODEX_HOME`
 - Pi Coding Agent (`pi`): `PI_CODING_AGENT_DIR`
 - CodeBuddy (`codebuddy`): `CODEBUDDY_CONFIG_DIR`
+- Grok (`grok`): `GROK_HOME`
