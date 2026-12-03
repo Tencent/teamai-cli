@@ -60,7 +60,10 @@ export function startupEntries(root) {
  * it answers.
  * @param {string} root
  */
-function startupsOf(root) {
+function startupsOf(nativeRoot) {
+  // The native root reaches this from a temporary directory, so its separators are the platform's. Everything below
+  // joins and cuts it with path.posix, which would keep a backslash inside the entries it reports.
+  const root = nativeRoot.split('\\').join('/');
   const known = startups.get(root);
 
   if (known !== undefined) return known;
