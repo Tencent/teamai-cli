@@ -585,6 +585,11 @@ export function renderGrokBlock(def: McpServerDef): string {
   const lines = [`[mcp_servers.${def.name}]`];
   const seconds = def.timeout === undefined ? undefined : Math.ceil(def.timeout / 1000);
 
+  if (seconds !== undefined) {
+    lines.push(`startup_timeout_sec = ${seconds}`);
+    lines.push(`tool_timeout_sec = ${seconds}`);
+  }
+
   if (def.transport === 'http' || def.transport === 'sse') {
     lines.push(`url = ${q(def.url ?? '')}`);
     const headers = def.headers ?? {};
@@ -606,11 +611,6 @@ export function renderGrokBlock(def: McpServerDef): string {
 
       for (const [key, value] of Object.entries(env)) lines.push(`${q(key)} = ${q(value)}`);
     }
-  }
-
-  if (seconds !== undefined) {
-    lines.push(`startup_timeout_sec = ${seconds}`);
-    lines.push(`tool_timeout_sec = ${seconds}`);
   }
 
   return lines.join('\n') + '\n';
