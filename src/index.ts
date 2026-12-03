@@ -165,7 +165,7 @@ program
     // move (read-only commands use the double-read fallback). Dry-run previews.
     const name = actionCommand.name();
 
-    if (TEAMAI_HOOK_SUBCOMMANDS.some((subcommand) => subcommand === name)) return;
+    if (name === 'grok-hook-copy-check' || TEAMAI_HOOK_SUBCOMMANDS.some((subcommand) => subcommand === name)) return;
 
     if (!triggersMigration(actionCommand)) return;
 
@@ -1467,6 +1467,14 @@ program
       const { dashboardReport } = await import('./dashboard-collector.js');
       await dashboardReport(cmdOpts.tool);
     }
+  });
+
+program
+  .command('grok-hook-copy-check <event> <key>', { hidden: true })
+  .action(async (event: string, key: string) => {
+    const { grokLoadedHookMatches } = await import('./claude-hook-host.js');
+
+    process.exitCode = grokLoadedHookMatches(event, [key]) ? 0 : 1;
   });
 
 program

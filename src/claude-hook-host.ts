@@ -22,12 +22,12 @@ import type { DeliveryPlace } from './locate.js';
 import { shellQuoteValue } from './utils/shell-profile.js';
 import { findGitBashWindows } from './bundled-runtime.js';
 import { readRegularFileSync } from '@teamai/shared/regular-file';
+import { spawnCommandSync } from '@teamai/shared/exec';
 import { toolOf } from './tool-registry.js';
-import { recognisedBuiltinHookDefs } from './builtin-hooks.js';
+import { recognisedBuiltinHookDefs, TEAMAI_BIN_DIR } from './builtin-hooks.js';
 
 const CURSOR_MARKER = '--tool cursor';
 const COPILOT_MARKER = '--tool copilot';
-const GROK_MARKER = '--tool grok';
 
 /**
  * The [event, matcher, command] entries Copilot runs from a parsed hook file.
@@ -105,14 +105,13 @@ function copilotCopyKey(event: string, matcher: string | undefined, command: str
   return createHash('sha256').update(JSON.stringify([event, matcher && matcher !== '*' ? matcher : '', command])).digest('hex');
 }
 
-/** The key GROK_COPY_CHECK computes for one Claude-shaped Grok hook entry: event, matcher and command, `*` as no matcher. */
-function grokCopyKey(event: string, matcher: string | undefined, command: string): string {
+/** Identity of a Grok hook, with `*` and no matcher equivalent. */
+export function grokCopyKey(event: string, matcher: string | undefined, command: string): string {
   return createHash('sha256').update(JSON.stringify([event, matcher && matcher !== '*' ? matcher : '', command])).digest('hex');
 }
 
-// Grok's hook file is Claude-shaped. argv is the event, the key, the matcher, then the files.
-// A fixed string, like COPILOT_RUNS_ENTRIES_SOURCE: the bundler must not rewrite it.
-export const GROK_COPY_CHECK = [
+// Historical shell guard source, kept byte-for-byte for ownership recovery.
+const GROK_COPY_CHECK = [
   'const fs = require("node:fs"), crypto = require("node:crypto");',
   'const key = (event, matcher, command) => crypto.createHash("sha256").update(JSON.stringify([event, matcher, command])).digest("hex");',
   'const hit = (file) => { let data; try { data = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return false; }',
@@ -121,25 +120,39 @@ export const GROK_COPY_CHECK = [
   'process.exit(process.argv.slice(4).some(hit) ? 0 : 1);',
 ].join(' ');
 
-const GrokRunsEntrySchema = z.object({
-  matcher: z.string().optional().catch(undefined),
-  hooks: z.array(z.object({ command: z.string().optional().catch(undefined) })).optional(),
+const GrokCommandSchema = z.object({
+  type: z.literal('command'),
+  command: z.string().min(1),
+  args: z.never().optional(),
+  env: z.never().optional(),
 });
 
-/**
- * The [event, matcher, command] entries Grok runs from its Claude-shaped hook file, a `*` or missing matcher as `''`.
- * Every check of what Grok runs goes through this one predicate; the shell guard runs the same logic from
- * GROK_COPY_CHECK, and claude-hook-host.test.ts runs both.
- */
+const GrokRunsEntrySchema = z.object({
+  matcher: z.string().optional(),
+  hooks: z.array(JsonValueSchema),
+});
+
+/** Candidate command entries on disk, not evidence that Grok loaded them. */
 export function grokRunsEntries(data: JsonValue): Array<[string, string, string]> {
   const file = z.object({ hooks: z.record(z.string(), JsonValueSchema).optional() }).safeParse(data);
 
   if (!file.success || file.data.hooks === undefined) return [];
 
   return Object.entries(file.data.hooks).flatMap(([event, entries]) => {
-    const list = z.array(GrokRunsEntrySchema).safeParse(entries);
+    const list = z.array(JsonValueSchema).safeParse(entries);
 
-    return list.success ? list.data.flatMap(({ matcher, hooks }) => (hooks ?? []).flatMap((hook) => (hook.command === undefined ? [] : [[event, matcher && matcher !== '*' ? matcher : '', hook.command] as const]))) : [];
+    return list.success ? list.data.flatMap((entry) => {
+      const group = GrokRunsEntrySchema.safeParse(entry);
+
+      if (!group.success) return [];
+      const { matcher, hooks } = group.data;
+
+      return hooks.flatMap((hook) => {
+        const command = GrokCommandSchema.safeParse(hook);
+
+        return command.success ? [[event, matcher ?? '*', command.data.command] as const] : [];
+      });
+    }) : [];
   });
 }
 
@@ -152,11 +165,7 @@ function powershellQuoteValue(value: string): string {
 const POWERSHELL_CURSOR_HOOK_SKIP =
   'if ($env:CURSOR_VERSION) { $teamaiHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }; $files = @(); if ($teamaiHome) { $files += Join-Path (Join-Path $teamaiHome ".cursor") "hooks.json" }; if ($env:CURSOR_PROJECT_DIR) { $files += Join-Path (Join-Path $env:CURSOR_PROJECT_DIR ".cursor") "hooks.json" }; foreach ($file in $files) { if (Select-String -LiteralPath $file -SimpleMatch "--tool cursor" -Quiet -ErrorAction SilentlyContinue) { exit 0 } } }; ';
 
-/** PowerShell equivalent of the Grok guard when the inherited hook has no event to match. */
-const POWERSHELL_GROK_HOOK_SKIP =
-  'if ($env:GROK_HOOK_EVENT) { $teamaiHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }; $grokHome = if ($env:GROK_HOME) { $env:GROK_HOME } elseif ($teamaiHome) { Join-Path $teamaiHome ".grok" } else { $null }; $files = @(); if ($grokHome) { $files += Join-Path (Join-Path $grokHome "hooks") "teamai.json" }; if ($env:GROK_WORKSPACE_ROOT) { $files += Join-Path (Join-Path $env:GROK_WORKSPACE_ROOT ".grok") (Join-Path "hooks" "teamai.json") }; foreach ($file in $files) { if (Select-String -LiteralPath $file -SimpleMatch "--tool grok" -Quiet -ErrorAction SilentlyContinue) { exit 0 } } }; ';
-
-/** PowerShell Grok guard: exit only when a hook file has this event, matcher and command. */
+/** Historical PowerShell guard, rendered only to recover ownership. */
 function powershellGrokHookSkip(event: string, matcher: string | undefined, command: string): string {
   const expectedMatcher = matcher && matcher !== '*' ? matcher : '';
 
@@ -210,12 +219,7 @@ export function claudeHookUsesPowerShell(
 const CURSOR_HOOK_SKIP =
   'if [ -n "$CURSOR_VERSION" ] && { home="${HOME:-$USERPROFILE}"; [ -n "$home" ] && { grep -q -- \'--tool cursor\' "$home/.cursor/hooks.json" 2>/dev/null || { [ -n "$CURSOR_PROJECT_DIR" ] && grep -q -- \'--tool cursor\' "$CURSOR_PROJECT_DIR/.cursor/hooks.json" 2>/dev/null; }; }; }; then exit 0; fi; ';
 
-// Kept apart from CURSOR_HOOK_SKIP: the legacy prefix is that older text, and a current pull still has to recognise it.
-// Used only when the inherited hook has no event. A known event matches the command instead.
-const GROK_HOOK_SKIP =
-  'if [ -n "$GROK_HOOK_EVENT" ] && { home="${HOME:-$USERPROFILE}"; grok_home="${GROK_HOME:-}"; if [ -z "$grok_home" ] && [ -n "$home" ]; then grok_home="$home/.grok"; fi; { [ -n "$grok_home" ] && grep -q -- \'--tool grok\' "$grok_home/hooks/teamai.json" 2>/dev/null; } || { [ -n "$GROK_WORKSPACE_ROOT" ] && grep -q -- \'--tool grok\' "$GROK_WORKSPACE_ROOT/.grok/hooks/teamai.json" 2>/dev/null; }; }; then exit 0; fi; ';
-
-/** POSIX Grok guard: exit only when a hook file has this event, matcher and command. */
+/** Historical POSIX guard, rendered only to recover ownership. */
 function posixGrokHookSkip(event: string, matcher: string | undefined, command: string): string {
   return 'if [ -n "$GROK_HOOK_EVENT" ]; then home="${HOME:-$USERPROFILE}"; grok_home="${GROK_HOME:-}"; if [ -z "$grok_home" ] && [ -n "$home" ]; then grok_home="$home/.grok"; fi; '
     + 'if node -e ' + shellQuoteValue(GROK_COPY_CHECK) + ' ' + shellQuoteValue(event) + ' ' + grokCopyKey(event, matcher, command)
@@ -239,25 +243,59 @@ export const LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP = LEGACY_POSIX_CLAUDE_HOOK_OTHER
  * that Claude invokes on the member's machine: PowerShell on native Windows,
  * POSIX shell elsewhere (including Git Bash on Windows).
  */
+export interface GrokHookCopy {
+  event: string;
+  matcher: string | undefined;
+  command: string;
+}
+
 export function claudeHookOtherHostSkip(
   copilotEvent: string | undefined,
   copilotMatcher: string | undefined,
   command: string,
   platform: NodeJS.Platform = process.platform,
   gitBashPath: string | null | undefined = platform === 'win32' ? findGitBashWindows() : null,
+  grokCopy: GrokHookCopy | null = copilotEvent ? { event: copilotEvent, matcher: copilotMatcher, command } : null,
+  previous = false,
 ): string {
-  if (!claudeHookUsesPowerShell(platform, gitBashPath)) {
-    const grok = copilotEvent ? posixGrokHookSkip(copilotEvent, copilotMatcher, command) : GROK_HOOK_SKIP;
+  const powershell = claudeHookUsesPowerShell(platform, gitBashPath);
 
-    if (!copilotEvent) return CURSOR_HOOK_SKIP + grok;
+  if (!previous) {
+    const args = grokCopy && /^[A-Z][A-Za-z]+$/.test(grokCopy.event)
+      ? `${grokCopy.event} ${grokCopyKey(grokCopy.event, grokCopy.matcher, grokCopy.command)}` : '';
+
+    if (powershell) {
+      // Do not feed the event payload to the probe; the actual hook still owns stdin.
+      const grok = args ? `if ($env:GROK_HOOK_EVENT) { try { & teamai grok-hook-copy-check ${args} 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { exit 0 } } catch {} }; ` : '';
+
+      const others = POWERSHELL_CURSOR_HOOK_SKIP + (copilotEvent
+        ? 'if ($env:COPILOT_PROJECT_DIR) { ' + powershellProjectCopilotCopyCheck(copilotEvent, copilotMatcher, command) + '}; ' : '');
+
+      return grok + `if (-not $env:GROK_HOOK_EVENT) { ${others}}; `;
+    }
+
+    const grok = args ? `if [ -n "$GROK_HOOK_EVENT" ] && PATH="\${HOME:-$USERPROFILE}/${TEAMAI_BIN_DIR}:$PATH" teamai grok-hook-copy-check ${args} </dev/null >/dev/null 2>&1; then exit 0; fi; ` : '';
+
+    const others = CURSOR_HOOK_SKIP + (copilotEvent
+      ? 'if [ -n "$COPILOT_PROJECT_DIR" ] && node -e ' + shellQuoteValue(PROJECT_COPILOT_COPY_CHECK) + ' '
+        + `"$COPILOT_PROJECT_DIR/.github/hooks" ${copilotCopyKey(copilotEvent, copilotMatcher, command)} 2>/dev/null; then exit 0; fi; ` : '');
+
+    return grok + `if [ -z "$GROK_HOOK_EVENT" ]; then ${others}fi; `;
+  }
+
+  // Historical rendering only: a match of this exact prefix proves ownership during reconciliation.
+  if (!powershell) {
+    if (!copilotEvent) return CURSOR_HOOK_SKIP;
+
+    const grok = posixGrokHookSkip(copilotEvent, copilotMatcher, command);
 
     return CURSOR_HOOK_SKIP + grok + 'if [ -n "$COPILOT_PROJECT_DIR" ] && node -e ' + shellQuoteValue(PROJECT_COPILOT_COPY_CHECK) + ' '
       + `"$COPILOT_PROJECT_DIR/.github/hooks" ${copilotCopyKey(copilotEvent, copilotMatcher, command)} 2>/dev/null; then exit 0; fi; `;
   }
 
-  const grok = copilotEvent ? powershellGrokHookSkip(copilotEvent, copilotMatcher, command) : POWERSHELL_GROK_HOOK_SKIP;
+  if (!copilotEvent) return POWERSHELL_CURSOR_HOOK_SKIP;
 
-  if (!copilotEvent) return POWERSHELL_CURSOR_HOOK_SKIP + grok;
+  const grok = powershellGrokHookSkip(copilotEvent, copilotMatcher, command);
 
   return POWERSHELL_CURSOR_HOOK_SKIP + grok + 'if ($env:COPILOT_PROJECT_DIR) { '
     + powershellProjectCopilotCopyCheck(copilotEvent, copilotMatcher, command)
@@ -289,35 +327,97 @@ function cursorCopyInstalled(env: NodeJS.ProcessEnv): boolean {
   return false;
 }
 
-/** Grok's own teamai hooks: `$GROK_HOME/hooks/teamai.json`, or `~/.grok` when that variable is unset, and the workspace copy. */
-function grokHookFiles(env: NodeJS.ProcessEnv): string[] {
-  const home = homeDir(env);
-  const grokHome = env.GROK_HOME?.trim() || (home ? path.join(home, '.grok') : undefined);
+const GrokInspectionSchema = z.object({
+  projectTrusted: z.boolean(),
+  hooks: z.array(JsonValueSchema),
+});
+
+const GrokInspectedHookSchema = z.object({
+  event: z.string(),
+  hookType: z.literal('command'),
+  target: z.string(),
+  matcher: z.string().nullish(),
+  disabled: z.literal(false).optional(),
+  enabled: z.literal(true).optional(),
+  source: z.object({ type: z.enum(['user', 'project']), path: z.string() }),
+});
+
+function grokEventName(event: string): string {
+  return event.replace(/([a-z])([A-Z])/g, '$1_$2').replaceAll('-', '_').toLowerCase();
+}
+
+/**
+ * Ask Grok's own loader which candidates are eligible for this workspace.
+ * `inspect` discovers the current configuration; it cannot query a running
+ * session's older snapshot if hooks changed on disk without a reload.
+ */
+export function grokLoadedHookMatches(event: string, keys: readonly string[], env: NodeJS.ProcessEnv = process.env): boolean {
   const workspace = env.GROK_WORKSPACE_ROOT?.trim();
 
-  return [
-    grokHome ? path.join(grokHome, 'hooks', 'teamai.json') : undefined,
-    workspace ? path.join(workspace, '.grok', 'hooks', 'teamai.json') : undefined,
-  ].filter((file): file is string => file !== undefined);
-}
+  if (!keys.length || !workspace || !path.isAbsolute(workspace) || grokEventName(env.GROK_HOOK_EVENT?.trim() ?? '') !== grokEventName(event)) return false;
 
-function grokCopyInstalled(env: NodeJS.ProcessEnv): boolean {
-  return grokHookFiles(env).some((file) => fileHasMarker(file, GROK_MARKER));
-}
+  const home = homeDir(env);
+  const grokHome = env.GROK_HOME?.trim() || (home ? path.join(home, '.grok') : undefined);
 
-/** Whether Grok's own file runs a teamai built-in for the dispatch `hook`: only that entry replaces the copy in Claude's settings. */
-function grokBuiltinRuns(env: NodeJS.ProcessEnv, hook: { event: string; matcher: string }): boolean {
-  const builtins = recognisedBuiltinHookDefs('grok')
-    .filter((def) => def.command.includes(`hook-dispatch ${hook.event} --tool grok`) && (def.matcher ?? '*') === hook.matcher)
-    .map((def) => grokCopyKey(def.event, def.matcher, def.command));
+  if (!grokHome || !path.isAbsolute(grokHome)) return false;
 
-  return builtins.length > 0 && grokHookFiles(env).some((file) => {
+  // Older inspectors omit disabled state. A nonempty store is ambiguous;
+  // in that case preserve the inherited hook rather than guess.
+  try {
+    if (fs.statSync(path.join(grokHome, 'disabled-hooks'), { throwIfNoEntry: false })?.size) return false;
+  } catch {
+    return false;
+  }
+
+  const directories = { user: path.join(grokHome, 'hooks'), project: path.join(workspace, '.grok', 'hooks') };
+
+  const containsCandidate = (dir: string) => {
     try {
-      return grokRunsEntries(JSON.parse(readRegularFileSync(file, 'utf8'))).some((entry) => builtins.includes(grokCopyKey(...entry)));
+      const entries = grokRunsEntries(JSON.parse(readRegularFileSync(path.join(dir, 'teamai.json'), 'utf8')));
+
+      return entries.some((entry) => keys.includes(grokCopyKey(...entry)));
     } catch {
       return false;
     }
-  });
+  };
+
+  const candidates = { user: containsCandidate(directories.user), project: containsCandidate(directories.project) };
+
+  if (!candidates.user && !candidates.project) return false;
+
+  try {
+    // Let Grok inspect the workspace without searching it for the executable.
+    const result = spawnCommandSync('grok', ['--cwd', workspace, 'inspect', '--json'], {
+      cwd: path.dirname(process.execPath), env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 1_500, killSignal: 'SIGKILL', windowsHide: true,
+    });
+
+    if (result.error || result.status !== 0) return false;
+
+    const inspection = GrokInspectionSchema.safeParse(JSON.parse(z.string().parse(result.stdout)));
+
+    return inspection.success && inspection.data.hooks.some((value) => {
+      const row = GrokInspectedHookSchema.safeParse(value);
+
+      if (!row.success) return false;
+      const { source, target, matcher } = row.data;
+
+      return candidates[source.type] && (source.type !== 'project' || inspection.data.projectTrusted)
+        && row.data.event === grokEventName(event) && path.isAbsolute(source.path) && path.normalize(source.path) === directories[source.type]
+        && keys.includes(grokCopyKey(event, matcher ?? undefined, target));
+    });
+  } catch {
+    return false;
+  }
+}
+
+function grokBuiltinRuns(env: NodeJS.ProcessEnv, hook: { event: string; matcher: string }): boolean {
+  const builtins = recognisedBuiltinHookDefs('grok').filter((def) =>
+    def.command.includes(`hook-dispatch ${hook.event} --tool grok`) && (def.matcher ?? '*') === hook.matcher);
+
+  const event = builtins[0]?.event;
+
+  return event !== undefined && grokLoadedHookMatches(event, builtins.map((def) => grokCopyKey(def.event, def.matcher, def.command)), env);
 }
 
 /** Copilot loads every JSON hook file in these directories, including configured filenames. */
@@ -384,9 +484,12 @@ export function readsClaudeSettings(tool: string, where: { readonly file: string
 export function claudeHookRunsInAnotherHost(
   tool: string, env: NodeJS.ProcessEnv = process.env, includeGlobalCopilot = true, place?: DeliveryPlace, hook?: { event: string; matcher: string },
 ): boolean {
-  // Grok loads Claude settings and, when cursor hook entries are on, Cursor's hooks.
-  // Those copies step aside only once Grok's own teamai hooks are on disk.
-  if (env.GROK_HOOK_EVENT?.trim() && (toolOf(tool)?.base ?? tool) !== 'grok' && (hook === undefined ? grokCopyInstalled(env) : grokBuiltinRuns(env, hook))) return true;
+  if (env.GROK_HOOK_EVENT?.trim()) {
+    // Grok also injects CURSOR_VERSION for Cursor entries; it is not Cursor.
+    const inherited = (tool === 'cursor' && !!env.CURSOR_PROJECT_DIR?.trim()) || readsClaudeSettings(tool, { place });
+
+    return inherited && hook !== undefined && grokBuiltinRuns(env, hook);
+  }
 
   if (!readsClaudeSettings(tool, { place })) return false;
 
