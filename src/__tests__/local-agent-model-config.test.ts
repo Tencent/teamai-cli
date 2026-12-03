@@ -10,6 +10,7 @@ import { z } from 'zod';
 import * as localAgent from '../local-agent.js';
 import type { DeliveredModel, ModelDeliveryCommit, ModelDeliveryRecord } from '../local-agent.js';
 import { grokModelsIn } from '../grok-models.js';
+import { log } from '@teamai/shared/log';
 
 const { ModelDeliveryRecordSchema, scanDeliveredModels } = localAgent;
 
@@ -637,6 +638,90 @@ describe('local-agent: apply_model_config', () => {
     expect(await fse.readFile(file, 'utf8')).toContain(memberTable);
     expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(1);
     expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(true);
+  });
+
+  it('remove-http preserves an extra field directly in a delivered Grok model table, keeps the record with a warning, and cleans up after the field is removed', async () => {
+    const { file, manifest } = await deliverWorkspaceModel('grok');
+    const original = await fse.readFile(file, 'utf8');
+    const edited = original.replace(
+      'api_key = "proxy-token"',
+      'api_key = "proxy-token"\ntemperature = 0.2',
+    );
+    expect(edited).not.toBe(original);
+    await fse.writeFile(file, edited);
+    const record = await fse.readFile(manifest, 'utf8');
+    vi.mocked(log.warn).mockClear();
+
+    process.exitCode = undefined;
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBe(1);
+    expect(await fse.readFile(file, 'utf8')).toBe(edited);
+    expect(await fse.readFile(manifest, 'utf8')).toBe(record);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining(deliveredModel.model_id));
+
+    await fse.writeFile(file, original);
+    process.exitCode = undefined;
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    expect(await fse.readFile(file, 'utf8')).not.toContain('proxy-token');
+    expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(0);
+    expect(await fse.pathExists(manifest)).toBe(false);
+  });
+
+  it('remove-http distinguishes a member-edited Grok model from an absent one and finishes once the model is removed', async () => {
+    const { file, manifest } = await deliverWorkspaceModel('grok');
+    const original = await fse.readFile(file, 'utf8');
+    const edited = original.replace(`name = ${JSON.stringify(deliveredModel.name)}`, 'name = "Member Edited"');
+    expect(edited).not.toBe(original);
+    await fse.writeFile(file, edited);
+    const record = await fse.readFile(manifest, 'utf8');
+    vi.mocked(log.warn).mockClear();
+
+    process.exitCode = undefined;
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBe(1);
+    expect(await fse.readFile(file, 'utf8')).toBe(edited);
+    expect(await fse.readFile(manifest, 'utf8')).toBe(record);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining(deliveredModel.model_id));
+
+    const memberOnly = '[session]\nauto_compact = true\n';
+    await fse.writeFile(file, memberOnly);
+    process.exitCode = undefined;
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    expect(await fse.readFile(file, 'utf8')).toBe(memberOnly);
+    expect(await fse.pathExists(manifest)).toBe(false);
+  });
+
+  it('remove-http keeps the Grok config and record when invalid TOML hides a delivered model, then removes it after repair', async () => {
+    const { file, manifest } = await deliverWorkspaceModel('grok');
+    const original = await fse.readFile(file, 'utf8');
+    const broken = `note = """unfinished\n${original}`;
+    await fse.writeFile(file, broken);
+    const record = await fse.readFile(manifest, 'utf8');
+    vi.mocked(log.warn).mockClear();
+
+    process.exitCode = undefined;
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBe(1);
+    expect(await fse.readFile(file, 'utf8')).toBe(broken);
+    expect(await fse.readFile(manifest, 'utf8')).toBe(record);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining(file));
+
+    await fse.writeFile(file, `note = """fixed"""\n${original}`);
+    process.exitCode = undefined;
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    const cleaned = await fse.readFile(file, 'utf8');
+    expect(cleaned).toContain('note = """fixed"""');
+    expect(cleaned).not.toContain('proxy-token');
+    expect(await fse.pathExists(manifest)).toBe(false);
   });
 
   it.each([

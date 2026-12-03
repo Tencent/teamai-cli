@@ -504,6 +504,14 @@ export async function writeGrokModels(
   await writeFileAtomic(file, next.endsWith('\n') ? next : `${next}\n`, { mode: 0o600 });
 }
 
+/** Model ids present in a valid Grok TOML document, including member-edited tables. Throws if `raw` is not valid TOML. */
+export function grokModelIdsIn(raw: string): Set<string> {
+  const doc = parseToml(raw);
+  const models = tomlTable(doc.model);
+
+  return new Set(models !== undefined ? Object.keys(models) : []);
+}
+
 /** The model tables currently in `raw`, keyed by the id in the header. */
 export function grokModelsIn(raw: string): Map<string, GrokModel> {
   const found = new Map<string, GrokModel>();

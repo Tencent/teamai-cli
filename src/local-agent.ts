@@ -41,7 +41,7 @@ import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename 
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
 import { resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
-import { grokModelsIn, removalKeepsMemberSettings, removeGrokModel, writeGrokModels, type GrokModel } from './grok-models.js';
+import { grokModelIdsIn, grokModelsIn, removalKeepsMemberSettings, removeGrokModel, writeGrokModels, type GrokModel } from './grok-models.js';
 import {
   supportsTransport,
   renderJsonEntry,
@@ -5087,23 +5087,41 @@ async function removeWorkspaceModels(): Promise<string[]> {
         const source = await readFileIfExists(file);
 
         if (source === null) return;
+        const present = grokModelIdsIn(source);
         const current = grokModelsIn(source);
         let next = source;
+        let kept = false;
 
         for (const [id, entry] of Object.entries(record.entries)) {
+          if (!present.has(id)) continue;
+
           const value = current.get(id);
 
-          if (!value || modelHash(value) !== entry.hash) continue;
+          if (!value || modelHash(value) !== entry.hash) {
+            log.warn(`Could not remove teamai's model "${id}" from ${file}: its table was edited or holds a setting teamai does not manage.`);
+            kept = true;
+            continue;
+          }
 
           // A setting a member added under the table is not teamai's to take: the file keeps its record.
           if (!removalKeepsMemberSettings(next, [id])) {
             log.warn(`Could not remove teamai's model "${id}" from ${file}: its table holds a setting teamai does not manage.`);
-            left.push(file);
+            kept = true;
             continue;
           }
 
-          next = removeGrokModel(next, id);
+          const candidate = removeGrokModel(next, id);
+
+          if (grokModelIdsIn(candidate).has(id)) {
+            log.warn(`Could not remove teamai's model "${id}" from ${file}: its table could not be safely removed.`);
+            kept = true;
+            continue;
+          }
+
+          next = candidate;
         }
+
+        if (kept) left.push(file);
 
         if (next !== source) await writeFileAtomic(file, next);
       });

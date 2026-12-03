@@ -4,7 +4,7 @@ import path from 'node:path';
 import fse from 'fs-extra';
 import { parse as parseToml } from 'smol-toml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { grokBackend, grokModelsIn, removeGrokModel, writeGrokModels, type GrokDeliveredModel, type GrokModel } from '../grok-models.js';
+import { grokBackend, grokModelIdsIn, grokModelsIn, removeGrokModel, writeGrokModels, type GrokDeliveredModel, type GrokModel } from '../grok-models.js';
 
 const dirs: string[] = [];
 
@@ -341,5 +341,27 @@ describe('grok model delivery', () => {
 
     await expect(writeGrokModels(file, [delivered()], [], false)).rejects.toThrow(/not valid TOML/);
     expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
+
+  it('lists present model ids including member-edited tables and throws on invalid TOML', () => {
+    const raw = [
+      '[model."team/edited"]',
+      'model = "team/edited"',
+      'base_url = "https://example.test/v1"',
+      'name = "Team"',
+      'api_backend = "chat_completions"',
+      'api_key = "secret"',
+      'temperature = 0.2',
+      '',
+      '[model."team/subtable".extra]',
+      'note = "mine"',
+      '',
+      '[model]',
+      '"team/inline" = { name = "Inline" }',
+    ].join('\n');
+
+    expect(grokModelsIn(raw).size).toBe(0);
+    expect([...grokModelIdsIn(raw)].sort()).toEqual(['team/edited', 'team/inline', 'team/subtable']);
+    expect(() => grokModelIdsIn('note = """unfinished\n[model."team/default"]\n')).toThrow();
   });
 });
