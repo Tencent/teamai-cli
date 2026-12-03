@@ -139,6 +139,63 @@ describe('grok model delivery', () => {
     expect(grokModelsIn(raw).get('x')?.name).toBe('Personal');
   });
 
+  it('repairs the default when a snapshot replaces the default model', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const owned = () => true;
+
+    await writeGrokModels(file, [{ ...delivered(), model_id: 'A', name: 'A' }], [], true, owned);
+    await writeGrokModels(file, [{ ...delivered(), model_id: 'B', name: 'B' }], ['A'], true, owned);
+
+    const written = await fs.readFile(file, 'utf8');
+
+    expect(written).toContain('default = "B"');
+    expect(written).not.toContain('default = "A"');
+    expect(grokModelsIn(written).has('A')).toBe(false);
+    expect(grokModelsIn(written).has('B')).toBe(true);
+  });
+
+  it('drops the default when a snapshot removes every model', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const owned = () => true;
+
+    await writeGrokModels(file, [delivered()], [], true, owned);
+    await writeGrokModels(file, [], ['team/default'], true, owned);
+
+    const written = await fs.readFile(file, 'utf8');
+
+    expect(written).not.toMatch(/^\s*default\s*=/m);
+    expect(grokModelsIn(written).size).toBe(0);
+  });
+
+  it('repairs a default whose model table was already removed', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    await fs.writeFile(file, '[models]\ndefault = "A"\n');
+
+    await writeGrokModels(file, [{ ...delivered(), model_id: 'B', name: 'B' }], ['A'], true, () => true);
+
+    const written = await fs.readFile(file, 'utf8');
+
+    expect(written).toContain('default = "B"');
+    expect(written).not.toContain('default = "A"');
+  });
+
+  it('preserves a default for a model teamai never delivered', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    await fs.writeFile(file, '[models]\ndefault = "builtin"\n');
+
+    await writeGrokModels(file, [delivered()], [], true, () => true);
+
+    expect(await fs.readFile(file, 'utf8')).toContain('default = "builtin"');
+  });
+
   it('rejects an invalid merged config without touching the file', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
     dirs.push(dir);

@@ -205,6 +205,30 @@ function renderModel(id: string, model: GrokModel): string {
   return lines.join('\n');
 }
 
+/** Drop the `[models]` default that selects `id`, leaving other settings alone. */
+function removeGrokDefault(source: string, id: string): string {
+  const parsed = tableSegments(source);
+  const result: string[] = [...parsed.preamble];
+  let found = false;
+
+  for (const segment of parsed.segments) {
+    const isModels = segment.key.length === 1 && segment.key[0] === 'models';
+
+    for (const line of segment.lines) {
+      const value = isModels ? /^\s*default\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line)?.[1] : undefined;
+
+      if (value !== undefined && keyPart(value) === id) {
+        found = true;
+        continue;
+      }
+
+      result.push(line);
+    }
+  }
+
+  return found ? result.join('\n').replace(/\n{3,}/g, '\n\n') : source;
+}
+
 /** Drop one `[model."<id>"]` table, its default selection, and the lines that belong to it. */
 export function removeGrokModel(source: string, id: string): string {
   const parsed = tableSegments(source);
@@ -214,22 +238,7 @@ export function removeGrokModel(source: string, id: string): string {
     if (!isModelTable(segment.key, id)) kept.push(...segment.lines);
   }
 
-  const text = kept.join('\n').replace(/\n{3,}/g, '\n\n');
-  const remaining = tableSegments(text);
-  const result: string[] = [...remaining.preamble];
-
-  for (const segment of remaining.segments) {
-    const isModels = segment.key.length === 1 && segment.key[0] === 'models';
-
-    for (const line of segment.lines) {
-      const value = isModels ? /^\s*default\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line)?.[1] : undefined;
-
-      if (value !== undefined && keyPart(value) === id) continue;
-      result.push(line);
-    }
-  }
-
-  return result.join('\n').replace(/\n{3,}/g, '\n\n');
+  return removeGrokDefault(kept.join('\n').replace(/\n{3,}/g, '\n\n'), id);
 }
 
 function ensureDefault(source: string, id: string): string {
@@ -282,6 +291,11 @@ export async function writeGrokModels(
 
   for (const id of remove) {
     if (present.has(id) && isOwned(id, current.get(id))) source = removeGrokModel(source, id);
+  }
+
+  // An earlier delivery can leave a default whose model table is already gone; repair it without touching member defaults.
+  for (const id of previous) {
+    if (!present.has(id)) source = removeGrokDefault(source, id);
   }
 
   const remaining = modelTableIds(source);
