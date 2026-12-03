@@ -38,6 +38,7 @@ export type SkillLoad =
 /** One way a machine moves a tool's home. */
 export type HomeMove =
   | { readonly kind: 'env'; readonly name: string; readonly evidence: Evidence }
+  | { readonly kind: 'absolute-env-child'; readonly name: string; readonly child: string; readonly evidence: Evidence }
   /** Qoder: `QODER_CONFIG_DIR`, or `.qoder` inside `QODER_CLI_HOME`. */
   | { readonly kind: 'qoder-home'; readonly evidence: Evidence }
   /** Qoder CN: `QODERCN_CONFIG_DIR`, or `.qoder-cn` inside `QODERCN_CLI_HOME`. */

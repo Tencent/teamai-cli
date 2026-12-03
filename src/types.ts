@@ -767,6 +767,11 @@ export const DEFAULT_TOOL_PATHS = {
     mcpProject: '.agents/plugins/teamai/mcp_config.json',
     userScope: { skills: '.gemini/config/skills', rules: '.gemini/config/rules', agents: '.gemini/config/agents' },
   },
+  mimocode: {
+    skills: '.mimocode/skills',
+    agents: '.mimocode/agents',
+    userScope: { skills: '.config/mimocode/skills', agents: '.config/mimocode/agents' },
+  },
 } satisfies Record<ToolId, z.infer<typeof ToolPathsSchema>>;
 
 export const TeamaiConfigBaseSchema = z.object({

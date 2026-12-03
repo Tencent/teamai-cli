@@ -1,0 +1,10 @@
+{
+  "name": "@teamai/tool-mimocode",
+  "private": true,
+  "type": "module",
+  "description": "MiMoCode tool support; bundled into teamai-cli.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./facts": "./src/facts.ts"
+  }
+}

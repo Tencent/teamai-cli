@@ -82,7 +82,7 @@ import { BUILTIN_SKILL_NAMES, LEGACY_BUILTIN_SKILL_NAMES, isCliOwnedSkillName } 
 import { ownedSkillFiles, prunedWhole, removeOwnedFiles, skillsGuardBase } from './skill-owned-files.js';
 import { cleanupOf, hookAdapterDirIn, hookSettingsFile, installOf, isInstalledFor, locate, openclawWorkspaceDir, ownOf, SHARED_AGENT_SKILLS_PATH, toolPathUnder, workspaceHooksOf, writesOf, type Location } from './locate.js';
 import { recordedHomes, realHost, reloadToolHomesHistory, toolHome, toolHomeOf, toolHomesAcrossProfiles } from './tool-home.js';
-import { baseDescriptorOf, channelsOf, folderReachOf, toolInstancesFor, hookSyntaxOf, toolOf } from './tool-registry.js';
+import { agentFormatOf, baseDescriptorOf, channelsOf, folderReachOf, toolInstancesFor, hookSyntaxOf, toolOf } from './tool-registry.js';
 import { leftInstanceHookFiles } from './tool-instances.js';
 import { isCodexTool } from './utils/tool-names.js';
 import { describeOutsideSkillLink, readsCodexSharedSkills, readTeamSkills, skillOrigin } from './resources/skills.js';
@@ -905,7 +905,7 @@ async function discoverToolResources(
     if (!await pathExists(agentsDir)) continue;
 
     for (const file of await listFiles(agentsDir)) {
-      const name = agentStemFromFilename(path.basename(file));
+      const name = agentStemFromFilename(path.basename(file), agentFormatOf(tool));
 
       if (name === null) continue;
 
@@ -1449,7 +1449,7 @@ async function buildRemovalPlan(
     const ownedAgents: string[] = [];
 
     for (const file of res.agentFiles) {
-      const stem = agentStemFromFilename(path.basename(file)) ?? path.basename(file);
+      const stem = agentStemFromFilename(path.basename(file), agentFormatOf(tool)) ?? path.basename(file);
 
       if (await ownsAgentCopy(teamConfig, localConfig, file, stem, tool, previous)) ownedAgents.push(file);
       else res.keptFiles.push(describeMembersDirLeft(file, teamAgentNames.get(stem) ?? `agents/${stem}.yaml`, 'uninstall'));

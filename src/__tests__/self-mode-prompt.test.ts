@@ -71,11 +71,11 @@ describe('promptForSelfModeAgents — interactive Auto option', () => {
     expect(result).toEqual(['cursor']);
   });
 
-  it('offers exactly 11 options (Auto + 10 tools)', async () => {
+  it('offers Xiaomi MiMo in the common tool picker', async () => {
     vi.mocked(askSelection).mockResolvedValueOnce([0]);
     await promptForSelfModeAgents({});
-    const [, itemCount] = vi.mocked(askSelection).mock.calls[0];
-    expect(itemCount).toBe(11);
+    const printed = logSpy.mock.calls.map((c) => String(c[0])).join('\n');
+    expect(printed).toContain('12. Xiaomi MiMo  (.config/mimocode)');
   });
 
   it('offers Muse Code with its ~/.config/muse root', async () => {
