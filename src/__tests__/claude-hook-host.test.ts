@@ -62,6 +62,7 @@ describe('claudeHookOtherHostSkip on native Windows shells', () => {
     const guard = claudeHookOtherHostSkip('Stop', undefined, 'echo RAN', 'win32', null);
     expect(guard).toContain('$env:CURSOR_VERSION');
     expect(guard).toContain('$env:GROK_HOOK_EVENT');
+    expect(guard).toContain('.teamai/bin');
     expect(guard).toContain('Select-String');
     expect(guard).toContain('grok-hook-copy-check Stop');
     expect(guard).not.toContain('grep -q');

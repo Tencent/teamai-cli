@@ -231,6 +231,34 @@ describe('local-agent: MCP install/uninstall commands', () => {
       });
       expect(await fse.readFile(manifest, 'utf8')).not.toBe(before);
     });
+
+    it('keeps ownership when uninstall encounters an unfinished TOML value hiding the server, then removes it after repair', async () => {
+      await fse.outputFile(file, model);
+      expect((await runResponse({ cmds: [{
+        id: id++, type: 'install_mcp', scope: 'user', slug: 'team-mcp', version: '1',
+        mcp_config: { transport: 'http', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer secret-token' } },
+      }] }, tool))[0].status).toBe('success');
+
+      const installed = await fse.readFile(file, 'utf8');
+      const before = await fse.readFile(manifest, 'utf8');
+      const broken = `note = """unfinished\n${installed}`;
+      await fse.writeFile(file, broken);
+
+      const uninstall = () => runResponse({ cmds: [{
+        id: id++, type: 'uninstall_mcp', scope: 'user', slug: 'team-mcp', version: '1',
+      }] }, tool);
+
+      expect((await uninstall())[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('cannot parse') });
+      expect(await fse.readFile(file, 'utf8')).toBe(broken);
+      expect(await fse.readFile(manifest, 'utf8')).toBe(before);
+
+      await fse.writeFile(file, `note = """fixed"""\n${installed}`);
+      expect((await uninstall())[0].status).toBe('success');
+      const after = await fse.readFile(file, 'utf8');
+      expect(after).not.toContain('secret-token');
+      expect(parse(after)).toEqual({ note: 'fixed', model: 'member-model' });
+      expect((await fse.readJson(manifest) as Record<string, unknown>)[tool]).toBeUndefined();
+    });
   });
 
   it('installs and removes Pi MCP with native transport and timeout units', async () => {
@@ -1242,6 +1270,38 @@ describe('local-agent: MCP install/uninstall commands', () => {
       expect(await fse.readFile(file, 'utf8')).toBe(original);
       expect(await fse.readFile(legacy, 'utf8')).toBe(before);
       expect(await fse.readFile(exclude, 'utf8')).toBe(excludeBefore);
+    });
+
+    it('keeps workspace Grok ownership when uninstall cannot parse a credential-bearing config, then removes it after repair', async () => {
+      const configFile = path.join(wsPath, '.grok', 'config.toml');
+      expect((await runResponse({
+        cmds: [{ id: 9115, type: 'install_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0', mcp_config: bearer }],
+      }, 'grok'))[0].status).toBe('success');
+
+      const manifestPath = await workspaceFile('managed-mcp.json');
+      const manifestBefore = await fse.readFile(manifestPath, 'utf8');
+      const installed = await fse.readFile(configFile, 'utf8');
+      const broken = `note = "unclosed\n${installed}`;
+      await fse.writeFile(configFile, broken);
+
+      const failed = await runResponse({
+        cmds: [{ id: 9116, type: 'uninstall_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0' }],
+      }, 'grok');
+
+      expect(failed[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('cannot parse') });
+      expect(await fse.readFile(configFile, 'utf8')).toBe(broken);
+      expect(await fse.readFile(manifestPath, 'utf8')).toBe(manifestBefore);
+
+      await fse.writeFile(configFile, `note = "closed"\n${installed}`);
+      const retried = await runResponse({
+        cmds: [{ id: 9117, type: 'uninstall_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0' }],
+      }, 'grok');
+
+      expect(retried[0].status).toBe('success');
+      const after = await fse.readFile(configFile, 'utf8');
+      expect(after).not.toContain('bmcp-test-token');
+      expect(parse(after)).toEqual({ note: 'closed' });
+      expect(Object.values(await fse.readJson(manifestPath) as Record<string, unknown[]>).flat()).toEqual([]);
     });
 
     // Grok keeps its servers in a TOML table, which carries a credential the same way.

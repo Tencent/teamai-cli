@@ -331,6 +331,20 @@ describe('hookDispatchCli', () => {
     expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(false);
     mockGrokInspect.mockReturnValue(report('project', true));
     expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(true);
+    mockGrokInspect.mockReturnValue(report('project', true, {
+      source: { type: 'project', path: `${path.dirname(projectGrokHooks)}${path.sep}` },
+    }));
+    expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(true);
+    const linkedProject = path.join(root, 'project-link');
+    fs.symlinkSync(project, linkedProject, 'dir');
+    mockGrokInspect.mockReturnValue(report('project', true, {
+      source: { type: 'project', path: fs.realpathSync.native(path.dirname(projectGrokHooks)) },
+    }));
+    expect(claudeHookRunsInAnotherHost('claude', { ...projectOnly, GROK_WORKSPACE_ROOT: linkedProject }, true, undefined, stop)).toBe(true);
+    mockGrokInspect.mockReturnValue(report('project', false, {
+      source: { type: 'project', path: fs.realpathSync.native(path.dirname(projectGrokHooks)) },
+    }));
+    expect(claudeHookRunsInAnotherHost('claude', { ...projectOnly, GROK_WORKSPACE_ROOT: linkedProject }, true, undefined, stop)).toBe(false);
     mockGrokInspect.mockReturnValue(report('project', true, { matcher: 'Other' }));
     expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(false);
     mockGrokInspect.mockReturnValue(report('project', true, { target: 'echo different' }));

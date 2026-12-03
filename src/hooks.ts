@@ -2051,7 +2051,7 @@ interface HookFileTarget {
 type ClaudeGuardVersion = 'current' | 'on-disk' | 'legacy';
 
 function grokTeamHookCopy(def: HookDef, file: string, projectRoot: string | undefined, childRoots: readonly string[]): GrokHookCopy | null {
-  if (path.basename(path.dirname(file)) !== '.claude' || !['settings.json', 'settings.local.json'].includes(path.basename(file))) return null;
+  if (!['settings.json', 'settings.local.json'].includes(path.basename(file))) return null;
 
   if (teamDefsForTool([def], 'grok').length === 0) return null;
 

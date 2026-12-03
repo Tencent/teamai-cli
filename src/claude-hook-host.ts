@@ -266,7 +266,7 @@ export function claudeHookOtherHostSkip(
 
     if (powershell) {
       // Do not feed the event payload to the probe; the actual hook still owns stdin.
-      const grok = args ? `if ($env:GROK_HOOK_EVENT) { try { & teamai grok-hook-copy-check ${args} 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { exit 0 } } catch {} }; ` : '';
+      const grok = args ? `if ($env:GROK_HOOK_EVENT) { $teamaiHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }; $teamaiPrevPath = $env:PATH; $teamaiBin = if ($teamaiHome) { Join-Path $teamaiHome "${TEAMAI_BIN_DIR}" } else { $null }; try { if ($teamaiBin) { $env:PATH = "$teamaiBin;$env:PATH" }; & teamai grok-hook-copy-check ${args} 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { exit 0 } } catch {} finally { $env:PATH = $teamaiPrevPath } }; ` : '';
 
       const others = POWERSHELL_CURSOR_HOOK_SKIP + (copilotEvent
         ? 'if ($env:COPILOT_PROJECT_DIR) { ' + powershellProjectCopilotCopyCheck(copilotEvent, copilotMatcher, command) + '}; ' : '');
@@ -346,6 +346,16 @@ function grokEventName(event: string): string {
   return event.replace(/([a-z])([A-Z])/g, '$1_$2').replaceAll('-', '_').toLowerCase();
 }
 
+function canonicalDir(dir: string): string {
+  const resolved = path.resolve(dir);
+
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 /**
  * Ask Grok's own loader which candidates are eligible for this workspace.
  * `inspect` discovers the current configuration; it cannot query a running
@@ -369,7 +379,10 @@ export function grokLoadedHookMatches(event: string, keys: readonly string[], en
     return false;
   }
 
-  const directories = { user: path.join(grokHome, 'hooks'), project: path.join(workspace, '.grok', 'hooks') };
+  const directories = {
+    user: canonicalDir(path.join(grokHome, 'hooks')),
+    project: canonicalDir(path.join(workspace, '.grok', 'hooks')),
+  };
 
   const containsCandidate = (dir: string) => {
     try {
@@ -403,7 +416,7 @@ export function grokLoadedHookMatches(event: string, keys: readonly string[], en
       const { source, target, matcher } = row.data;
 
       return candidates[source.type] && (source.type !== 'project' || inspection.data.projectTrusted)
-        && row.data.event === grokEventName(event) && path.isAbsolute(source.path) && path.normalize(source.path) === directories[source.type]
+        && row.data.event === grokEventName(event) && path.isAbsolute(source.path) && canonicalDir(source.path) === directories[source.type]
         && keys.includes(grokCopyKey(event, matcher ?? undefined, target));
     });
   } catch {

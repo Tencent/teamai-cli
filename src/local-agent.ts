@@ -6267,6 +6267,16 @@ async function ownersInOtherScopes(
   return { owners: owners.filter(({ record }) => record.name === slug), unreadable };
 }
 
+async function readValidTomlMcpForUninstall(file: string): Promise<string | null> {
+  const source = await readFileIfExists(file);
+
+  if (source !== null && !isValidMcpToml(source)) {
+    throw new Error(`uninstall_mcp: cannot parse ${file}. Ownership was kept; repair the config and uninstall the server again.`);
+  }
+
+  return source;
+}
+
 async function uninstallMcpServer(
   config: LocalAgentConfig,
   tool: string,
@@ -6333,7 +6343,8 @@ async function uninstallMcpServer(
     if (shared) {
       // Nothing to write: the record below is all this scope gives up. The entry stays for its other owner.
       if (isTomlMcp(format)) {
-        const block = codexBlockIn((await readFileIfExists(targetFile)) ?? '', slug);
+        const source = await readValidTomlMcpForUninstall(targetFile);
+        const block = source === null ? null : codexBlockIn(source, slug);
 
         if (block !== null) keptHash = entryHash(block);
       } else {
@@ -6344,12 +6355,19 @@ async function uninstallMcpServer(
         if (doc?.servers[slug] !== undefined) keptHash = entryHash(doc.servers[slug]);
       }
     } else if (isTomlMcp(format)) {
-      const source = (await readFileIfExists(targetFile)) ?? '';
-      const next = spliceCodexBlock(source, slug, null);
+      const source = await readValidTomlMcpForUninstall(targetFile);
 
-      if (next !== source) {
-        await writeCodexAtomic(targetFile, next);
-        restoreConfig = () => writeCodexAtomic(targetFile, source);
+      if (source !== null) {
+        const next = spliceCodexBlock(source, slug, null);
+
+        if (next !== source) {
+          if (!isValidMcpToml(next)) {
+            throw new Error(`uninstall_mcp: editing ${targetFile} would produce invalid TOML. Ownership was kept; repair the config and uninstall the server again.`);
+          }
+
+          await writeCodexAtomic(targetFile, next);
+          restoreConfig = () => writeCodexAtomic(targetFile, source);
+        }
       }
     } else {
       const serverKey = mcpKeyOf(recorded);
