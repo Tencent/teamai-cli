@@ -9,6 +9,7 @@
 
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { readdirSync } from 'node:fs';
 import YAML from 'yaml';
 import { reconcileHooks } from './hooks.js';
 import type { BuiltinHookOverride } from './builtin-hooks.js';
@@ -26,19 +27,33 @@ export const DSH_HOOK_PLUGIN_PACKAGE = '@deepseek-ai/dsh-hooks-claude-code';
 /**
  * Whether the hook-bridge plugin resolves from dsh's own installation. dsh loads
  * `$DSH_HOME/cordis.patch.yml` on every boot and resolves its patch rows against
- * its app bundle and the active profile's dependencies, so a row naming the
- * plugin is a dangling reference when neither has the package (a stock desktop
- * install ships neither). Resolution is per profile, so teamai probes from
- * dsh's home rather than its own module graph.
+ * the active profile's dependencies (its boot log names the profile it loaded
+ * the plugin from), so a row naming the plugin is a dangling reference when no
+ * profile has the package (a stock desktop install ships neither it nor its
+ * peer). teamai probes the profiles under dsh's home rather than its own module
+ * graph, so a member who installed the plugin in the profile they use keeps it.
  */
 export function dshHookPluginResolvable(): boolean {
-  try {
-    createRequire(path.join(toolHome('dsh'), 'package.json')).resolve(DSH_HOOK_PLUGIN_PACKAGE);
+  const home = toolHome('dsh');
+  const roots = [home];
 
-    return true;
+  try {
+    for (const entry of readdirSync(path.join(home, 'profiles'), { withFileTypes: true })) {
+      if (entry.isDirectory()) roots.push(path.join(home, 'profiles', entry.name));
+    }
   } catch {
-    return false;
+    // No profiles directory: dsh's own home is the only root.
   }
+
+  return roots.some((root) => {
+    try {
+      createRequire(path.join(root, 'package.json')).resolve(DSH_HOOK_PLUGIN_PACKAGE);
+
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**

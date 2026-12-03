@@ -254,4 +254,15 @@ describe('DeepSeek Harness hook bridge', () => {
 
     expect(YAML.parse(await fse.readFile(homePatchFile(), 'utf8'))).toEqual([teamaiRow()]);
   });
+
+  it('mounts the hooks when the plugin resolves from a dsh profile (#2262)', async () => {
+    // dsh resolves the patch row against the active profile's dependencies, so
+    // a member who installed the plugin in the profile they use keeps it.
+    await fse.ensureDir(path.join(home, '.dsh'));
+    await installFakeHookPlugin(path.join(home, '.dsh', 'profiles', 'web'));
+
+    await reconcileHooksToAllTools(toolPaths, home, [], manifest());
+
+    expect(YAML.parse(await fse.readFile(homePatchFile(), 'utf8'))).toEqual([teamaiRow()]);
+  });
 });
