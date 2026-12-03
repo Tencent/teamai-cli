@@ -1,0 +1,1 @@
+{"timestamp":1762142424,"method":"session/update","params":{"sessionId":"{{sessionId}}","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"It uses Vitest."}}}}

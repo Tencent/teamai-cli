@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
-import type { LocalConfig } from '../types.js';
+import type { HookDef, LocalConfig } from '../types.js';
 
-const { mockSpawn, mockDispatcher } = vi.hoisted(() => ({
+const { mockSpawn, mockDispatcher, mockGrokInspect } = vi.hoisted(() => ({
   mockSpawn: vi.fn(),
+  mockGrokInspect: vi.fn(),
   mockDispatcher: {
     hasBackground: vi.fn(() => true),
     dispatch: vi.fn(async () => ({ errors: [], output: null })),
@@ -21,6 +22,15 @@ vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: mockSpawn,
 }));
+vi.mock('@teamai/shared/exec', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@teamai/shared/exec')>();
+
+  return {
+    ...actual,
+    spawnCommandSync: (...args: Parameters<typeof actual.spawnCommandSync>) => args[0] === 'grok'
+      ? { status: 0, stdout: mockGrokInspect(...args) } : actual.spawnCommandSync(...args),
+  };
+});
 vi.mock('@teamai/shared/regular-file', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@teamai/shared/regular-file')>();
 
@@ -31,7 +41,7 @@ const { runHookFastPath } = await import('../hook-fast-path.js');
 const { readStdin } = await import('../utils/hook-stdin.js');
 const { parseStdin, trySpawnDetachedViaWmi, deriveDispatchSessionId, hookDispatchCli, claudeHookRunsInAnotherHost, sweepStalePayloads } =
   await import('../hook-dispatch-cli.js');
-const { claudeHookOtherHostSkip } = await import('../claude-hook-host.js');
+const { claudeHookOtherHostSkip, grokCopyKey } = await import('../claude-hook-host.js');
 const { reconcileHooks } = await import('../hooks.js');
 const { log, setSilent } = await import('@teamai/shared/log');
 const { _resetState, _setLogFilePath } = await import('@teamai/shared/debug-log');
@@ -207,6 +217,61 @@ describe('hookDispatchCli', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  it('steps a project team hook in Claude settings aside under Grok, whose own project file holds it gated', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'grok-gated-')));
+    const project = path.join(root, 'project');
+    const body = 'echo hook-ran >> "$MARKER"; printf "%s\\n" "${TEAMAI_HOOK_DIR}"';
+    const dest = path.join(project, '.teamai', 'delivered', 'hooks', 'gated');
+    const def: HookDef = {
+      source: 'team', key: 'gated', event: 'Stop', command: 'echo hook-ran >> "$MARKER"',
+      description: '[teamai:hook:gated] gated', folder: { command: body, dest, projectRoot: project },
+    };
+    const commands = async (file: string): Promise<string[]> => {
+      const strings = (value: unknown): string[] => typeof value === 'string' ? [value]
+        : value && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
+      return strings(JSON.parse(fs.readFileSync(file, 'utf8'))).filter((value) => value.includes('hook-ran'));
+    };
+
+    await reconcileHooks(path.join(project, '.claude', 'settings.json'), 'claude', [def], { manifestPath: path.join(root, 'managed-hooks.json'), teamHookProjectRoot: project });
+    await reconcileHooks(path.join(project, '.grok', 'hooks', 'teamai.json'), 'grok', [def], { manifestPath: path.join(root, 'grok-managed-hooks.json'), teamHookProjectRoot: project });
+
+    const marker = path.join(root, 'marker');
+    const env = {
+      PATH: process.env.PATH ?? '', HOME: root, MARKER: marker, PWD: project,
+      GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project, CLAUDE_PROJECT_DIR: project,
+    };
+    const [native] = await commands(path.join(project, '.grok', 'hooks', 'teamai.json'));
+    const [inherited] = await commands(path.join(project, '.claude', 'settings.json'));
+    expect(native).toContain('$GROK_WORKSPACE_ROOT');
+    expect(inherited).toContain('$CLAUDE_PROJECT_DIR');
+    const key = grokCopyKey('Stop', '*', native);
+    const bin = path.join(root, '.teamai', 'bin');
+
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'teamai'), '#!/bin/sh\n[ "$1:$2:$3" = "grok-hook-copy-check:Stop:$LOADED_KEY" ]\n', { mode: 0o755 });
+    const run = (command: string, extra: NodeJS.ProcessEnv = {}) =>
+      execFileSync('sh', ['-c', command], { cwd: project, env: { ...env, ...extra }, encoding: 'utf8' });
+
+    expect(run(inherited)).toBe(`${dest}\n`);
+    expect(run(native)).toBe(`${dest}\n`);
+    expect(run(inherited, { LOADED_KEY: key })).toBe('');
+    expect(fs.readFileSync(marker, 'utf8')).toBe('hook-ran\nhook-ran\n');
+
+    // Copilot's own project file holds the same gated command, in each of its command fields.
+    const copilotFile = path.join(project, '.github', 'hooks', 'teamai.json');
+    const plainDef = { ...def, folder: undefined };
+    await reconcileHooks(copilotFile, 'copilot', [plainDef], { manifestPath: path.join(root, 'copilot-managed-hooks.json'), teamHookProjectRoot: project });
+    await reconcileHooks(path.join(project, '.claude', 'settings.json'), 'claude', [plainDef], { manifestPath: path.join(root, 'managed-hooks.json'), teamHookProjectRoot: project });
+
+    for (const command of new Set(await commands(copilotFile))) execFileSync('sh', ['-c', command], { cwd: project, encoding: 'utf8', env: { ...env, GROK_HOOK_EVENT: '' } });
+    expect(fs.readFileSync(marker, 'utf8')).toBe('hook-ran\nhook-ran\nhook-ran\n');
+
+    for (const command of await commands(path.join(project, '.claude', 'settings.json'))) {
+      execFileSync('sh', ['-c', command], { cwd: project, encoding: 'utf8', env: { ...env, GROK_HOOK_EVENT: '', COPILOT_PROJECT_DIR: project } });
+    }
+    expect(fs.readFileSync(marker, 'utf8')).toBe('hook-ran\nhook-ran\nhook-ran\n');
+  });
+
   it('skips claude hooks only when the other host has its own teamai hooks', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-hooks-'));
     const home = path.join(root, 'home');
@@ -238,6 +303,79 @@ describe('hookDispatchCli', () => {
     expect(claudeHookRunsInAnotherHost('cursor', { CURSOR_VERSION: '1.2.3', HOME: home })).toBe(false);
     expect(claudeHookRunsInAnotherHost('copilot', { COPILOT_PROJECT_DIR: project })).toBe(false);
 
+    const grokHooks = path.join(home, '.grok', 'hooks', 'teamai.json');
+    const projectGrokHooks = path.join(project, '.grok', 'hooks', 'teamai.json');
+    fs.mkdirSync(path.dirname(grokHooks), { recursive: true });
+    fs.mkdirSync(path.dirname(projectGrokHooks), { recursive: true });
+    const { builtinHookDefs } = await import('../builtin-hooks.js');
+    const grokBuiltinFile = (event: 'Stop' | 'SessionStart'): string => JSON.stringify({
+      hooks: { [event]: [{ hooks: [{ type: 'command', command: builtinHookDefs('grok').find((def) => def.event === event)?.command }] }] },
+    });
+    const stopTarget = builtinHookDefs('grok').find((def) => def.event === 'Stop')?.command;
+    const report = (type: 'user' | 'project', projectTrusted: boolean, extra = {}) => JSON.stringify({
+      projectTrusted,
+      hooks: [{
+        hookType: 'command', event: 'stop', target: stopTarget, matcher: null, ...extra,
+        source: { type, path: path.dirname(type === 'user' ? grokHooks : projectGrokHooks) },
+      }],
+    });
+
+    fs.writeFileSync(grokHooks, grokBuiltinFile('Stop'));
+    fs.writeFileSync(projectGrokHooks, grokBuiltinFile('Stop'));
+    // A compatible copy only steps aside for a matching native command in Grok's loader report.
+    const stop = { event: 'stop', matcher: '*' };
+    const grokEnv = { GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project, HOME: home };
+    const projectOnly = { ...grokEnv, HOME: bare };
+
+    mockGrokInspect.mockReturnValue(report('project', false));
+    expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(false);
+    mockGrokInspect.mockReturnValue(report('project', true));
+    expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(true);
+    mockGrokInspect.mockReturnValue(report('project', true, {
+      source: { type: 'project', path: `${path.dirname(projectGrokHooks)}${path.sep}` },
+    }));
+    expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(true);
+    const linkedProject = path.join(root, 'project-link');
+    fs.symlinkSync(project, linkedProject, 'dir');
+    mockGrokInspect.mockReturnValue(report('project', true, {
+      source: { type: 'project', path: fs.realpathSync.native(path.dirname(projectGrokHooks)) },
+    }));
+    expect(claudeHookRunsInAnotherHost('claude', { ...projectOnly, GROK_WORKSPACE_ROOT: linkedProject }, true, undefined, stop)).toBe(true);
+    mockGrokInspect.mockReturnValue(report('project', false, {
+      source: { type: 'project', path: fs.realpathSync.native(path.dirname(projectGrokHooks)) },
+    }));
+    expect(claudeHookRunsInAnotherHost('claude', { ...projectOnly, GROK_WORKSPACE_ROOT: linkedProject }, true, undefined, stop)).toBe(false);
+    mockGrokInspect.mockReturnValue(report('project', true, { matcher: 'Other' }));
+    expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(false);
+    mockGrokInspect.mockReturnValue(report('project', true, { target: 'echo different' }));
+    expect(claudeHookRunsInAnotherHost('claude', projectOnly, true, undefined, stop)).toBe(false);
+    mockGrokInspect.mockReturnValue(report('user', false));
+    expect(claudeHookRunsInAnotherHost('claude', grokEnv, true, undefined, stop)).toBe(true);
+    expect(claudeHookRunsInAnotherHost('claude', { ...projectOnly, GROK_HOME: path.join(home, '.grok') }, true, undefined, stop)).toBe(true);
+    expect(claudeHookRunsInAnotherHost('cursor', { ...grokEnv, CURSOR_PROJECT_DIR: project }, true, undefined, stop)).toBe(true);
+    expect(claudeHookRunsInAnotherHost('cursor', grokEnv, true, undefined, stop)).toBe(false);
+    for (const other of ['grok', 'git', 'copilot', 'codex']) {
+      expect(claudeHookRunsInAnotherHost(other, grokEnv, true, undefined, stop)).toBe(false);
+    }
+    mockGrokInspect.mockReturnValue(report('user', false, { disabled: true }));
+    expect(claudeHookRunsInAnotherHost('claude', { ...grokEnv, CURSOR_VERSION: '1.2.3' }, true, undefined, stop)).toBe(false);
+    mockGrokInspect.mockReturnValue('broken JSON');
+    expect(claudeHookRunsInAnotherHost('claude', grokEnv, true, undefined, stop)).toBe(false);
+    mockGrokInspect.mockImplementationOnce(() => { throw new Error('grok not available'); });
+    expect(claudeHookRunsInAnotherHost('claude', grokEnv, true, undefined, stop)).toBe(false);
+    mockGrokInspect.mockReturnValue(report('user', false));
+    fs.writeFileSync(path.join(home, '.grok', 'disabled-hooks'), 'some-disabled-hook\n');
+    expect(claudeHookRunsInAnotherHost('claude', grokEnv, true, undefined, stop)).toBe(false);
+    fs.rmSync(path.join(home, '.grok', 'disabled-hooks'));
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: ' ', HOME: home }, true, undefined, stop)).toBe(false);
+    // A built-in steps aside only for the Grok built-in of its own event and matcher: a Stop entry is no replacement for a
+    // SessionStart or a PostToolUse one.
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home }, true, undefined, { event: 'session-start', matcher: '*' })).toBe(false);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home }, true, undefined, { event: 'post-tool-use', matcher: 'Bash' })).toBe(false);
+    fs.writeFileSync(grokHooks, '{}');
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home, GROK_HOME: path.join(home, '.grok') })).toBe(false);
+    fs.writeFileSync(grokHooks, grokBuiltinFile('Stop'));
+
     const runPrefix = (extra: NodeJS.ProcessEnv, event?: string, matcher?: string): string => execFileSync(
       'sh',
       ['-c', `${claudeHookOtherHostSkip(event, matcher, 'echo RAN', 'linux')}echo RAN`],
@@ -246,6 +384,12 @@ describe('hookDispatchCli', () => {
     expect(runPrefix({ CURSOR_VERSION: '1.2.3' }, 'Stop')).toBe('RAN\n');
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', HOME: home }, 'Stop')).toBe('');
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', CURSOR_PROJECT_DIR: project }, 'Stop')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop' }, 'Stop')).toBe('RAN\n');
+    // A native Stop hook is not a replacement for another command or for PreToolUse.
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', HOME: home }, 'Stop')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', HOME: home }, 'PreToolUse')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project }, 'Stop')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', CURSOR_VERSION: '1.2.3', HOME: home }, 'Stop')).toBe('RAN\n');
     // Copilot runs the team command itself only when the project's hook file delivers it.
     expect(runPrefix({ COPILOT_PROJECT_DIR: project }, 'Stop')).toBe('RAN\n');
     const builtinCopilotHooks = fs.readFileSync(copilotHooks, 'utf8');
@@ -318,9 +462,23 @@ describe('hookDispatchCli', () => {
       await reconcileHooks(path.join(bare, '.copilot', 'hooks', 'teamai.json'), 'copilot');
       await hookDispatchCli('stop', 'copilot', '*', { stdinFile });
       expect(mockDispatcher.dispatch).toHaveBeenCalledTimes(1);
+
+      // A Grok built-in of another event is no replacement: only its own event and matcher makes the copy step aside.
+      mockDispatcher.dispatch.mockClear();
+      delete process.env.COPILOT_PROJECT_DIR;
+      process.env.HOME = home;
+      process.env.GROK_HOOK_EVENT = 'stop';
+      process.env.GROK_WORKSPACE_ROOT = project;
+      await hookDispatchCli('stop', 'claude', '*', { stdinFile });
+      expect(mockDispatcher.dispatch).not.toHaveBeenCalled();
+      fs.writeFileSync(grokHooks, grokBuiltinFile('SessionStart'));
+      await hookDispatchCli('stop', 'claude', '*', { stdinFile });
+      expect(mockDispatcher.dispatch).toHaveBeenCalledTimes(1);
     } finally {
       fs.rmSync(stdinFile, { force: true });
       fs.rmSync(root, { recursive: true, force: true });
+      delete process.env.GROK_HOOK_EVENT;
+      delete process.env.GROK_WORKSPACE_ROOT;
       if (previousCursor === undefined) delete process.env.CURSOR_VERSION;
       else process.env.CURSOR_VERSION = previousCursor;
       if (previousProjectDir === undefined) delete process.env.CURSOR_PROJECT_DIR;
@@ -331,6 +489,32 @@ describe('hookDispatchCli', () => {
       else process.env.COPILOT_CLI = previousCopilotCli;
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
+    }
+  });
+
+  it('skips Grok\'s foreground Stop reply when the session is already closing', async () => {
+    const stdinFile = path.join(os.tmpdir(), `grok-stop-${process.pid}-${Date.now()}.json`);
+    const child = {
+      on: vi.fn(),
+      stdin: { on: vi.fn(), end: vi.fn((_: string, done: () => void) => done()) },
+      unref: vi.fn(),
+    };
+    mockSpawn.mockReturnValue(child);
+    mockDispatcher.dispatch.mockClear();
+    mockSpawn.mockClear();
+    try {
+      for (const reason of ['channel_closed', 'shutdown']) {
+        fs.writeFileSync(stdinFile, JSON.stringify({ reason, session_id: 's', cwd: os.tmpdir() }));
+        mockDispatcher.dispatch.mockClear();
+        await hookDispatchCli('stop', 'grok', '*', { stdinFile });
+        expect(mockDispatcher.dispatch, reason).not.toHaveBeenCalled();
+      }
+
+      fs.writeFileSync(stdinFile, JSON.stringify({ reason: 'end_turn', session_id: 's', cwd: os.tmpdir() }));
+      await hookDispatchCli('stop', 'grok', '*', { stdinFile });
+      expect(mockDispatcher.dispatch).toHaveBeenCalled();
+    } finally {
+      fs.rmSync(stdinFile, { force: true });
     }
   });
 

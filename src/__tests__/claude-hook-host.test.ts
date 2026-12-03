@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { COPILOT_RUNS_ENTRIES_SOURCE, claudeHookOtherHostSkip, claudeHookUsesPowerShell, copilotRunsEntries } from '../claude-hook-host.js';
+import { COPILOT_RUNS_ENTRIES_SOURCE, claudeHookOtherHostSkip, claudeHookUsesPowerShell, copilotRunsEntries, grokRunsEntries } from '../claude-hook-host.js';
 import type { JsonValue } from '@teamai/shared/json';
 
 // The shell guard runs COPILOT_RUNS_ENTRIES_SOURCE; the CLI runs copilotRunsEntries.
@@ -37,6 +37,19 @@ describe('COPILOT_RUNS_ENTRIES_SOURCE', () => {
   });
 });
 
+describe('grokRunsEntries', () => {
+  it('only considers commands equivalent to the TeamAI render, ignoring malformed siblings', () => {
+    expect(grokRunsEntries({ hooks: { PreToolUse: [
+      { matcher: 5, hooks: [hook({ command: 'malformed matcher' })] },
+      { matcher: 'Edit', hooks: [
+        null, { type: 'http', command: 'not a command' }, hook({ command: 'program', args: [] }),
+        hook({ command: 'different env', env: { KEY: 'value' } }), hook({ command: 'echo RAN' }),
+      ] },
+      { hooks: [hook({ command: 'echo ANY' })] },
+    ] } })).toEqual([['PreToolUse', 'Edit', 'echo RAN'], ['PreToolUse', '*', 'echo ANY']]);
+  });
+});
+
 
 describe('claudeHookOtherHostSkip on native Windows shells', () => {
   it('selects the shell Claude will use on Windows', () => {
@@ -48,8 +61,10 @@ describe('claudeHookOtherHostSkip on native Windows shells', () => {
   it('uses PowerShell guards instead of bash syntax for native PowerShell', () => {
     const guard = claudeHookOtherHostSkip('Stop', undefined, 'echo RAN', 'win32', null);
     expect(guard).toContain('$env:CURSOR_VERSION');
+    expect(guard).toContain('$env:GROK_HOOK_EVENT');
+    expect(guard).toContain('.teamai/bin');
     expect(guard).toContain('Select-String');
-    expect(guard).toContain('-Encoding UTF8');
+    expect(guard).toContain('grok-hook-copy-check Stop');
     expect(guard).not.toContain('grep -q');
     expect(guard).not.toContain('2>/dev/null');
   });
@@ -58,6 +73,7 @@ describe('claudeHookOtherHostSkip on native Windows shells', () => {
     const guard = claudeHookOtherHostSkip('Stop', undefined, 'echo RAN', 'linux', null);
     expect(guard).toContain('grep -q');
     expect(guard).toContain('2>/dev/null');
+    expect(guard).toContain('$GROK_HOOK_EVENT');
     expect(guard).not.toContain('$env:CURSOR_VERSION');
   });
 

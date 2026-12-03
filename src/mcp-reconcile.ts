@@ -33,7 +33,8 @@ import {
   supportsTransport,
   supportsEnvExpansion,
   renderJsonEntry,
-  renderCodexBlock,
+  isTomlMcp,
+  renderTomlMcpBlock,
   resolvePlaceholders,
   referencedVars,
   entryHash,
@@ -81,6 +82,7 @@ import { loadProjectMcpManifest } from './utils/mcp-manifest.js';
 import { isOnPath, SAFE_BIN_RE, type LookPathOptions } from '@teamai/shared/lookpath';
 import {
   carriesLocalAgentCredential,
+  carriesTomlMcpCredential,
   carriesResolvedValue,
   ensureExcludedFromGit,
   excludeFromGit,
@@ -378,7 +380,7 @@ export interface McpTarget {
 export type McpKey = EntryPlace['key'];
 
 export function mcpKeyOf(target: Pick<McpTarget, 'format' | 'key'>): McpKey {
-  return target.key ?? (target.format === 'codex' ? ['mcp_servers'] : [MCP_SERVER_KEY[target.format]]);
+  return target.key ?? (isTomlMcp(target.format) ? ['mcp_servers'] : [MCP_SERVER_KEY[target.format]]);
 }
 
 /**
@@ -1499,8 +1501,8 @@ function renderMcpEntry(
 
   const resolvedValue = !passthrough && referencedVars(raw).length > 0;
 
-  if (target.format === 'codex') {
-    const block = renderCodexBlock(def);
+  if (isTomlMcp(target.format)) {
+    const block = renderTomlMcpBlock(target.format, def);
 
     return { entry: { entry: block, hash: entryHash(block), block, resolvedValue }, passthrough };
   }
@@ -1662,7 +1664,7 @@ export async function installedMcpEntries(
   /** Only the servers under the format's key, as the tool reads them: not a Copilot file's bare ones beside it. */
   options: { underKeyOnly?: boolean } = {},
 ): Promise<Map<string, JsonValue> | null> {
-  if (target.format === 'codex') {
+  if (isTomlMcp(target.format)) {
     const raw = await readCodexConfig(target.file);
 
     if (raw === undefined) return null;
@@ -1988,11 +1990,11 @@ export async function judgeTeamaiOnlyMcpConfigs(
 
     // The names teamai's records claim in this file, for the tools keeping their servers under `key`.
     const claimed = (key: McpKey | null): Set<string> => new Set(writers
-      .filter((t) => isDeepStrictEqual(t.format === 'codex' ? null : mcpKeyOf(t), key))
+      .filter((t) => isDeepStrictEqual(isTomlMcp(t.format) ? null : mcpKeyOf(t), key))
       .flatMap((t) => manifest[managedMcpManifestKey(t.tool, true)] ?? [])
       .map((record) => record.name));
 
-    if (writers.every((t) => t.format === 'codex')) {
+    if (writers.every((t) => isTomlMcp(t.format))) {
       const names = codexServerNames(raw);
       const ours = claimed(null);
       const rest = names.filter((name) => ours.has(name)).reduce((source, name) => spliceCodexBlock(source, name, null), raw);
@@ -2389,15 +2391,13 @@ async function mcpEntriesByPlacement(target: McpTarget): Promise<{ keyed: Map<st
 export type McpOwnedFor = (target: McpTarget, options?: { bare?: boolean }) => readonly string[] | null;
 
 /**
- * A server in `present` that the mappers' records do not account for. An empty record list owns
- * nothing, so what remains is the member's. Null records (no tool noted the file) leave every server open.
+ * A server in `present` that the mappers' records do not account for. Neither a null record (no tool
+ * noted the file) nor an empty one (this mapping owns nothing left) proves an earlier mapping left nothing.
  */
 function unownedServer(owned: readonly string[] | null, present: Iterable<string>): string | undefined {
   const names = [...present];
 
-  if (owned === null) return names[0];
-
-  if (owned.length === 0) return undefined;
+  if (owned === null || owned.length === 0) return names[0];
 
   return names.find((name) => !owned.includes(name));
 }
@@ -3135,7 +3135,8 @@ export async function localAgentCredentialFiles(localConfig: LocalConfig, target
         // `resolved: false` speaks for the entry its install wrote: an older one a failed write left is judged by what it holds.
         const noted = record && (record.resolved === true || entryHash(entry) === record.hash) ? record.resolved : undefined;
 
-        return noted ?? carriesLocalAgentCredential(entry);
+        // A TOML server is the block itself: judged as the text it is.
+        return noted ?? (isTomlMcp(target.format) ? carriesTomlMcpCredential(String(entry)) : carriesLocalAgentCredential(entry));
       });
 
     if (credential) held.push(target);
@@ -3715,7 +3716,7 @@ async function reconcileTargets(
           // A project config a pull leaves with no team server goes, as one a cleanup empties.
           // agy's plugin directory is teamai's alone, so an uninstall takes it too.
           if ((!removeAll || target.format === 'agy') && target.projectScope && target.projectKey === undefined) {
-            await deleteEmptiedMcpFile(target.file, target.format === 'codex' ? null : mcpKeyOf(target));
+            await deleteEmptiedMcpFile(target.file, isTomlMcp(target.format) ? null : mcpKeyOf(target));
           }
         }
 
@@ -3993,7 +3994,7 @@ function unrecordedServerKept(target: McpTarget, name: string, owner: Exclude<Un
  * cleanup of a file the tool no longer reads too (a Codex config.toml a moved root left, #1221).
  */
 async function applyMcpFile(...args: Parameters<typeof applyJson>): ReturnType<typeof applyJson> {
-  return args[0].format === 'codex' ? await applyCodex(...args) : await applyJson(...args);
+  return isTomlMcp(args[0].format) ? await applyCodex(...args) : await applyJson(...args);
 }
 
 /** Whether it wrote `target`'s file; null when the file does not parse, and so was not read. */
@@ -4918,18 +4919,23 @@ async function moveOpencodeServersOut(
   return result || deleted;
 }
 
+/** Validate the entire MCP config without exposing parser excerpts (which can hold credentials). */
+export function isValidMcpToml(source: string): boolean {
+  try {
+    // Codex accepts a leading BOM; keep it in the original text for writes.
+    parseToml(withoutTomlBom(source));
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A Codex config.toml: null when absent, undefined when unreadable or invalid TOML. */
 async function readCodexConfig(file: string): Promise<string | null | undefined> {
-  try {
-    const source = await readFileIfExists(file);
+  const source = await readFileIfExists(file).catch(() => undefined);
 
-    // Codex accepts a leading BOM; keep it in the original text for writes.
-    if (source !== null) parseToml(withoutTomlBom(source));
-
-    return source;
-  } catch {
-    return undefined;
-  }
+  return source !== null && source !== undefined && !isValidMcpToml(source) ? undefined : source;
 }
 
 async function applyCodex(
@@ -5025,15 +5031,11 @@ async function applyCodex(
     plannedChanges.push({ tool: target.tool, server: name, action: 'removed' });
   }
 
-  if (dirty) {
-    try {
-      parseToml(withoutTomlBom(source));
-    } catch {
-      log.warn(`Editing ${target.file} would produce invalid TOML. Teamai left its MCP servers for ${target.tool} unchanged. `
-        + 'If mcp_servers is an inline table, expand it into [mcp_servers.<name>] tables and try again.');
+  if (dirty && !isValidMcpToml(source)) {
+    log.warn(`Editing ${target.file} would produce invalid TOML. Teamai left its MCP servers for ${target.tool} unchanged. `
+      + 'If mcp_servers is an inline table, expand it into [mcp_servers.<name>] tables and try again.');
 
-      return null;
-    }
+    return null;
   }
 
   nextRecords.push(...plannedRecords);
@@ -5053,12 +5055,16 @@ async function applyCodex(
   await writeCodexAtomic(target.file, source);
 
   if (!restoreConfigs.has(snapshotKey)) {
-    restoreConfigs.set(snapshotKey, previous === null
-      ? () => removeCreatedMcpFile(target.file)
-      : () => writeCodexAtomic(target.file, previous));
+    restoreConfigs.set(snapshotKey, () => restoreCodexConfig(target.file, previous));
   }
 
   return true;
+}
+
+/** Restore the original TOML bytes, or remove only the file the write created. */
+export async function restoreCodexConfig(file: string, previous: string | null): Promise<void> {
+  if (previous === null) await removeCreatedMcpFile(file);
+  else await writeCodexAtomic(file, previous);
 }
 
 /**

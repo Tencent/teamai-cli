@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { claudeHookOtherHostSkip, LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP } from '../../claude-hook-host.js';
 import { waitForDetachedChildrenSync } from '../helpers/detached-processes.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -341,7 +342,8 @@ describe('Copilot built-in hooks in project scope', () => {
     expect(events.filter(event => event.type === 'prompt_submit' && event.sessionId === 'self-session')).toHaveLength(expected);
   });
 
-  it.each([[false, false], [true, false], [true, true]])('keeps Claude-only self hooks active with gitExclude=%s and legacyGuard=%s', (gitExclude, legacyGuard) => {
+  it.each([[false, 'current'], [true, 'current'], [true, 'legacy'], [true, 'on-disk']] as const)(
+    'keeps Claude-only self hooks active with gitExclude=%s and guard=%s', (gitExclude, guard) => {
     const a = project('a');
     cli(['hooks', 'inject'], a);
     const dir = project('self-claude');
@@ -369,10 +371,11 @@ describe('Copilot built-in hooks in project scope', () => {
     const shell = spawnSync('bash', ['-c', teamCommand], { cwd: dir, env, encoding: 'utf8' });
     expect(shell.status).toBe(0);
     expect(shell.stdout.trim()).toBe('team-hook');
-    if (legacyGuard) {
-      const cursorPrefix = teamCommand.slice(0, teamCommand.indexOf('if [ -n "$COPILOT_PROJECT_DIR" ]'));
+    if (guard !== 'current') {
+      const historicalPrefix = guard === 'legacy' ? LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP
+        : claudeHookOtherHostSkip('Stop', undefined, 'echo team-hook', 'linux', null, null, true);
       const entry = settings.hooks.Stop.find((stopEntry: { description: string }) => stopEntry.description.startsWith('[teamai:hook:'));
-      entry.hooks[0].command = cursorPrefix + 'if [ -n "$COPILOT_PROJECT_DIR" ] && grep -q -- \'--tool copilot\' "$COPILOT_PROJECT_DIR/.github/hooks/teamai.json" 2>/dev/null; then exit 0; fi; echo team-hook';
+      entry.hooks[0].command = `${historicalPrefix}echo team-hook`;
       write(path.join(dir, '.claude/settings.local.json'), JSON.stringify(settings));
     }
     // Recover ownership from committed team hooks if the installation manifest is lost.

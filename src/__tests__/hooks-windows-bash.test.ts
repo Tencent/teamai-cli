@@ -139,6 +139,11 @@ function cursorCommands(parsed: CursorHooksFile): string[] {
   return Object.values(parsed.hooks).flatMap((entries) => entries.map((entry) => entry.command));
 }
 
+/** PowerShell source with single-quoted literals removed. A quoted search needle is data, not a gate Claude parses. */
+function powershellCode(command: string): string {
+  return command.replace(/'(?:[^']|'')*'/g, "''");
+}
+
 describe('Claude team-hook shell on Windows', () => {
   let tmp: string;
 
@@ -223,7 +228,7 @@ describe('Claude team-hook shell on Windows', () => {
     expect(entry.shell).toBe('powershell');
     expect(entry.command).toContain('$teamaiPwd = $PWD.Path; if (');
     expect(entry.command).toContain('Write-Output TEAMAI_POWERSHELL_GATE');
-    expect(entry.command).not.toContain('if [ "$PWD"');
+    expect(powershellCode(entry.command)).not.toContain('if [ "$PWD"');
     expect(entry.command).toContain('child');
 
     // A held entry can outlive its manifest record. Re-gating it for a later
@@ -241,7 +246,7 @@ describe('Claude team-hook shell on Windows', () => {
     entry = readEntry();
     expect(entry.shell).toBe('powershell');
     expect(entry.command).toContain('later-child');
-    expect(entry.command).not.toContain('if [ "$PWD"');
+    expect(powershellCode(entry.command)).not.toContain('if [ "$PWD"');
 
     if (hostPlatform === 'win32') {
       const probe = spawnSync('powershell.exe', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()'], { encoding: 'utf8' });
