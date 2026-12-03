@@ -9528,6 +9528,14 @@ async function reconcileGrokModelsLocked(
 
         if (entries[id] === undefined && value && modelHash(value) === entry.hash) entries[id] = entry;
       }
+    } else {
+      const present = grokModelIdsIn(raw ?? '');
+
+      for (const [id, entry] of Object.entries(previousEntries)) {
+        // A table the member edited stays on disk. Keep the record of what teamai delivered;
+        // hashing the edit would make teardown treat it as managed.
+        if (entries[id] === undefined && present.has(id)) entries[id] = entry;
+      }
     }
 
     const files = { ...previous?.files };

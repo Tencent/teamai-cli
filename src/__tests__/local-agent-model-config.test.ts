@@ -149,6 +149,17 @@ async function deliverWorkspaceModel(tool: 'grok' | 'workbuddy', git = false) {
   };
 }
 
+/** Hash recorded for the workspace Grok model, unchanged when a member's edit is not claimed. */
+function grokDeliveredHash(manifest: { deliveredModels?: { grok?: { files?: Record<string, { entries?: Record<string, { hash?: string }> }> } } }): string {
+  const hash = Object.values(manifest.deliveredModels?.grok?.files ?? {})
+    .map((record) => record.entries?.[deliveredModel.model_id]?.hash)
+    .find((value) => value !== undefined);
+
+  expect(hash).toEqual(expect.any(String));
+
+  return hash ?? '';
+}
+
 describe('local-agent: apply_model_config', () => {
   it('persists a direct model payload for CodeBuddy, then acks with the task type', async () => {
     await fse.outputJson(path.join(home, '.codebuddy/models.json'), {
@@ -673,6 +684,44 @@ describe('local-agent: apply_model_config', () => {
     expect(await fse.readFile(file, 'utf8')).not.toContain('proxy-token');
     expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(0);
     expect(await fse.pathExists(manifest)).toBe(false);
+  });
+
+  it('keeps a member-edited Grok model through an empty full snapshot so teardown still sees it', async () => {
+    const { workspace, file, manifest } = await deliverWorkspaceModel('grok');
+    const deliveredHash = grokDeliveredHash(await fse.readJson(manifest));
+    const original = await fse.readFile(file, 'utf8');
+    const edited = original.replace(
+      'api_key = "proxy-token"',
+      'api_key = "proxy-token"\ntemperature = 0.2',
+    );
+    expect(edited).not.toBe(original);
+    await fse.writeFile(file, edited);
+
+    const acks = stubSync({
+      id: 50,
+      type: 'apply_model_config',
+      scope: 'workspace',
+      workspace_path: workspace,
+      cmd: JSON.stringify({ models: [] }),
+    });
+    await localAgent.reportAndSyncLocalAgent({ cwd: workspace, tool: 'grok', status: 'running' });
+
+    expect(acks[0]?.status).toBe('success');
+    const afterSnapshot = await fse.readFile(file, 'utf8');
+    expect(afterSnapshot).toContain('temperature = 0.2');
+    expect(afterSnapshot).toContain(`[model.${JSON.stringify(deliveredModel.model_id)}]`);
+    expect(afterSnapshot).toContain(`default = ${JSON.stringify(deliveredModel.model_id)}`);
+    expect(grokDeliveredHash(await fse.readJson(manifest))).toBe(deliveredHash);
+
+    vi.mocked(log.warn).mockClear();
+    process.exitCode = undefined;
+    await localAgent.removeLocalAgentHttp();
+
+    expect(process.exitCode).toBe(1);
+    expect(await fse.readFile(file, 'utf8')).toBe(afterSnapshot);
+    expect(await fse.pathExists(manifest)).toBe(true);
+    expect(grokDeliveredHash(await fse.readJson(manifest))).toBe(deliveredHash);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining(deliveredModel.model_id));
   });
 
   it('remove-http distinguishes a member-edited Grok model from an absent one and finishes once the model is removed', async () => {
