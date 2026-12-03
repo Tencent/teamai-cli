@@ -116,13 +116,17 @@ export function launchTargetOf(name: string): LaunchTarget | undefined {
 
 /**
  * The variable `tool`'s command reads its home from, or undefined: a tool an instance may extend names it in
- * `RELOCATABLE_TOOLS`, which also refuses it as an instance's `home.env`; any other in its launch profile (`ConfinedLaunch.homeEnv`).
+ * `RELOCATABLE_TOOLS` or its descriptor's `home.rootVariable`, which also refuses it as an instance's `home.env`;
+ * any other in its launch profile (`ConfinedLaunch.homeEnv`).
  */
 export function homeVariableOf(tool: string): string | undefined {
   if (Object.hasOwn(RELOCATABLE_TOOLS, tool)) return RELOCATABLE_TOOLS[tool]?.envVar;
   const launched = LAUNCH_ORDER.find((one) => one === tool);
 
   if (launched === undefined) return undefined;
+  const { home }: ShippedDescriptor = descriptorOf(launched);
+
+  if (home.rootVariable !== undefined) return home.rootVariable;
   const adapter: LaunchAdapter = launchAdapterOf(launched);
 
   return adapter.confined?.homeEnv;
