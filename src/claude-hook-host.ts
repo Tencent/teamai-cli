@@ -1,7 +1,9 @@
 /**
  * Claude settings are also loaded by Cursor, by Grok, and, in self mode, by Copilot CLI.
  * Grok can also run Cursor's own hook entries when that feature is on.
- * Skip that copy only when the other host's own teamai hooks are on disk.
+ * Cursor's copy steps aside when its own teamai hooks are on disk.
+ * A Grok team command steps aside only when Grok's own file already runs that event and command.
+ * Copilot's copy steps aside for the same event, matcher, and command.
  * A claude-only setup has no replacement, so those hooks must still run.
  *
  * The shell prefix guards team commands; claudeHookRunsInAnotherHost guards
@@ -102,6 +104,22 @@ function copilotCopyKey(event: string, matcher: string | undefined, command: str
   return createHash('sha256').update(JSON.stringify([event, matcher && matcher !== '*' ? matcher : '', command])).digest('hex');
 }
 
+/** The key GROK_COPY_CHECK computes for one Claude-shaped Grok hook command. */
+function grokCopyKey(event: string, command: string): string {
+  return createHash('sha256').update(JSON.stringify([event, command])).digest('hex');
+}
+
+// Grok's hook file is Claude-shaped. argv is the event, the key, then the files.
+// A fixed string, like COPILOT_RUNS_ENTRIES_SOURCE: the bundler must not rewrite it.
+const GROK_COPY_CHECK = [
+  'const fs = require("node:fs"), crypto = require("node:crypto");',
+  'const key = (event, command) => crypto.createHash("sha256").update(JSON.stringify([event, command])).digest("hex");',
+  'const hit = (file) => { let data; try { data = JSON.parse(fs.readFileSync(file, "utf8")); } catch { return false; }',
+  'const entries = data && data.hooks && data.hooks[process.argv[1]]; if (!Array.isArray(entries)) return false;',
+  'return entries.some((entry) => { const hooks = entry && entry.hooks; return Array.isArray(hooks) && hooks.some((hook) => hook && typeof hook.command === "string" && key(process.argv[1], hook.command) === process.argv[2]); }); };',
+  'process.exit(process.argv.slice(3).some(hit) ? 0 : 1);',
+].join(' ');
+
 /** Quote a value for a PowerShell single-quoted string. */
 function powershellQuoteValue(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
@@ -111,9 +129,27 @@ function powershellQuoteValue(value: string): string {
 const POWERSHELL_CURSOR_HOOK_SKIP =
   'if ($env:CURSOR_VERSION) { $teamaiHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }; $files = @(); if ($teamaiHome) { $files += Join-Path (Join-Path $teamaiHome ".cursor") "hooks.json" }; if ($env:CURSOR_PROJECT_DIR) { $files += Join-Path (Join-Path $env:CURSOR_PROJECT_DIR ".cursor") "hooks.json" }; foreach ($file in $files) { if (Select-String -LiteralPath $file -SimpleMatch "--tool cursor" -Quiet -ErrorAction SilentlyContinue) { exit 0 } } }; ';
 
-/** PowerShell equivalent of the Grok guard. Grok's own file is hooks/teamai.json, under GROK_HOME or ~/.grok. */
+/** PowerShell equivalent of the Grok guard when the inherited hook has no event to match. */
 const POWERSHELL_GROK_HOOK_SKIP =
   'if ($env:GROK_HOOK_EVENT) { $teamaiHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }; $grokHome = if ($env:GROK_HOME) { $env:GROK_HOME } elseif ($teamaiHome) { Join-Path $teamaiHome ".grok" } else { $null }; $files = @(); if ($grokHome) { $files += Join-Path (Join-Path $grokHome "hooks") "teamai.json" }; if ($env:GROK_WORKSPACE_ROOT) { $files += Join-Path (Join-Path $env:GROK_WORKSPACE_ROOT ".grok") (Join-Path "hooks" "teamai.json") }; foreach ($file in $files) { if (Select-String -LiteralPath $file -SimpleMatch "--tool grok" -Quiet -ErrorAction SilentlyContinue) { exit 0 } } }; ';
+
+/** PowerShell Grok guard: exit only when a hook file has this event and command. */
+function powershellGrokHookSkip(event: string, command: string): string {
+  return [
+    'if ($env:GROK_HOOK_EVENT) {',
+    '$teamaiHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE };',
+    '$grokHome = if ($env:GROK_HOME) { $env:GROK_HOME } elseif ($teamaiHome) { Join-Path $teamaiHome ".grok" } else { $null };',
+    '$files = @(); if ($grokHome) { $files += Join-Path (Join-Path $grokHome "hooks") "teamai.json" };',
+    'if ($env:GROK_WORKSPACE_ROOT) { $files += Join-Path (Join-Path $env:GROK_WORKSPACE_ROOT ".grok") (Join-Path "hooks" "teamai.json") };',
+    'foreach ($file in $files) {',
+    'try { $teamaiFile = Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop } catch { continue };',
+    'if ($null -eq $teamaiFile.hooks -or $teamaiFile.hooks -is [array] -or $teamaiFile.hooks -is [string]) { continue };',
+    `$teamaiEntries = @($teamaiFile.hooks.PSObject.Properties | Where-Object { $_.Name -ceq ${powershellQuoteValue(event)} } | ForEach-Object { if ($_.Value -is [array]) { $_.Value } });`,
+    'foreach ($teamaiEntry in $teamaiEntries) {',
+    `$teamaiCommands = @($teamaiEntry.hooks | ForEach-Object { $_.command }); if ($teamaiCommands -ccontains ${powershellQuoteValue(command)}) { exit 0 }`,
+    '} } }; ',
+  ].join(' ');
+}
 
 function powershellProjectCopilotCopyCheck(event: string, matcher: string | undefined, command: string): string {
   const expectedMatcher = matcher && matcher !== '*' ? matcher : '';
@@ -149,8 +185,16 @@ const CURSOR_HOOK_SKIP =
   'if [ -n "$CURSOR_VERSION" ] && { home="${HOME:-$USERPROFILE}"; [ -n "$home" ] && { grep -q -- \'--tool cursor\' "$home/.cursor/hooks.json" 2>/dev/null || { [ -n "$CURSOR_PROJECT_DIR" ] && grep -q -- \'--tool cursor\' "$CURSOR_PROJECT_DIR/.cursor/hooks.json" 2>/dev/null; }; }; }; then exit 0; fi; ';
 
 // Kept apart from CURSOR_HOOK_SKIP: the legacy prefix is that older text, and a current pull still has to recognise it.
+// Used only when the inherited hook has no event. A known event matches the command instead.
 const GROK_HOOK_SKIP =
   'if [ -n "$GROK_HOOK_EVENT" ] && { home="${HOME:-$USERPROFILE}"; grok_home="${GROK_HOME:-}"; if [ -z "$grok_home" ] && [ -n "$home" ]; then grok_home="$home/.grok"; fi; { [ -n "$grok_home" ] && grep -q -- \'--tool grok\' "$grok_home/hooks/teamai.json" 2>/dev/null; } || { [ -n "$GROK_WORKSPACE_ROOT" ] && grep -q -- \'--tool grok\' "$GROK_WORKSPACE_ROOT/.grok/hooks/teamai.json" 2>/dev/null; }; }; then exit 0; fi; ';
+
+/** POSIX Grok guard: exit only when a hook file has this event and command. */
+function posixGrokHookSkip(event: string, command: string): string {
+  return 'if [ -n "$GROK_HOOK_EVENT" ]; then home="${HOME:-$USERPROFILE}"; grok_home="${GROK_HOME:-}"; if [ -z "$grok_home" ] && [ -n "$home" ]; then grok_home="$home/.grok"; fi; '
+    + 'if node -e ' + shellQuoteValue(GROK_COPY_CHECK) + ' ' + shellQuoteValue(event) + ' ' + grokCopyKey(event, command)
+    + ' ${grok_home:+"$grok_home/hooks/teamai.json"} ${GROK_WORKSPACE_ROOT:+"$GROK_WORKSPACE_ROOT/.grok/hooks/teamai.json"} 2>/dev/null; then exit 0; fi; fi; ';
+}
 
 /** Exact prefix emitted before Copilot built-ins moved to user scope. */
 const LEGACY_POSIX_CLAUDE_HOOK_OTHER_HOST_SKIP = CURSOR_HOOK_SKIP
@@ -176,15 +220,19 @@ export function claudeHookOtherHostSkip(
   gitBashPath: string | null | undefined = platform === 'win32' ? findGitBashWindows() : null,
 ): string {
   if (!claudeHookUsesPowerShell(platform, gitBashPath)) {
-    if (!copilotEvent) return CURSOR_HOOK_SKIP + GROK_HOOK_SKIP;
+    const grok = copilotEvent ? posixGrokHookSkip(copilotEvent, command) : GROK_HOOK_SKIP;
 
-    return CURSOR_HOOK_SKIP + GROK_HOOK_SKIP + 'if [ -n "$COPILOT_PROJECT_DIR" ] && node -e ' + shellQuoteValue(PROJECT_COPILOT_COPY_CHECK) + ' '
+    if (!copilotEvent) return CURSOR_HOOK_SKIP + grok;
+
+    return CURSOR_HOOK_SKIP + grok + 'if [ -n "$COPILOT_PROJECT_DIR" ] && node -e ' + shellQuoteValue(PROJECT_COPILOT_COPY_CHECK) + ' '
       + `"$COPILOT_PROJECT_DIR/.github/hooks" ${copilotCopyKey(copilotEvent, copilotMatcher, command)} 2>/dev/null; then exit 0; fi; `;
   }
 
-  if (!copilotEvent) return POWERSHELL_CURSOR_HOOK_SKIP + POWERSHELL_GROK_HOOK_SKIP;
+  const grok = copilotEvent ? powershellGrokHookSkip(copilotEvent, command) : POWERSHELL_GROK_HOOK_SKIP;
 
-  return POWERSHELL_CURSOR_HOOK_SKIP + POWERSHELL_GROK_HOOK_SKIP + 'if ($env:COPILOT_PROJECT_DIR) { '
+  if (!copilotEvent) return POWERSHELL_CURSOR_HOOK_SKIP + grok;
+
+  return POWERSHELL_CURSOR_HOOK_SKIP + grok + 'if ($env:COPILOT_PROJECT_DIR) { '
     + powershellProjectCopilotCopyCheck(copilotEvent, copilotMatcher, command)
     + '}; ';
 }

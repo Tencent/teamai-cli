@@ -1231,7 +1231,8 @@ function isProjectGatedCommand(command: string): boolean {
 
 /**
  * Team commands written for `claude` exit when Cursor runs them and its own
- * teamai hooks are installed, or when Copilot CLI runs them and the project
+ * teamai hooks are installed, when Grok runs them and its own file already
+ * has that event and command, or when Copilot CLI runs them and the project
  * delivers the same command to Copilot for the same event and matcher. A
  * claude-only setup is not skipped.
  * Built-in hooks exit inside hook-dispatch instead of here.
@@ -1247,7 +1248,7 @@ function skipWhenAnotherHostLoadsClaudeSettings(def: HookDef, { tool, file }: Ho
   if (!readsClaudeSettings(tool, { file })) return def.command;
 
   const guard = legacyGuard ? LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP
-    : claudeHookOtherHostSkip(CLAUDE_TO_COPILOT_EVENTS[def.event], toCopilotEntry(def).matcher, def.command);
+    : claudeHookOtherHostSkip(CLAUDE_TO_COPILOT_EVENTS[def.event] || def.event, toCopilotEntry(def).matcher, def.command);
 
   return `${guard}${def.command}`;
 }

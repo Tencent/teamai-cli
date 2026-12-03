@@ -264,8 +264,19 @@ describe('hookDispatchCli', () => {
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', HOME: home }, 'Stop')).toBe('');
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', CURSOR_PROJECT_DIR: project }, 'Stop')).toBe('');
     expect(runPrefix({ GROK_HOOK_EVENT: 'stop' }, 'Stop')).toBe('RAN\n');
+    // A native Stop hook is not a replacement for another command or for PreToolUse.
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', HOME: home }, 'Stop')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', HOME: home }, 'PreToolUse')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project }, 'Stop')).toBe('RAN\n');
+    const stopOnly = fs.readFileSync(grokHooks, 'utf8');
+    fs.writeFileSync(grokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"echo RAN"}]}],"PreToolUse":[{"hooks":[{"command":"echo OTHER"}]}]}}');
     expect(runPrefix({ GROK_HOOK_EVENT: 'stop', HOME: home }, 'Stop')).toBe('');
-    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project }, 'Stop')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', HOME: home }, 'PreToolUse')).toBe('RAN\n');
+    fs.writeFileSync(grokHooks, stopOnly);
+    fs.writeFileSync(projectGrokHooks, '{"hooks":{"PreToolUse":[{"hooks":[{"command":"echo RAN"}]}]}}');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'PreToolUse')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'Stop', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'Stop')).toBe('RAN\n');
+    fs.writeFileSync(projectGrokHooks, stopOnly);
     // Copilot runs the team command itself only when the project's hook file delivers it.
     expect(runPrefix({ COPILOT_PROJECT_DIR: project }, 'Stop')).toBe('RAN\n');
     const builtinCopilotHooks = fs.readFileSync(copilotHooks, 'utf8');
