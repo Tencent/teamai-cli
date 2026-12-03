@@ -179,6 +179,7 @@ import { ToolUnavailableError, type SessionReadRef } from '@teamai/tool-core/ses
 import { ClaudeCodeAdapter } from '@teamai/tool-core/formats/claude-code';
 import { sessionStoreDir } from '../locate.js';
 import { CodexAdapter } from '@teamai/tool-core/formats/codex';
+import { encodeCwdClaude } from '@teamai/tool-core/sessions/fs';
 import { BUILT_IN_TOOLS } from '@teamai/tool-definitions';
 import { HOST_PROCESSES } from '@teamai/shared/exec';
 import type { SessionHost } from '@teamai/tool-core/sessions/platform';
@@ -1412,12 +1413,12 @@ describe('session migrate --json', () => {
 
   it('names a Claude Code session whose first lines do not parse unreadable, not not_found', async () => {
     const sid = '11111111-2222-3333-4444-555555555555';
-    const projDir = path.join(mocks.home, '.claude', 'projects', '-run-dir');
+    const projDir = path.join(mocks.home, '.claude', 'projects', encodeCwdClaude(repoRoot));
     fs.mkdirSync(projDir, { recursive: true });
     fs.writeFileSync(path.join(projDir, `${sid}.jsonl`), '{"truncated\nnot json either\n');
     mocks.adaptersByPlatform['claude-code'] = new ClaudeCodeAdapter('claude-code', sessionStoreDir('claude-code', { kind: 'recorded', toolRoots: undefined }));
 
-    await runSession('migrate', sid, '-s', 'claude-code', '-t', 'tgtplat', '--cwd', '/run/dir', '--json');
+    await runSession('migrate', sid, '-s', 'claude-code', '-t', 'tgtplat', '--cwd', repoRoot, '--json');
 
     const { error } = envelope();
     expect(error?.code).toBe('unreadable');
