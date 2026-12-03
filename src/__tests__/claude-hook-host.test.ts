@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { COPILOT_RUNS_ENTRIES_SOURCE, claudeHookOtherHostSkip, claudeHookUsesPowerShell, copilotRunsEntries } from '../claude-hook-host.js';
+import { COPILOT_RUNS_ENTRIES_SOURCE, GROK_COPY_CHECK, claudeHookOtherHostSkip, claudeHookUsesPowerShell, copilotRunsEntries, grokRunsEntries } from '../claude-hook-host.js';
 import type { JsonValue } from '@teamai/shared/json';
 
 // The shell guard runs COPILOT_RUNS_ENTRIES_SOURCE; the CLI runs copilotRunsEntries.
@@ -34,6 +35,44 @@ const FILES: Array<[string, JsonValue]> = [
 describe('COPILOT_RUNS_ENTRIES_SOURCE', () => {
   it.each(FILES)('reads %s as copilotRunsEntries does', (_name, file) => {
     expect(guardRuns(file)).toEqual(copilotRunsEntries(file));
+  });
+});
+
+describe('GROK_COPY_CHECK', () => {
+  const files: Array<[string, JsonValue]> = [
+    ['no matcher', { hooks: { PreToolUse: [{ hooks: [{ command: 'echo RAN' }] }] } }],
+    ['a star matcher', { hooks: { PreToolUse: [{ matcher: '*', hooks: [{ command: 'echo RAN' }] }] } }],
+    ['a tool matcher', { hooks: { PreToolUse: [{ matcher: 'Edit', hooks: [{ command: 'echo RAN' }] }] } }],
+    ['a non-string matcher', { hooks: { PreToolUse: [{ matcher: 5, hooks: [{ command: 'echo RAN' }] }] } }],
+    ['an event that is not an array', { hooks: { PreToolUse: { hooks: [{ command: 'echo RAN' }] } } }],
+    ['a hook that is not an object', { hooks: { PreToolUse: [{ hooks: ['echo RAN'] }] } }],
+    ['no hooks', {}],
+    ['not JSON', null],
+  ];
+  const probes: Array<[string, string, string]> = [
+    ['PreToolUse', '', 'echo RAN'], ['PreToolUse', 'Edit', 'echo RAN'], ['PreToolUse', 'Bash', 'echo RAN'],
+    ['Stop', '', 'echo RAN'], ['PreToolUse', '', 'echo OTHER'],
+  ];
+  const key = (event: string, matcher: string, command: string): string => createHash('sha256').update(JSON.stringify([event, matcher, command])).digest('hex');
+
+  it.each(files)('finds in %s what grokRunsEntries finds', (_name, file) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-hook-grok-'));
+
+    try {
+      const hookFile = path.join(dir, 'teamai.json');
+
+      fs.writeFileSync(hookFile, JSON.stringify(file));
+      const runs = grokRunsEntries(file);
+
+      for (const [event, matcher, command] of probes) {
+        const guard = spawnSync(process.execPath, ['-e', GROK_COPY_CHECK, event, key(event, matcher, command), matcher, hookFile]);
+        const expected = runs.some(([runsEvent, runsMatcher, runsCommand]) => [event, matcher, command].join('\0') === [runsEvent, runsMatcher, runsCommand].join('\0'));
+
+        expect(guard.status, `${_name}: ${event} ${matcher} ${command}: ${guard.stderr}`).toBe(expected ? 0 : 1);
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

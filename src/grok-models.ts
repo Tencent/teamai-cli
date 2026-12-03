@@ -1,8 +1,8 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml } from 'smol-toml';
 import { z } from 'zod';
-import { readRegularFile, writeRegularFile } from '@teamai/shared/regular-file';
+import { readRegularFile } from '@teamai/shared/regular-file';
+import { writeFileAtomic } from './utils/fs.js';
 
 /** One model table teamai writes under `[model."<id>"]` in Grok's config.toml. */
 export const GrokModelSchema = z.object({
@@ -17,8 +17,9 @@ export const GrokModelSchema = z.object({
 
 export type GrokModel = z.infer<typeof GrokModelSchema>;
 
+// A table with a field teamai never writes was edited by the member, so it is not teamai's to replace or remove.
 const GrokModelDocumentSchema = z.object({
-  model: z.record(z.string(), GrokModelSchema).optional(),
+  model: z.record(z.string(), GrokModelSchema.strict()).optional(),
 });
 
 export interface GrokDeliveredModel {
@@ -161,10 +162,12 @@ function tableSegments(source: string): ParsedTables {
   let multiline: '"""' | "'''" | undefined;
 
   for (const line of source.split(/\r?\n/)) {
+    // An array of tables (`[[servers]]`) ends the table before it. Its key is empty, so no lookup matches it.
+    const array = multiline === undefined && /^\s*\[\[/.test(line);
     const header = multiline === undefined ? tableHeader(line) : undefined;
 
-    if (header !== undefined) {
-      current = { key: header, lines: [line] };
+    if (array || header !== undefined) {
+      current = { key: header ?? [], lines: [line] };
       segments.push(current);
       multiline = undefined;
       continue;
@@ -241,6 +244,48 @@ function renderModel(id: string, model: GrokModel): string {
   return lines.join('\n');
 }
 
+/** The text after `=` on a `default = ...` setting of `[models]`, without its comment. Any other line gives undefined. */
+function defaultValue(line: string): string | undefined {
+  const match = /^\s*(?:default|"default"|'default')\s*=\s*(.*)$/.exec(line);
+
+  if (match === null) return undefined;
+
+  const value = match[1];
+  let quoted: string | undefined;
+  let end = value.length;
+
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+
+    if (quoted !== undefined) {
+      if (ch === quoted) quoted = undefined;
+    } else if (ch === '"' || ch === "'") quoted = ch;
+    else if (ch === '#') {
+      end = i;
+      break;
+    }
+  }
+
+  return value.slice(0, end).trim();
+}
+
+/** The lines of a table outside its multiline values: its settings, as `tableSegments` tells them apart. */
+function settingLines(lines: readonly string[]): string[] {
+  const settings: string[] = [];
+  let multiline: '"""' | "'''" | undefined;
+
+  for (const line of lines) {
+    if (multiline !== undefined) {
+      if (line.includes(multiline)) multiline = undefined;
+    } else {
+      settings.push(line);
+      multiline = multilineStart(line);
+    }
+  }
+
+  return settings;
+}
+
 /** Drop the `[models]` default that selects `id`, leaving other settings alone. */
 function removeGrokDefault(source: string, id: string): string {
   const parsed = tableSegments(source);
@@ -248,21 +293,15 @@ function removeGrokDefault(source: string, id: string): string {
   let found = false;
 
   for (const segment of parsed.segments) {
-    const isModels = segment.key.length === 1 && segment.key[0] === 'models';
+    const settings = segment.key.length === 1 && segment.key[0] === 'models'
+      ? new Set(settingLines(segment.lines).filter((line) => keyPart(defaultValue(line) ?? '') === id))
+      : new Set<string>();
 
-    for (const line of segment.lines) {
-      const value = isModels ? /^\s*default\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line)?.[1] : undefined;
-
-      if (value !== undefined && keyPart(value) === id) {
-        found = true;
-        continue;
-      }
-
-      result.push(line);
-    }
+    found = found || settings.size > 0;
+    result.push(...segment.lines.filter((line) => !settings.has(line)));
   }
 
-  return found ? result.join('\n').replace(/\n{3,}/g, '\n\n') : source;
+  return found ? result.join('\n') : source;
 }
 
 /** Drop one `[model."<id>"]` table, its default selection, and the lines that belong to it. */
@@ -274,7 +313,7 @@ export function removeGrokModel(source: string, id: string): string {
     if (!isModelTable(segment.key, id)) kept.push(...segment.lines);
   }
 
-  return removeGrokDefault(kept.join('\n').replace(/\n{3,}/g, '\n\n'), id);
+  return removeGrokDefault(kept.join('\n'), id);
 }
 
 function ensureDefault(source: string, id: string): string {
@@ -289,7 +328,7 @@ function ensureDefault(source: string, id: string): string {
 
     found = true;
 
-    if (!segment.lines.some((line) => /^\s*default\s*=/.test(line))) lines.push(`default = ${quote(id)}`);
+    if (!settingLines(segment.lines).some((line) => defaultValue(line) !== undefined)) lines.push(`default = ${quote(id)}`);
   }
 
   if (found) return lines.join('\n');
@@ -297,6 +336,48 @@ function ensureDefault(source: string, id: string): string {
   const block = `[models]\ndefault = ${quote(id)}\n`;
 
   return source.trim() === '' ? block : `${source.replace(/\s*$/, '\n\n')}${block}`;
+}
+
+type TomlTable = Record<string, unknown>;
+
+function isTable(value: unknown): value is TomlTable {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A parsed config without the model tables teamai may write and the default it may set. Undefined when the text is
+ * not valid TOML, which the merged config's own check reports.
+ */
+function memberSettingsOf(raw: string, teamai: ReadonlySet<string>): TomlTable | undefined {
+  let doc: TomlTable;
+
+  try {
+    doc = parseToml(raw) as TomlTable;
+  } catch {
+    return undefined;
+  }
+
+  const models = doc.model;
+
+  if (isTable(models)) {
+    for (const [id, table] of Object.entries(models)) {
+      if (!isTable(table)) continue;
+
+      if (teamai.has(id)) for (const key of Object.keys(GrokModelSchema.shape)) delete table[key];
+      if (Object.keys(table).length === 0) delete models[id];
+    }
+
+    if (Object.keys(models).length === 0) delete doc.model;
+  }
+
+  const settings = doc.models;
+
+  if (isTable(settings)) {
+    if (typeof settings.default !== 'string' || teamai.has(settings.default)) delete settings.default;
+    if (Object.keys(settings).length === 0) delete doc.models;
+  }
+
+  return doc;
 }
 
 /** Write `models` into `file`, removing ids in `previous` that this snapshot no longer delivers. */
@@ -317,13 +398,16 @@ export async function writeGrokModels(
 
   try {
     source = await readRegularFile(file, 'utf8');
-  } catch {
-    source = '';
+  } catch (error) {
+    // Only a missing file is an empty config. A link, a pipe or a folder there is not teamai's to replace.
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
 
+  const original = source;
   const present = modelTableIds(source);
   const current = grokModelsIn(source);
   const remove = new Set(fullSnapshot ? previous : previous.filter((id) => models.some((model) => model.model_id === id)));
+  const replaced = new Set(previous);
 
   if (fullSnapshot) for (const id of previous) remove.add(id);
 
@@ -342,6 +426,8 @@ export async function writeGrokModels(
     if (remaining.has(model.model_id)) {
       throw new Error(`apply_model_config: grok model "${model.model_id}" in ${file} is not owned by teamai; teamai does not overwrite it`);
     }
+
+    replaced.add(model.model_id);
   }
 
   const blocks = models.map((model) => renderModel(model.model_id, grokModelOf(model)));
@@ -363,8 +449,15 @@ export async function writeGrokModels(
     }
   }
 
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await writeRegularFile(file, next.endsWith('\n') ? next : `${next}\n`, { mode: 0o600 });
+  // Parsing is not enough: every setting teamai does not manage must read the same as before.
+  const kept = memberSettingsOf(original, replaced);
+
+  if (kept !== undefined && !isDeepStrictEqual(kept, memberSettingsOf(next, replaced))) {
+    throw new Error(`apply_model_config: writing grok models into ${file} would change a setting teamai does not manage; teamai left the file as it was`);
+  }
+
+  // Atomic and owner-only: the file holds API keys, and an interrupted write must leave the old config whole.
+  await writeFileAtomic(file, next.endsWith('\n') ? next : `${next}\n`, { mode: 0o600 });
 }
 
 /** The model tables currently in `raw`, keyed by the id in the header. */

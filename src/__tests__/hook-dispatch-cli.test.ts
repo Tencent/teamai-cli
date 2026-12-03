@@ -242,18 +242,29 @@ describe('hookDispatchCli', () => {
     const projectGrokHooks = path.join(project, '.grok', 'hooks', 'teamai.json');
     fs.mkdirSync(path.dirname(grokHooks), { recursive: true });
     fs.mkdirSync(path.dirname(projectGrokHooks), { recursive: true });
-    fs.writeFileSync(grokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"}]}]}}');
-    fs.writeFileSync(projectGrokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"}]}]}}');
+    const { builtinHookDefs } = await import('../builtin-hooks.js');
+    const grokBuiltinFile = (event: 'Stop' | 'SessionStart'): string => JSON.stringify({
+      hooks: { [event]: [{ hooks: [{ command: builtinHookDefs('grok').find((def) => def.event === event)?.command }] }] },
+    });
+
+    fs.writeFileSync(grokHooks, grokBuiltinFile('Stop'));
+    fs.writeFileSync(projectGrokHooks, grokBuiltinFile('Stop'));
     // Grok runs Claude and Cursor hooks too. They step aside only once Grok's own file is on disk.
-    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare })).toBe(false);
-    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(true);
-    expect(claudeHookRunsInAnotherHost('cursor', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(true);
-    expect(claudeHookRunsInAnotherHost('grok', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(false);
-    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare, GROK_WORKSPACE_ROOT: project })).toBe(true);
-    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: ' ', HOME: home })).toBe(false);
+    const stop = { event: 'stop', matcher: '*' };
+
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare }, true, undefined, stop)).toBe(false);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home }, true, undefined, stop)).toBe(true);
+    expect(claudeHookRunsInAnotherHost('cursor', { GROK_HOOK_EVENT: 'stop', HOME: home }, true, undefined, stop)).toBe(true);
+    expect(claudeHookRunsInAnotherHost('grok', { GROK_HOOK_EVENT: 'stop', HOME: home }, true, undefined, stop)).toBe(false);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare, GROK_WORKSPACE_ROOT: project }, true, undefined, stop)).toBe(true);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: ' ', HOME: home }, true, undefined, stop)).toBe(false);
+    // A built-in steps aside only for the Grok built-in of its own event and matcher: a Stop entry is no replacement for a
+    // SessionStart or a PostToolUse one.
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home }, true, undefined, { event: 'session-start', matcher: '*' })).toBe(false);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home }, true, undefined, { event: 'post-tool-use', matcher: 'Bash' })).toBe(false);
     fs.writeFileSync(grokHooks, '{}');
     expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home, GROK_HOME: path.join(home, '.grok') })).toBe(false);
-    fs.writeFileSync(grokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"}]}]}}');
+    fs.writeFileSync(grokHooks, grokBuiltinFile('Stop'));
 
     const runPrefix = (extra: NodeJS.ProcessEnv, event?: string, matcher?: string): string => execFileSync(
       'sh',
@@ -276,6 +287,14 @@ describe('hookDispatchCli', () => {
     fs.writeFileSync(projectGrokHooks, '{"hooks":{"PreToolUse":[{"hooks":[{"command":"echo RAN"}]}]}}');
     expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'PreToolUse')).toBe('');
     expect(runPrefix({ GROK_HOOK_EVENT: 'Stop', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'Stop')).toBe('RAN\n');
+    fs.writeFileSync(projectGrokHooks, stopOnly);
+    // A Grok entry for one tool does not run for another, so it replaces only the same matcher.
+    fs.writeFileSync(projectGrokHooks, '{"hooks":{"PreToolUse":[{"matcher":"Edit","hooks":[{"command":"echo RAN"}]}]}}');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'PreToolUse', 'Edit')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'PreToolUse', 'Bash')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'PreToolUse')).toBe('RAN\n');
+    fs.writeFileSync(projectGrokHooks, '{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"command":"echo RAN"}]}]}}');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'PreToolUse', GROK_WORKSPACE_ROOT: project, HOME: bare }, 'PreToolUse')).toBe('');
     fs.writeFileSync(projectGrokHooks, stopOnly);
     // Copilot runs the team command itself only when the project's hook file delivers it.
     expect(runPrefix({ COPILOT_PROJECT_DIR: project }, 'Stop')).toBe('RAN\n');
@@ -349,9 +368,21 @@ describe('hookDispatchCli', () => {
       await reconcileHooks(path.join(bare, '.copilot', 'hooks', 'teamai.json'), 'copilot');
       await hookDispatchCli('stop', 'copilot', '*', { stdinFile });
       expect(mockDispatcher.dispatch).toHaveBeenCalledTimes(1);
+
+      // A Grok built-in of another event is no replacement: only its own event and matcher makes the copy step aside.
+      mockDispatcher.dispatch.mockClear();
+      delete process.env.COPILOT_PROJECT_DIR;
+      process.env.HOME = home;
+      process.env.GROK_HOOK_EVENT = 'stop';
+      await hookDispatchCli('stop', 'claude', '*', { stdinFile });
+      expect(mockDispatcher.dispatch).not.toHaveBeenCalled();
+      fs.writeFileSync(grokHooks, grokBuiltinFile('SessionStart'));
+      await hookDispatchCli('stop', 'claude', '*', { stdinFile });
+      expect(mockDispatcher.dispatch).toHaveBeenCalledTimes(1);
     } finally {
       fs.rmSync(stdinFile, { force: true });
       fs.rmSync(root, { recursive: true, force: true });
+      delete process.env.GROK_HOOK_EVENT;
       if (previousCursor === undefined) delete process.env.CURSOR_VERSION;
       else process.env.CURSOR_VERSION = previousCursor;
       if (previousProjectDir === undefined) delete process.env.CURSOR_PROJECT_DIR;

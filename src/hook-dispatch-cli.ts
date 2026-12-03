@@ -491,7 +491,7 @@ async function runHookDispatch(
   // process is left to remove it: this pass is that removal (#1812).
   if (bgOnly) sweepStalePayloads();
 
-  if (claudeHookRunsInAnotherHost(tool, process.env, false)) {
+  if (claudeHookRunsInAnotherHost(tool, process.env, false, undefined, { event, matcher })) {
     log.debug('hook-dispatch: skipping claude hooks because Cursor, Copilot, or Grok has its own teamai hooks');
 
     return;
@@ -606,7 +606,7 @@ async function runHookDispatch(
     // A shipped tool needs no tool paths here, so the shipped ones stand in where no team config was read.
     const place = localConfig === null ? undefined : { scope: localConfig.scope, toolPaths: teamConfig?.toolPaths ?? {}, toolRoots: localConfig.toolRoots ?? {} };
 
-    if (claudeHookRunsInAnotherHost(tool, process.env, !selfCopilotCopyLoaded, place)) return;
+    if (claudeHookRunsInAnotherHost(tool, process.env, !selfCopilotCopyLoaded, place, { event, matcher })) return;
 
     if (!bgOnly && tool === 'copilot') {
       if (options.copilotGlobal && selfCopilotCopyLoaded) return;

@@ -1141,6 +1141,41 @@ describe('local-agent: MCP install/uninstall commands', () => {
       expect(await fse.readFile(path.join(wsPath, '.git', 'info', 'exclude'), 'utf-8')).not.toMatch(/\.mcp\.json/);
     });
 
+    // Grok keeps its servers in a TOML table, which carries a credential the same way.
+    it('lists a Grok config.toml before writing a header into it, and withholds the server when git tracks that file', async () => {
+      const configFile = path.join(wsPath, '.grok', 'config.toml');
+      const installGrok = (id: number) => runResponse({
+        cmds: [{ id, type: 'install_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0', mcp_config: bearer }],
+      }, 'grok');
+
+      const acks = await installGrok(9112);
+
+      expect(acks[0].status).toBe('success');
+      expect(await fse.readFile(configFile, 'utf-8')).toContain('bmcp-test-token');
+      expect(await fse.readFile(path.join(wsPath, '.git', 'info', 'exclude'), 'utf-8')).toMatch(/^\/\.grok\/config\.toml$/m);
+      expect(git('status', '--porcelain', '--untracked-files=all', '--', '.grok/config.toml')).toBe('');
+      expect(Object.entries((await fse.readJson(await workspaceFile('managed-mcp-files.json')) as { files: Record<string, { tools: string[] }> }).files))
+        .toEqual([[expect.stringMatching(/\.grok\/config\.toml$/), { tools: ['grok'] }]]);
+
+      const tracked = path.join(tmpDir, 'projects', 'repo-grok-tracked');
+
+      await fse.ensureDir(path.join(tracked, '.grok', 'skills'));
+      execFileSync('git', ['init', '-q'], { cwd: tracked });
+      const original = '[session]\nauto_compact = true\n';
+
+      await fse.outputFile(configFile.replace('repo-git', 'repo-grok-tracked'), original);
+      execFileSync('git', ['add', '.grok/config.toml'], { cwd: tracked });
+
+      const withheld = await runResponse({
+        cmds: [{ id: 9113, type: 'install_mcp', scope: 'workspace', workspace_path: tracked, slug: 'clawpro', version: '1.0.0', mcp_config: bearer }],
+      }, 'grok');
+
+      expect(withheld[0].status).toBe('failed');
+      expect(withheld[0].error).toContain('git already tracks');
+      expect(withheld[0].error).toContain('then install the MCP server again.');
+      expect(await fse.readFile(path.join(tracked, '.grok', 'config.toml'), 'utf-8')).toBe(original);
+    });
+
     it('still lists that config when the sync also carried an uninstall_teamai that failed', async () => {
       await install(9106, bearer);
       await fse.writeFile(path.join(wsPath, '.git', 'info', 'exclude'), '');

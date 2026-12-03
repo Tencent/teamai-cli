@@ -1,9 +1,10 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import fse from 'fs-extra';
 import { parse as parseToml } from 'smol-toml';
-import { afterEach, describe, expect, it } from 'vitest';
-import { grokBackend, grokModelsIn, removeGrokModel, writeGrokModels, type GrokDeliveredModel } from '../grok-models.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { grokBackend, grokModelsIn, removeGrokModel, writeGrokModels, type GrokDeliveredModel, type GrokModel } from '../grok-models.js';
 
 const dirs: string[] = [];
 
@@ -72,6 +73,123 @@ describe('grok model delivery', () => {
     }], [], false);
 
     if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(process.platform === 'win32')('makes an existing world-readable config owner-only, and leaves it whole when the write fails', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const original = '[session]\nauto_compact = true\n';
+
+    await fs.writeFile(file, original, { mode: 0o644 });
+    await fs.chmod(file, 0o644);
+    const rename = vi.spyOn(fse, 'rename').mockRejectedValue(new Error('interrupted'));
+
+    await expect(writeGrokModels(file, [delivered()], [], false)).rejects.toThrow(/interrupted/);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o644);
+    expect((await fs.readdir(dir)).filter((name) => name !== 'config.toml')).toEqual([]);
+    rename.mockRestore();
+
+    await writeGrokModels(file, [delivered()], [], false);
+
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    expect(await fs.readFile(file, 'utf8')).toContain('[session]\nauto_compact = true\n');
+  });
+
+  it('refuses a path that is not a regular file, instead of taking it for an empty config', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+
+    await fs.mkdir(file);
+
+    await expect(writeGrokModels(file, [delivered()], [], false)).rejects.toThrow(/not a regular file/);
+    expect((await fs.stat(file)).isDirectory()).toBe(true);
+    expect(await fs.readdir(dir)).toEqual(['config.toml']);
+  });
+
+  it('keeps an array of tables that follows a managed model or the models table', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const ownedTable = 'name = "Old"\nbase_url = "https://old"\nmodel = "team/default"\napi_backend = "messages"\napi_key = "old"\n';
+    const original = `[model."team/default"]\n${ownedTable}\n[[servers]]\nname = "mine"\n\n[models]\ndefault = "team/default"\n[[tools]]\nname = "mine too"\n`;
+    await fs.writeFile(file, original);
+
+    await writeGrokModels(file, [delivered()], ['team/default'], true, () => true);
+    const written = await fs.readFile(file, 'utf8');
+
+    expect(written.match(/\[\[servers\]\]/g)).toHaveLength(1);
+    expect(written.match(/\[\[tools\]\]/g)).toHaveLength(1);
+    expect(written).toContain('name = "mine too"');
+    expect(grokModelsIn(written).get('team/default')?.name).toBe('Team');
+  });
+
+  it('leaves the blank lines inside a multiline value alone when it removes a model', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const note = '[session]\nnote = """\nline\n\n\nline\n"""\n';
+    await fs.writeFile(file, note);
+
+    await writeGrokModels(file, [delivered()], [], false, () => true);
+    await writeGrokModels(file, [], ['team/default'], true, () => true);
+
+    expect(await fs.readFile(file, 'utf8')).toContain(note);
+  });
+
+  it('does not treat a table with a field teamai never wrote as its own', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const original = '[model."team/default"]\nname = "Team"\nbase_url = "https://example.test/v1"\nmodel = "team/default"\napi_backend = "chat_completions"\napi_key = "secret"\ntemperature = 0.2\n';
+    await fs.writeFile(file, original);
+    const owned = (_id: string, value: GrokModel | undefined): boolean => value !== undefined;
+
+    await expect(writeGrokModels(file, [delivered()], ['team/default'], true, owned)).rejects.toThrow(/not owned by teamai/);
+    await writeGrokModels(file, [], ['team/default'], true, owned);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
+
+  it.each([
+    ['"default"', '"team/default" # the default'],
+    ["'default'", "'team/default'"],
+    ['default', '"team/default"'],
+  ])('repairs a stale default behind a %s key', async (key, value) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    await fs.writeFile(file, `[models]\n${key} = ${value}\n`);
+
+    await writeGrokModels(file, [{ ...delivered(), model_id: 'B', name: 'B' }], ['team/default'], true, () => true);
+
+    expect(await fs.readFile(file, 'utf8')).toContain(`default = "B"`);
+  });
+
+  it('drops a stale default whose model id holds a #', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    await fs.writeFile(file, '[models]\ndefault = "a#b" # removed model\n');
+
+    await writeGrokModels(file, [{ ...delivered(), model_id: 'B', name: 'B' }], ['a#b'], true, () => true);
+
+    expect(await fs.readFile(file, 'utf8')).not.toContain('a#b');
+  });
+
+  it('leaves a default that only looks like one inside a multiline value', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const settings = '[models]\nnote = """\ndefault = "A"\n"""\n';
+
+    await fs.writeFile(file, settings);
+    await writeGrokModels(file, [{ ...delivered(), model_id: 'A', name: 'A' }], [], true, () => true);
+    const written = await fs.readFile(file, 'utf8');
+
+    expect(written).toContain(settings);
+    expect(parseToml(written)).toMatchObject({ models: { note: 'default = "A"\n', default: 'A' } });
   });
 
   it('refuses to replace an unmanaged table with the same id', async () => {

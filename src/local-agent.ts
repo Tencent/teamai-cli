@@ -6003,8 +6003,14 @@ async function installMcpServer(
       throw new Error(`install_mcp: server "${slug}" exists in ${tool} config and is not managed by teamai${unreadableRecord}`);
     }
 
+    // A TOML entry carries a credential as a JSON one does, so the same Git protection applies, in the same order (#882).
+    const inTree = projectScope && !active?.projectKey;
+
+    if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def, true);
     updateManifestRecord(manifest, manifestKey, { name: slug, hash, file: targetFile });
     await save();
+    if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def);
+
     source = spliceCodexBlock(source, slug, block);
     await writeCodexAtomic(targetFile, source);
   } else {
@@ -6162,7 +6168,7 @@ async function keepCredentialOutOfGit(
   tool: string,
   slug: string,
   file: string,
-  entry: McpJsonEntry,
+  entry: McpJsonEntry | McpServerDef,
   dryRun = false,
 ): Promise<boolean> {
   const { carriesLocalAgentCredential, ensureExcludedFromGit } = await import('./mcp-git-exclude.js');
