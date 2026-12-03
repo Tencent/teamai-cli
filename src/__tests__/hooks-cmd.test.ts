@@ -34,6 +34,11 @@ vi.mock('../resources/hooks.js', () => ({
     resolveTeamHookEntries: vi.fn(),
 }));
 
+vi.mock('../known-agents.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../known-agents.js')>()),
+    detectHomeInstalledAgents: vi.fn(),
+}));
+
 vi.mock('@teamai/shared/log', () => ({
     log: {
         info: vi.fn(),
@@ -50,6 +55,7 @@ vi.mock('@teamai/shared/log', () => ({
 import { autoDetectInit } from '../config.js';
 import { getHookStatus, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig, sweepLegacyProjectHooks, trustCodexForScope, resolveMainCheckoutHooks } from '../hooks.js';
 import { resolveTeamHookEntries } from '../resources/hooks.js';
+import { detectHomeInstalledAgents } from '../known-agents.js';
 import { log } from '@teamai/shared/log';
 import { hooksInject, hooksRemove, hooksList } from '../hooks-cmd.js';
 import { resetWarnOnce } from '../utils/warn-once.js';
@@ -64,6 +70,7 @@ const mockedReconcileForConfig = reconcileTeamHooksForConfig as Mock;
 const mockedTrustCodex = trustCodexForScope as Mock;
 const mockedMainCheckout = resolveMainCheckoutHooks as Mock;
 const mockedParseTeamHooks = resolveTeamHookEntries as Mock;
+const mockedDetectHome = detectHomeInstalledAgents as Mock;
 
 /**
  * The resolved team hooks (B), as `[hook, source, replaces]` or a bare hook
@@ -141,6 +148,7 @@ beforeEach(() => {
     mockedTrustCodex.mockResolvedValue(undefined);
     mockedMainCheckout.mockResolvedValue(null);
     mockedParseTeamHooks.mockResolvedValue(hooksYaml(TEAM_DEFS));
+    mockedDetectHome.mockResolvedValue([]);
 });
 
 describe('hooksInject', () => {
@@ -208,6 +216,25 @@ describe('hooksInject', () => {
             mockLocalConfig,
             expect.objectContaining({ auto: false }),
         );
+        expect(mockedLog.success).toHaveBeenCalledWith(expect.stringContaining('Hooks injected'));
+    });
+
+    it('names the tools the reconcile actually reached (#2262)', async () => {
+        mockedReconcileForConfig.mockResolvedValue({ ok: true, defs: [], reconciled: ['claude', 'codex'] });
+
+        await hooksInject({});
+
+        expect(mockedLog.success).toHaveBeenCalledWith('Hooks injected into: claude, codex');
+    });
+
+    it('warns for an installed tool outside the enabled set (#2262)', async () => {
+        mockedDetectHome.mockResolvedValue(['claude', 'dsh']);
+        const excluded = { ...mockLocalConfig, enabledAgents: ['claude'] };
+
+        mockedAutoDetectInit.mockResolvedValue({ localConfig: excluded, teamConfig: mockTeamConfig });
+        await hooksInject({});
+
+        expect(mockedLog.warn).toHaveBeenCalledWith(expect.stringContaining('dsh is installed but not registered'));
         expect(mockedLog.success).toHaveBeenCalledWith(expect.stringContaining('Hooks injected'));
     });
 

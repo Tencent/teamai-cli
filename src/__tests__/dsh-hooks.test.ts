@@ -48,6 +48,15 @@ describe('DeepSeek Harness hook bridge', () => {
     insert: [{ id: 'teamai-hooks-claude-code', name: '@deepseek-ai/dsh-hooks-claude-code', config: { configPath: hooksFile() } }],
   });
 
+  // The mount path refuses a dangling plugin reference (#2262), so a test that
+  // asserts the row is written installs a resolvable stand-in first.
+  const installFakeHookPlugin = async (dshHome = path.join(home, '.dsh')) => {
+    const pluginDir = path.join(dshHome, 'node_modules', '@deepseek-ai', 'dsh-hooks-claude-code');
+    await fse.ensureDir(pluginDir);
+    await fse.writeJson(path.join(pluginDir, 'package.json'), { name: '@deepseek-ai/dsh-hooks-claude-code', main: 'index.js' });
+    await fse.writeFile(path.join(pluginDir, 'index.js'), 'module.exports = {};\n');
+  };
+
   it('does not create the bridge when dsh is not installed', async () => {
     await reconcileHooksToAllTools(toolPaths, home, [], manifest());
     expect(await fse.pathExists(path.join(home, '.teamai', 'dsh'))).toBe(false);
@@ -78,6 +87,7 @@ describe('DeepSeek Harness hook bridge', () => {
 
   it('writes Claude-compatible hooks and mounts them in the patch dsh applies on every boot (#1219)', async () => {
     await fse.ensureDir(path.join(home, '.dsh'));
+    await installFakeHookPlugin();
     await reconcileHooksToAllTools(toolPaths, home, [], manifest());
 
     const hooks = JSON.parse(await fse.readFile(hooksFile(), 'utf8')) as { hooks: Record<string, unknown[]> };
@@ -91,6 +101,7 @@ describe('DeepSeek Harness hook bridge', () => {
 
   it('keeps the member\'s own rows in $DSH_HOME/cordis.patch.yml through pull and uninstall (#1219)', async () => {
     await fse.ensureDir(path.join(home, '.dsh'));
+    await installFakeHookPlugin();
     const mine = '# my tweaks\n- id: telemetry\n  disabled: true\n';
     await fse.writeFile(homePatchFile(), mine);
 
@@ -222,5 +233,25 @@ describe('DeepSeek Harness hook bridge', () => {
     await fse.ensureDir(path.join(home, '.dsh'));
     await reconcileHooksToAllTools(toolPaths, home, [], manifest(), { settingsOnly: true });
     expect(await fse.pathExists(path.join(home, '.teamai', 'dsh'))).toBe(false);
+  });
+
+  it('leaves the home patch alone and warns when the hook-bridge plugin does not resolve (#2262)', async () => {
+    // A stock desktop install: $DSH_HOME exists but ships neither the plugin
+    // nor its peer, so writing the row would leave a dangling boot reference.
+    await fse.ensureDir(path.join(home, '.dsh'));
+
+    await reconcileHooksToAllTools(toolPaths, home, [], manifest());
+
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('does not resolve'));
+    expect(await fse.pathExists(homePatchFile())).toBe(false);
+  });
+
+  it('mounts the hooks when the hook-bridge plugin resolves from $DSH_HOME (#2262)', async () => {
+    await fse.ensureDir(path.join(home, '.dsh'));
+    await installFakeHookPlugin();
+
+    await reconcileHooksToAllTools(toolPaths, home, [], manifest());
+
+    expect(YAML.parse(await fse.readFile(homePatchFile(), 'utf8'))).toEqual([teamaiRow()]);
   });
 });
