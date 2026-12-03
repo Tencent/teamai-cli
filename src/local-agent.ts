@@ -9397,7 +9397,9 @@ export async function reconcileGrokModels(
   const snapshot = await fileSnapshot(file);
 
   try {
-    await writeGrokModels(file, models, previousIds, fullSnapshot);
+    await writeGrokModels(file, models, previousIds, fullSnapshot, (id, value) => value !== undefined
+      && previousEntries[id] !== undefined
+      && modelHash(value) === previousEntries[id].hash);
     const raw = await readFileSafe(file);
     const written = grokModelsIn(raw ?? '');
     const entries: ModelDeliveryRecord['files'][string]['entries'] = {};

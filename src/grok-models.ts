@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 import { z } from 'zod';
 import { readRegularFile, writeRegularFile } from '@teamai/shared/regular-file';
 
@@ -26,10 +27,138 @@ export interface GrokDeliveredModel {
   context_window?: number;
 }
 
-const HEADER = /^\[model\.(?:"((?:\\.|[^"\\])*)"|([A-Za-z0-9_-]+))\]\s*$/;
-
 function quote(value: string): string {
   return JSON.stringify(value);
+}
+
+interface TableSegment {
+  key: string[];
+  lines: string[];
+}
+
+function keyPart(raw: string): string {
+  if (raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1);
+
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      const value: unknown = JSON.parse(raw);
+      return typeof value === 'string' ? value : raw;
+    } catch {
+      return raw;
+    }
+  }
+
+  return raw;
+}
+
+function tableKey(raw: string): string[] | undefined {
+  const parts: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | undefined;
+
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+
+    if (quote !== undefined) {
+      current += ch;
+      if (quote === '"' && ch === '\\') current += raw[++i] ?? '';
+      else if (ch === quote) quote = undefined;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
+    if (ch === '.') { parts.push(current.trim()); current = ''; continue; }
+    if (/\s/.test(ch)) continue;
+    current += ch;
+  }
+
+  if (quote !== undefined) return undefined;
+  parts.push(current.trim());
+
+  return parts.every((part) => part !== '') ? parts.map(keyPart) : undefined;
+}
+
+function tableHeader(line: string): string[] | undefined {
+  const text = line.trim();
+
+  if (!text.startsWith('[') || text.startsWith('[[')) return undefined;
+
+  let quote: '"' | "'" | undefined;
+  let end = -1;
+
+  for (let i = 1; i < text.length; i++) {
+    const ch = text[i];
+
+    if (quote !== undefined) {
+      if (quote === '"' && ch === '\\') i++;
+      else if (ch === quote) quote = undefined;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === ']') { end = i; break; }
+    if (ch === '[') return undefined;
+  }
+
+  if (end < 0) return undefined;
+  const tail = text.slice(end + 1).trim();
+  if (tail !== '' && !tail.startsWith('#')) return undefined;
+
+  return tableKey(text.slice(1, end));
+}
+
+function multilineStart(line: string): '"""' | "'''" | undefined {
+  const text = line.trimStart();
+
+  if (text.startsWith('#')) return undefined;
+  const match = /^[A-Za-z0-9_-]+\s*=\s*("""|''')/.exec(text);
+  if (match === null) return undefined;
+
+  const delimiter = match[1] === "'''" ? "'''" : '"""';
+  return text.slice(match[0].length).includes(delimiter) ? undefined : delimiter;
+}
+
+function tableSegments(source: string): { preamble: string[]; segments: TableSegment[] } {
+  const preamble: string[] = [];
+  const segments: TableSegment[] = [];
+  let current: TableSegment | undefined;
+  let multiline: '"""' | "'''" | undefined;
+
+  for (const line of source.split(/\r?\n/)) {
+    const header = multiline === undefined ? tableHeader(line) : undefined;
+
+    if (header !== undefined) {
+      current = { key: header, lines: [line] };
+      segments.push(current);
+      multiline = undefined;
+      continue;
+    }
+
+    if (multiline !== undefined) {
+      if (line.includes(multiline)) multiline = undefined;
+    } else {
+      multiline = multilineStart(line);
+    }
+
+    if (current === undefined) preamble.push(line);
+    else current.lines.push(line);
+  }
+
+  return { preamble, segments };
+}
+
+function isModelTable(key: readonly string[], id: string): boolean {
+  return key.length >= 2 && key[0] === 'model' && key[1] === id;
+}
+
+function modelTableIds(source: string): Set<string> {
+  const ids = new Set<string>();
+
+  for (const segment of tableSegments(source).segments) {
+    if (segment.key[0] === 'model' && segment.key.length >= 2) ids.add(segment.key[1]);
+  }
+
+  return ids;
 }
 
 /** Grok's `api_backend` for a delivered provider name. */
@@ -76,52 +205,47 @@ function renderModel(id: string, model: GrokModel): string {
   return lines.join('\n');
 }
 
-function unescapeKey(value: string): string {
-  return value.replace(/\\(["\\])/g, '$1');
-}
-
 /** Drop one `[model."<id>"]` table, its default selection, and the lines that belong to it. */
 export function removeGrokModel(source: string, id: string): string {
-  const lines = source.split(/\r?\n/);
-  const kept: string[] = [];
-  let skipping = false;
+  const parsed = tableSegments(source);
+  const kept: string[] = [...parsed.preamble];
 
-  for (const line of lines) {
-    const header = HEADER.exec(line.trim());
-
-    if (header) {
-      const found = header[1] !== undefined ? unescapeKey(header[1]) : header[2];
-      skipping = found === id;
-
-      if (skipping) continue;
-    } else if (skipping && /^\s*\[/.test(line)) {
-      skipping = false;
-    }
-
-    if (!skipping) kept.push(line);
+  for (const segment of parsed.segments) {
+    if (!isModelTable(segment.key, id)) kept.push(...segment.lines);
   }
 
   const text = kept.join('\n').replace(/\n{3,}/g, '\n\n');
-  const defaultValue = quote(id);
-  let inModels = false;
-  const withoutDefault: string[] = [];
+  const remaining = tableSegments(text);
+  const result: string[] = [...remaining.preamble];
 
-  for (const line of text.split(/\r?\n/)) {
-    if (/^\s*\[/.test(line)) inModels = line.trim() === '[models]';
-    const value = inModels ? /^\s*default\s*=\s*(.+?)\s*$/.exec(line)?.[1] : undefined;
+  for (const segment of remaining.segments) {
+    const isModels = segment.key.length === 1 && segment.key[0] === 'models';
 
-    if (value !== defaultValue) withoutDefault.push(line);
+    for (const line of segment.lines) {
+      const value = isModels ? /^\s*default\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line)?.[1] : undefined;
+
+      if (value !== undefined && keyPart(value) === id) continue;
+      result.push(line);
+    }
   }
 
-  return withoutDefault.join('\n').replace(/\n{3,}/g, '\n\n');
+  return result.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
 function ensureDefault(source: string, id: string): string {
-  if (/^\s*\[models\]\s*$/m.test(source)) {
-    if (/^\s*default\s*=/m.test(source)) return source;
+  const parsed = tableSegments(source);
+  const lines: string[] = [...parsed.preamble];
+  let found = false;
 
-    return source.replace(/^(\s*\[models\]\s*)$/m, `$1\ndefault = ${quote(id)}`);
+  for (const segment of parsed.segments) {
+    lines.push(...segment.lines);
+    if (found || segment.key.length !== 1 || segment.key[0] !== 'models') continue;
+
+    found = true;
+    if (!segment.lines.some((line) => /^\s*default\s*=/.test(line))) lines.push(`default = ${quote(id)}`);
   }
+
+  if (found) return lines.join('\n');
 
   const block = `[models]\ndefault = ${quote(id)}\n`;
 
@@ -134,6 +258,7 @@ export async function writeGrokModels(
   models: readonly GrokDeliveredModel[],
   previous: readonly string[],
   fullSnapshot: boolean,
+  isOwned: (id: string, value: GrokModel | undefined) => boolean = () => false,
 ): Promise<void> {
   for (const model of models) {
     if (model.model_id.includes('"') || model.model_id.includes('\n')) {
@@ -149,17 +274,42 @@ export async function writeGrokModels(
     source = '';
   }
 
+  const present = modelTableIds(source);
+  const current = grokModelsIn(source);
   const remove = new Set(fullSnapshot ? previous : previous.filter((id) => models.some((model) => model.model_id === id)));
 
   if (fullSnapshot) for (const id of previous) remove.add(id);
 
-  for (const model of models) remove.add(model.model_id);
+  for (const id of remove) {
+    if (present.has(id) && isOwned(id, current.get(id))) source = removeGrokModel(source, id);
+  }
 
-  for (const id of remove) source = removeGrokModel(source, id);
+  const remaining = modelTableIds(source);
+
+  for (const model of models) {
+    if (remaining.has(model.model_id)) {
+      throw new Error(`apply_model_config: grok model "${model.model_id}" in ${file} is not owned by teamai; teamai does not overwrite it`);
+    }
+  }
 
   const blocks = models.map((model) => renderModel(model.model_id, grokModelOf(model)));
   const body = [source.trimEnd(), ...blocks].filter((part) => part !== '').join('\n\n');
   const next = models.length > 0 ? ensureDefault(`${body}\n`, models[0].model_id) : `${body}\n`;
+
+  try {
+    parseToml(next);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`apply_model_config: merged grok config ${file} is not valid TOML: ${detail}`);
+  }
+
+  const written = grokModelsIn(next);
+
+  for (const model of models) {
+    if (written.get(model.model_id) === undefined) {
+      throw new Error(`apply_model_config: grok did not keep model "${model.model_id}" in ${file}`);
+    }
+  }
 
   await fs.mkdir(path.dirname(file), { recursive: true });
   await writeRegularFile(file, next.endsWith('\n') ? next : `${next}\n`, { mode: 0o600 });
@@ -168,54 +318,21 @@ export async function writeGrokModels(
 /** The model tables currently in `raw`, keyed by the id in the header. */
 export function grokModelsIn(raw: string): Map<string, GrokModel> {
   const found = new Map<string, GrokModel>();
-  const lines = raw.split(/\r?\n/);
-  let id: string | undefined;
-  let fields: Record<string, string | number> = {};
 
-  const flush = (): void => {
-    if (id === undefined) return;
-    const parsed = GrokModelSchema.safeParse(fields);
+  for (const segment of tableSegments(raw).segments) {
+    if (segment.key.length !== 2 || segment.key[0] !== 'model') continue;
 
-    if (parsed.success) found.set(id, parsed.data);
-    id = undefined;
-    fields = {};
-  };
+    try {
+      const document = parseToml(segment.lines.join('\n')) as Record<string, unknown>;
+      const models = document.model;
 
-  for (const line of lines) {
-    const header = HEADER.exec(line.trim());
-
-    if (header) {
-      flush();
-      id = header[1] !== undefined ? unescapeKey(header[1]) : header[2];
-      continue;
-    }
-
-    if (id === undefined) continue;
-
-    if (/^\s*\[/.test(line)) {
-      flush();
-      continue;
-    }
-
-    const field = /^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$/.exec(line);
-
-    if (!field) continue;
-    const value = field[2];
-
-    if (value.startsWith('"')) {
-      try {
-        const parsed = z.string().safeParse(JSON.parse(value));
-
-        if (parsed.success) fields[field[1]] = parsed.data;
-      } catch {
-        // A value this parser does not own stays out of the hash.
-      }
-    } else if (/^-?\d+$/.test(value)) {
-      fields[field[1]] = Number(value);
+      if (models === null || typeof models !== 'object' || Array.isArray(models)) continue;
+      const parsed = GrokModelSchema.safeParse((models as Record<string, unknown>)[segment.key[1]]);
+      if (parsed.success) found.set(segment.key[1], parsed.data);
+    } catch {
+      // A table this parser does not own stays out of the hash.
     }
   }
-
-  flush();
 
   return found;
 }

@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { parse as parseToml } from 'smol-toml';
 import { afterEach, describe, expect, it } from 'vitest';
-import { grokBackend, grokModelsIn, writeGrokModels } from '../grok-models.js';
+import { grokBackend, grokModelsIn, removeGrokModel, writeGrokModels, type GrokDeliveredModel } from '../grok-models.js';
 
 const dirs: string[] = [];
 
@@ -11,6 +12,14 @@ afterEach(async () => {
 });
 
 describe('grok model delivery', () => {
+  const delivered = (): GrokDeliveredModel => ({
+    provider: 'openai',
+    model_id: 'team/default',
+    name: 'Team',
+    base_url: 'https://example.test/v1',
+    api_key: 'secret',
+  });
+
   it('maps a provider name onto Grok\'s api_backend', () => {
     expect(grokBackend('anthropic')).toBe('messages');
     expect(grokBackend('openai-responses')).toBe('responses');
@@ -63,5 +72,81 @@ describe('grok model delivery', () => {
     }], [], false);
 
     if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it('refuses to replace an unmanaged table with the same id', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const original = '[model."team/default"]\nname = "Personal"\nbase_url = "https://personal"\nmodel = "team/default"\napi_backend = "messages"\napi_key = "mine"\n';
+    await fs.writeFile(file, original);
+
+    await expect(writeGrokModels(file, [delivered()], [], false)).rejects.toThrow(/not owned by teamai/);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
+
+  it('replaces a managed table with a literal key or a trailing comment without duplicating it', async () => {
+    for (const header of ['[model.\'team/default\'] # mine', '[model."team/default"] # mine']) {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+      dirs.push(dir);
+      const file = path.join(dir, 'config.toml');
+      await fs.writeFile(file, `${header}\nname = "Old"\nbase_url = "https://old"\nmodel = "team/default"\napi_backend = "messages"\napi_key = "old"\n`);
+
+      await writeGrokModels(file, [delivered()], ['team/default'], false, () => true);
+      const written = await fs.readFile(file, 'utf8');
+
+      expect(written.match(/\[model\./g)).toHaveLength(1);
+      expect(parseToml(written)).toBeDefined();
+      expect(grokModelsIn(written).get('team/default')?.name).toBe('Team');
+    }
+  });
+
+  it('replaces every duplicate table for an owned id with one valid table', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const old = 'name = "Old"\nbase_url = "https://old"\nmodel = "team/default"\napi_backend = "messages"\napi_key = "old"\n';
+    await fs.writeFile(file, `[model.'team/default']\n${old}\n[model."team/default"] # duplicate\n${old}`);
+
+    await writeGrokModels(file, [delivered()], ['team/default'], false, () => true);
+    const written = await fs.readFile(file, 'utf8');
+
+    expect(written.match(/\[model\./g)).toHaveLength(1);
+    expect(parseToml(written)).toBeDefined();
+    expect(grokModelsIn(written).get('team/default')?.name).toBe('Team');
+  });
+
+  it('keeps a header-like line inside a multiline value intact', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const original = '[model."keep"]\nname = """hello\n[model."team/default"]\nname = "personal"\n"""\nbase_url = "https://keep"\nmodel = "keep"\napi_backend = "messages"\napi_key = "keep"\n';
+    await fs.writeFile(file, original);
+
+    expect(removeGrokModel(original, 'team/default')).toBe(original);
+
+    await writeGrokModels(file, [delivered()], ['team/default'], false, () => true);
+    const written = await fs.readFile(file, 'utf8');
+
+    expect(written).toContain('[model."team/default"]\nname = "personal"\n"""');
+    expect(written).toContain('api_key = "keep"');
+    expect(parseToml(written)).toBeDefined();
+  });
+
+  it('reads literal keys and trailing comments', () => {
+    const raw = '[model.\'x\'] # mine\nname = \'Personal\'\nbase_url = \'https://personal\'\nmodel = \'x\'\napi_backend = \'messages\'\napi_key = \'k\'\n';
+
+    expect(grokModelsIn(raw).get('x')?.name).toBe('Personal');
+  });
+
+  it('rejects an invalid merged config without touching the file', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'grok-models-'));
+    dirs.push(dir);
+    const file = path.join(dir, 'config.toml');
+    const original = '[model."broken"\nname = "Personal"\n';
+    await fs.writeFile(file, original);
+
+    await expect(writeGrokModels(file, [delivered()], [], false)).rejects.toThrow(/not valid TOML/);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
   });
 });
