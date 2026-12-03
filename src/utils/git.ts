@@ -202,7 +202,7 @@ export function gitBlockTimeoutMs(): number {
 
 // The implementation lives in @teamai/shared, so a provider package carries it without importing src/. Re-exported
 // here for the app's existing callers.
-export { longPathArgs, longPathConfig } from '@teamai/shared/git-long-path';
+export { longPathArgs, longPathConfig };
 
 /**
  * Create a SimpleGit instance for a given base path.
