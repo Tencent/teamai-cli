@@ -473,6 +473,7 @@ export async function writeGrokModels(
 
   const blocks = models.map((model) => renderModel(model.model_id, grokModelOf(model)));
   const body = [source.trimEnd(), ...blocks].filter((part) => part !== '').join('\n\n');
+
   const next = models.length > 0
     ? ensureDefault(`${body}\n`, selected !== undefined && models.some((model) => model.model_id === selected) ? selected : models[0].model_id)
     : `${body}\n`;

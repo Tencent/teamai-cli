@@ -5091,6 +5091,7 @@ async function removeWorkspaceModels(): Promise<string[]> {
         const value = current.get(id);
 
         if (!value || modelHash(value) !== entry.hash) continue;
+
         // A setting a member added under the table is not teamai's to take: the file keeps its record.
         if (!removalKeepsMemberSettings(next, [id])) {
           log.warn(`Could not remove teamai's model "${id}" from ${file}: its table holds a setting teamai does not manage.`);
@@ -6016,7 +6017,11 @@ async function installMcpServer(
 
     // Check Git without changing it until ownership is persisted, as the JSON branch does below.
     const credential = inTree && await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def, true);
-    updateManifestRecord(manifest, manifestKey, { name: slug, hash, file: targetFile, ...(projectScope ? { resolved: credential } : {}) });
+    const record: ManagedMcpRecord = { name: slug, hash, file: targetFile };
+
+    if (projectScope) record.resolved = credential;
+
+    updateManifestRecord(manifest, manifestKey, record);
     await save();
 
     if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def);

@@ -1085,6 +1085,10 @@ function gateTeamHookCommand(
 /**
  * `command`, a team hook gated for `projectRoot`, gated again with today's
  * `childRoots` (#913); null when it carries no gate this renderer writes.
+ *
+ * A PowerShell command also quotes the POSIX gate Grok and Copilot store.
+ * That quoted gate has to gain the same children, or a lost record will not
+ * match today's render and the entry will be left on yesterday's children.
  */
 function regateTeamHookCommand(command: string, projectRoot: string, childRoots: readonly string[]): string | null {
   const codebuddy = regateCodebuddyTeamHookCommand(command, projectRoot, childRoots);
@@ -1110,7 +1114,7 @@ function regateTeamHookCommand(command: string, projectRoot: string, childRoots:
         if (childBody >= 0 && payload.endsWith(' }')) payload = payload.slice(childBody + 4, -2);
       }
 
-      return gateTeamHookCommand(payload, projectRoot, childRoots, 'powershell');
+      return gateTeamHookCommand(regateQuotedPosixGates(payload, projectRoot, childRoots), projectRoot, childRoots, 'powershell');
     }
   }
 
@@ -1121,6 +1125,44 @@ function regateTeamHookCommand(command: string, projectRoot: string, childRoots:
   const payload = /^case "\$PWD" in .*?\) ;; \*\) \(([\s\S]*)\);; esac$/.exec(run)?.[1] ?? /^\(([\s\S]*)\)$/.exec(run)?.[1];
 
   return payload === undefined ? null : gateTeamHookCommand(payload, projectRoot, childRoots);
+}
+
+/** Re-gate POSIX commands stored inside this PowerShell text as single-quoted literals. */
+function regateQuotedPosixGates(payload: string, projectRoot: string, childRoots: readonly string[]): string {
+  let next = '';
+  let cursor = 0;
+
+  while (cursor < payload.length) {
+    const quote = payload.indexOf("'", cursor);
+
+    if (quote < 0) return next + payload.slice(cursor);
+
+    next += payload.slice(cursor, quote);
+    let value = '';
+    let end = quote + 1;
+
+    while (end < payload.length) {
+      if (payload[end] === "'" && payload[end + 1] === "'") {
+        value += "'";
+        end += 2;
+        continue;
+      }
+
+      if (payload[end] === "'") break;
+
+      value += payload[end];
+      end += 1;
+    }
+
+    if (end >= payload.length) return next + payload.slice(quote);
+
+    const regated = value.startsWith('if [ "$PWD" = ') ? regateTeamHookCommand(value, projectRoot, childRoots) : null;
+
+    next += powershellQuote(regated ?? value);
+    cursor = end + 1;
+  }
+
+  return next;
 }
 
 /**

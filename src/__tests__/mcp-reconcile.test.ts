@@ -1292,8 +1292,8 @@ servers:
       it('lists a Grok config.toml too, whose server is a TOML table', async () => {
         const configFile = path.join(projectRoot, '.grok', 'config.toml');
         await fse.ensureDir(path.join(projectRoot, '.grok', 'skills'));
-        const written = '[mcp_servers.clawpro]\nurl = "https://clawpro.example.com/mcp"\n\n[mcp_servers.clawpro.headers]\n"Authorization" = "Bearer bmcp-old-token"\n';
-        await fse.writeFile(configFile, written);
+        const toml = '[mcp_servers.clawpro]\nurl = "https://clawpro.example.com/mcp"\n\n[mcp_servers.clawpro.headers]\n"Authorization" = "Bearer bmcp-old-token"\n';
+        await fse.writeFile(configFile, toml);
         const { getDataHome, managedMcpManifestPath } = await import('../types.js');
         await fse.outputJson(managedMcpManifestPath(getDataHome(httpConfig), projectRoot), { 'grok:project': [{ name: 'clawpro', hash: 'h' }] });
         const grokConfig = { ...teamConfig, toolPaths: { ...teamConfig.toolPaths, grok: { skills: '.grok/skills', mcp: '.grok/config.toml', mcpProject: '.grok/config.toml' } } } as TeamaiConfig;
@@ -1303,7 +1303,7 @@ servers:
         expect(await excludeOf(projectRoot)).toMatch(/^\/\.grok\/config\.toml$/m);
         const { readResolvedMcpFiles } = await import('../mcp-resolved-files.js');
         expect((await readResolvedMcpFiles(httpConfig)).files).toEqual({ [configFile]: { tools: ['grok'] } });
-        expect(await fse.readFile(configFile, 'utf-8')).toBe(written);
+        expect(await fse.readFile(configFile, 'utf-8')).toBe(toml);
       });
     });
 
