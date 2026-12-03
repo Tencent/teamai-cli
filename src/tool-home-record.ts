@@ -62,7 +62,7 @@ export async function nextToolHomes(
     }
 
     if (by === 'init' && tool === 'pi' && moved === null && homes[tool] !== undefined && isOmpHomeDir(homes[tool], host)) {
-      changes.push({ tool, variable: 'PI_CODING_AGENT_DIR', dir: null, previous: homes[tool] });
+      changes.push({ tool, variable: variables[0] ?? tool, dir: null, previous: homes[tool] });
       delete homes[tool];
       continue;
     }
