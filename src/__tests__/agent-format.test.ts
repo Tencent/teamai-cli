@@ -35,6 +35,7 @@ import {
   reverseFromJoycode,
   reverseFromOpencode,
   renderForTool,
+  reverseByTool,
   mergeReverseResults,
 } from '../resources/agent-format.js';
 import type { AgentSpec, ToolName, ParseResult } from '../resources/agent-format.js';
@@ -609,17 +610,42 @@ describe('reverseFromOpencode', () => {
     const result = reverseFromOpencode('/agents/a.md', content);
     expect(result.ok).toBe(false);
   });
+});
 
-  it('round-trips render → reverse preserving common fields', () => {
-    const spec = makeSpec({ model: 'anthropic/claude-sonnet-4' });
-    const { content } = renderForOpencode(spec);
-    const result = reverseFromOpencode('/agents/test-agent.md', content);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.spec.name).toBe('test-agent');
-    expect(result.spec.description).toBe(spec.description);
-    expect(result.spec.instructions).toBe(spec.instructions);
-    expect(result.spec.model).toBe('anthropic/claude-sonnet-4');
+describe('path-named Markdown agent formats', () => {
+  it.each(['opencode', 'mimocode'] as const)('round-trips %s Markdown with its own private fields', (tool) => {
+    const other = tool === 'opencode' ? 'mimocode' : 'opencode';
+    const spec = makeSpec({
+      model: 'team-model',
+      tools: ['read'],
+      tool_extras: { [tool]: { variant: 'high' }, [other]: { variant: 'low', temperature: 0.1 } },
+    });
+    const { ext, content } = renderForTool(spec, tool, { model: 'provider/model', effort: 'medium' });
+    expect(ext).toBe('.md');
+    expect(reverseByTool(tool, path.resolve('agents', `${spec.name}${ext}`), content)).toEqual({
+      ok: true,
+      spec: {
+        name: spec.name,
+        description: spec.description,
+        instructions: spec.instructions,
+        model: 'provider/model',
+        tool_extras: { [tool]: { mode: 'subagent', variant: 'high' } },
+      },
+    });
+  });
+
+  it('keeps a dotted MiMoCode agent ID and renders resolved effort as variant', () => {
+    const spec = makeSpec({ name: 'backend.agent', tool_extras: { opencode: { variant: 'low' } } });
+    const { ext, content } = renderForTool(spec, 'mimocode', { effort: 'high' });
+    expect(reverseByTool('mimocode', `${spec.name}${ext}`, content)).toEqual({
+      ok: true,
+      spec: {
+        name: 'backend.agent',
+        description: spec.description,
+        instructions: spec.instructions,
+        tool_extras: { mimocode: { mode: 'subagent', variant: 'high' } },
+      },
+    });
   });
 });
 

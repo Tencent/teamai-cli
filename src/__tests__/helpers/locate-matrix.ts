@@ -252,6 +252,7 @@ function moveSettingsOf(tool: ToolId, move: HomeMove): MoveSetting[] {
   const setting = (name: string, value: string): MoveSetting => ({ tool, name, env: { [name]: value }, win32: false });
   switch (move.kind) {
     case 'env':
+    case 'absolute-env-child':
       return [setting(move.name, '/moved')];
     case 'qoder-home':
       return [setting('QODER_CONFIG_DIR', '/moved'), setting('QODER_CLI_HOME', '/moved')];

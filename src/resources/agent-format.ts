@@ -29,7 +29,10 @@ export const AGENT_FILE_EXTENSIONS = ['.agent.md', '.md', '.toml', '.json'] as c
  * Extract an agent name stem from a filename.
  * Accepts every native agent extension; returns null for other files.
  */
-export function agentStemFromFilename(filename: string): string | null {
+export function agentStemFromFilename(filename: string, format?: ToolName): string | null {
+  // MiMoCode strips only .md, so foo.agent.md names foo.agent, not foo.
+  if (format === 'mimocode') return filename.endsWith('.md') ? path.basename(filename, '.md') : null;
+
   for (const ext of AGENT_FILE_EXTENSIONS) {
     if (filename.endsWith(ext)) return filename.slice(0, -ext.length);
   }
@@ -603,29 +606,16 @@ export function reverseFromTrae(filePath: string, content: string): ReverseResul
  * (e.g. `permission: { edit: deny }`), which is flattened into the frontmatter.
  */
 export function renderForOpencode(spec: AgentSpec, resolved?: ParsedFields): RenderResult {
-  const frontmatterData: ParsedFields = {
-    description: spec.description,
-    mode: 'subagent',
-  };
+  return renderPathNamedMarkdownAgent(spec, 'opencode', resolved);
+}
 
-  if (spec.model !== undefined) {
-    frontmatterData['model'] = spec.model;
-  }
+function renderPathNamedMarkdownAgent(spec: AgentSpec, tool: 'opencode' | 'mimocode', resolved?: ParsedFields): RenderResult {
+  const frontmatterData: ParsedFields = { description: spec.description, mode: 'subagent' };
 
-  // Resolved fields go before the extras, so an extras value overrides them.
-  Object.assign(frontmatterData, resolved);
-  // Flatten tool_extras.opencode into frontmatter (mode/permission/temperature/…).
-  const extras = spec.tool_extras?.['opencode'];
+  if (spec.model !== undefined) frontmatterData['model'] = spec.model;
+  const fields = { ...frontmatterData, ...resolved, ...spec.tool_extras?.[tool] };
 
-  if (extras) {
-    for (const [key, value] of Object.entries(extras)) {
-      frontmatterData[key] = value;
-    }
-  }
-
-  const content = matter.stringify(spec.instructions, frontmatterData);
-
-  return { ext: agentFileExtensionForTool('opencode'), content };
+  return { ext: agentFileExtensionForTool(tool), content: matter.stringify(spec.instructions, fields) };
 }
 
 // ─── Internal render helpers ─────────────────────────────────────────────────
@@ -760,9 +750,8 @@ const COMMON_COPILOT_FIELDS = new Set(['name', 'description', 'model', 'tools'])
 const COMMON_CODEX_FIELDS = new Set(['name', 'description', 'developer_instructions', 'model']);
 const COMMON_KIRO_FIELDS = new Set(['name', 'description', 'prompt', 'model', 'tools']);
 
-// `mode` is not carried to the AgentSpec root — it is an OpenCode-only concept
-// (teamai always renders `subagent`), so it round-trips through tool_extras.opencode.
-const COMMON_OPENCODE_FIELDS = new Set(['description', 'model']);
+// `mode` and `variant` stay in each tool's extras, not in the shared AgentSpec.
+const COMMON_PATH_NAMED_MARKDOWN_FIELDS = new Set(['description', 'model']);
 
 /** The front matter fields and trimmed body of a Markdown agent file, or why it cannot be read. */
 type MarkdownAgentFile = { ok: true; fields: ParsedFields; body: string } | { ok: false; reason: string };
@@ -1103,12 +1092,18 @@ export function reverseFromCursor(filePath: string, content: string): ReverseRes
  * are collected into tool_extras.opencode.
  */
 export function reverseFromOpencode(filePath: string, content: string): ReverseResult {
+  return reversePathNamedMarkdownAgent('opencode', path.basename(filePath, '.md'), content);
+}
+
+function reverseFromMimocode(filePath: string, content: string): ReverseResult {
+  return reversePathNamedMarkdownAgent('mimocode', agentStemFromFilename(filePath, 'mimocode') ?? '', content);
+}
+
+function reversePathNamedMarkdownAgent(tool: 'opencode' | 'mimocode', name: string, content: string): ReverseResult {
   const read = readMarkdownAgent(content);
 
   if (!read.ok) return read;
   const { fields: fm, body } = read;
-
-  const name = path.basename(filePath, '.md');
 
   if (!name) return { ok: false, reason: 'missing agent name (empty filename)' };
   const description = AgentTextFieldSchema.parse(fm['description']);
@@ -1121,7 +1116,7 @@ export function reverseFromOpencode(filePath: string, content: string): ReverseR
   const extras: ParsedFields = {};
 
   for (const [key, value] of Object.entries(fm)) {
-    if (!COMMON_OPENCODE_FIELDS.has(key)) {
+    if (!COMMON_PATH_NAMED_MARKDOWN_FIELDS.has(key)) {
       extras[key] = value;
     }
   }
@@ -1136,7 +1131,7 @@ export function reverseFromOpencode(filePath: string, content: string): ReverseR
 
   if (model !== undefined) spec.model = model;
 
-  if (Object.keys(extras).length > 0) spec.tool_extras = { opencode: extras };
+  if (Object.keys(extras).length > 0) spec.tool_extras = { [tool]: extras };
 
   return { ok: true, spec };
 }
@@ -1288,6 +1283,7 @@ export function agentEffortField(tool: ToolName): string | undefined {
     case 'tcodex':
       return 'model_reasoning_effort';
     case 'opencode':
+    case 'mimocode':
       return 'variant';
     default:
       return undefined;
@@ -1337,7 +1333,9 @@ export function renderForTool(spec: AgentSpec, tool: ToolName, resolved?: Resolv
     case 'copilot': return renderForCopilot(target);
     case 'joycode': return renderForJoycode(target);
     case 'kiro': return renderForKiro(target);
-    case 'opencode': return renderForOpencode(target, fields);
+    case 'opencode':
+    case 'mimocode':
+      return renderPathNamedMarkdownAgent(target, tool, fields);
     case 'workbuddy':
     case 'workbuddypro':
       return renderForWorkbuddy(target);
@@ -1400,6 +1398,8 @@ function reverseByParser(tool: ToolName, filePath: string, content: string): Rev
       return reverseFromClaude(filePath, content);
     case 'opencode':
       return reverseFromOpencode(filePath, content);
+    case 'mimocode':
+      return reverseFromMimocode(filePath, content);
     case 'workbuddy':
     case 'workbuddypro':
       return reverseFromWorkbuddy(filePath, content);

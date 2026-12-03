@@ -778,6 +778,11 @@ export const DEFAULT_TOOL_PATHS = {
     mcpProject: '.grok/config.toml',
     userScope: { skills: '.grok/skills', rules: '.grok/rules', agents: '.grok/agents', settings: '.grok/hooks/teamai.json' },
   },
+  mimocode: {
+    skills: '.mimocode/skills',
+    agents: '.mimocode/agents',
+    userScope: { skills: '.config/mimocode/skills', agents: '.config/mimocode/agents' },
+  },
 } satisfies Record<ToolId, z.infer<typeof ToolPathsSchema>>;
 
 export const TeamaiConfigBaseSchema = z.object({

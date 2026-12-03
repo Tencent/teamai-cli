@@ -42,6 +42,7 @@ export const TOOL_IDS = [
   'muse',
   'agy',
   'grok',
+  'mimocode',
 ] as const;
 
 /** A built-in tool (`TOOL_IDS`). */
@@ -94,6 +95,7 @@ export const TOOLS = {
   muse: BUILT_IN_FACTS.muse.tools.muse,
   agy: BUILT_IN_FACTS.agy.tools.agy,
   grok: BUILT_IN_FACTS.grok.tools.grok,
+  mimocode: BUILT_IN_FACTS.mimocode.tools.mimocode,
 } as const satisfies Record<ToolId, ShippedDescriptor>;
 
 type Entry<T extends ToolId> = (typeof TOOLS)[T];

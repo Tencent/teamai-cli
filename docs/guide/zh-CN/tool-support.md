@@ -41,6 +41,7 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 | Muse Code | `~/.config/muse` `$XDG_CONFIG_HOME/muse` | `~/.config/muse/skills` v<br>`~/.agents/skills` v<br>`~/.claude/skills` v | in the blocks file (Muse Code AGENTS.md) | copy | `~/.config/muse/AGENTS.md` v | `~/.config/muse/agents` s | `~/.config/muse/settings.json` v | `~/.config/muse/settings.json` s | muse |
 | Antigravity | `~/.gemini/config` | `~/.gemini/config/skills` v<br>`~/.agents/skills` v | `~/.gemini/config/rules` v | copy | `~/.gemini/config/rules` v | `~/.gemini/config/agents` v | agy-hooks v | `~/.gemini/config/mcp_config.json` v | agy |
 | Grok | `~/.grok` `$GROK_HOME` | `~/.grok/skills` d<br>`~/.agents/skills` d | `~/.grok/rules` d | copy | `~/.grok/rules` d | `~/.grok/agents` d | `~/.grok/hooks/teamai.json` d | `~/.grok/config.toml` d | grok |
+| Xiaomi MiMo | `~/.config/mimocode` `$MIMOCODE_HOME/config` `$XDG_CONFIG_HOME/mimocode` | `~/.config/mimocode/skills` s | — | copy | — | `~/.config/mimocode/agents` s | — | — | — |
 
 ## 项目范围
 
@@ -75,6 +76,7 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 | Muse Code | `.agents/skills` v | session hook v | session hook v | written; reads ? | `.muse/hooks.json` v | `.mcp.json` s |
 | Antigravity | `.agents/skills` v | `.agents/rules` v | `.agents/rules` v | `.agents/agents` v | user hooks | `.agents/plugins/teamai/mcp_config.json` v |
 | Grok | `.grok/skills` d<br>`.agents/skills` d | `.grok/rules` d | `.grok/rules` d | `.grok/agents` d | `.grok/hooks/teamai.json` d | `.grok/config.toml` d |
+| Xiaomi MiMo | `.mimocode/skills` s | — | — | `.mimocode/agents` s | — | — |
 
 ## 运行时与 teamai 自身的 AI
 
@@ -109,6 +111,7 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 | Muse Code | ✓t | +v | ? | ✓t | ✓v | ✓t | ✓v | ✓t<sup>1</sup> | ✓t<sup>31</sup> |
 | Antigravity | ✓v<sup>32</sup> | ✓v | ✓d | ✓v | ✓v | ◐v<sup>33</sup> | ✓v | ✓t<sup>34</sup> | ✓t<sup>35</sup> |
 | Grok | ? | ✓s | ✓d<sup>36</sup> | ? | ? | +s<sup>37</sup> | ✓s | ? | +s<sup>38</sup> |
+| Xiaomi MiMo | ? | +d | ? | ? | ? | ? | +d | ? | ? |
 
 注：
 

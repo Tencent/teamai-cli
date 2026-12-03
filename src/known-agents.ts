@@ -10,7 +10,7 @@ import {
   toolGateRoot,
   detectToolRoot,
 } from './types.js';
-import { isToolId, descriptorOf, toolOf } from './tool-registry.js';
+import { isToolId, descriptorOf, installGateOf, toolOf } from './tool-registry.js';
 import { installOf, isInstalledFor, locate, ownOf, toolPathUnder } from './locate.js';
 import type { LocalConfig, TeamaiConfig, Scope } from './types.js';
 import type { ToolId } from './tools.js';
@@ -24,7 +24,7 @@ import { realHost, toolHome, type Host } from './tool-home.js';
  * Kept small on purpose — the common coding agents, not the full KNOWN_AGENTS list.
  */
 // oxlint-disable-next-line teamai/tool-facts -- the picker's choices in display order; a tool missing here is still detected
-export const SELF_MODE_AGENT_CHOICES = ['claude', 'codex', 'cursor', 'copilot', 'pi', 'joycode', 'codebuddy', 'workbuddy', 'muse', 'agy', 'dsh'] as const satisfies readonly ToolId[];
+export const SELF_MODE_AGENT_CHOICES = ['claude', 'codex', 'cursor', 'copilot', 'pi', 'joycode', 'codebuddy', 'workbuddy', 'muse', 'agy', 'dsh', 'mimocode'] as const satisfies readonly ToolId[];
 
 /**
  * Normalize the `--agent` option into a deduplicated id list.
@@ -121,6 +121,7 @@ export const KNOWN_AGENTS: KnownAgent[] = [
   { id: 'muse', displayName: 'Muse Code', category: 'coding', skillsPath: '.config/muse/skills' },
   { id: 'agy', displayName: 'Antigravity', category: 'coding', skillsPath: '.gemini/config/skills' },
   { id: 'grok', displayName: 'Grok', category: 'coding', skillsPath: '.grok/skills' },
+  { id: 'mimocode', displayName: 'Xiaomi MiMo', category: 'coding', skillsPath: '.mimocode/skills' },
 
   // Lobster family
   { id: 'openclaw', displayName: 'OpenClaw', category: 'lobster', skillsPath: '.openclaw/skills' },
@@ -335,8 +336,10 @@ export async function detectHomeInstalledAgents(
   const found: string[] = [];
 
   for (const id of candidateIds) {
-    if (id === COPILOT_TOOL_ID) {
-      if (await pathExists(toolHome(COPILOT_TOOL_ID))) found.push(id);
+    const shipped = isToolId(id) ? id : undefined;
+
+    if (shipped !== undefined && (shipped === COPILOT_TOOL_ID || installGateOf(shipped) === 'home-edition')) {
+      if (await pathExists(toolHome(shipped))) found.push(id);
       continue;
     }
 
@@ -345,7 +348,7 @@ export async function detectHomeInstalledAgents(
     if (!skillsPath) continue;
     // The tool's own dir, e.g. ".claude" or ".config/muse" — never a shared
     // parent like ".config" that exists on most machines.
-    const rootSegment = isToolId(id) ? descriptorOf(id).home.dir : path.posix.dirname(skillsPath);
+    const rootSegment = shipped !== undefined ? descriptorOf(shipped).home.dir : path.posix.dirname(skillsPath);
     // A Claude Code relocated with CLAUDE_CONFIG_DIR (or a Codex with
     // CODEX_HOME) may have no default root at all; the developer still uses
     // it. This runs before any config exists, so the variable is the only signal.

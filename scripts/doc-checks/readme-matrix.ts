@@ -63,6 +63,7 @@ const LABELS: ReadonlyMap<string, ToolId> = new Map(Object.entries({
   'Muse Code': 'muse',
   Antigravity: 'agy',
   Grok: 'grok',
+  'Xiaomi MiMo': 'mimocode',
 } satisfies Record<string, ToolId>));
 
 /** Internal builds the README leaves out. */
