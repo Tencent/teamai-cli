@@ -604,7 +604,7 @@ it.runIf(process.platform === 'linux')('tells a process by its start ticks, and 
 async function recordedStart(pid: number): Promise<{ startTicks?: number } | { start: string }> {
   return process.platform === 'linux'
     ? { startTicks: (await identityOf(pid)).startTicks }
-    : { start: execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim() };
+    : { start: execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } }).trim().split(/\s+/).join(' ') };
 }
 
 /** A detached shell that starts `sleep 600` in its group and prints its pid, then exits, or with `stays`, waits for it. */
