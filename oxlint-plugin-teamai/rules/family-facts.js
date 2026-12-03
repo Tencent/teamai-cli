@@ -56,9 +56,9 @@ export function startupEntries(root) {
 }
 
 /**
- * The startup entries of `root`, and among them the modules a waited command loads, whose own `import()`s run before
- * it answers.
- * @param {string} root
+ * The startup entries of `nativeRoot`, and among them the modules a waited command loads, whose own `import()`s run
+ * before it answers.
+ * @param {string} nativeRoot
  */
 function startupsOf(nativeRoot) {
   // The native root reaches this from a temporary directory, so its separators are the platform's. Everything below
