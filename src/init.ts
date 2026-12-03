@@ -292,7 +292,7 @@ function validateGitInitAgentIds(agentIds: string[], teamTools: readonly string[
 }
 
 function warnAboutUncheckedHttpAgentIds(agentIds: string[]): void {
-  const unknown = unknownAgentIds(agentIds, []);
+  const unknown = unknownAgentIds(agentIds.filter((id) => id !== 'knot'), []);
 
   if (unknown.length === 0) return;
   log.warn(

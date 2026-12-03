@@ -730,13 +730,21 @@ sourceCmd
   .command('a2a-control', { hidden: true })
   .description('Poll the HTTP source for A2A configuration')
   .option('--agent <name>', 'Agent receiving A2A configuration')
+  .option('--workspace <path>', 'Bound project workspace for the Knot controller (defaults to cwd)')
   .option('--report', 'Refresh the default workspace inventory')
-  .action(async (options: { agent?: string; report?: boolean }) => {
-    if (options.agent && options.agent !== 'openclaw' && options.agent !== 'hermes') {
-      sourceCmd.error('A2A control only supports OpenClaw and Hermes.');
+  .action(async (options: { agent?: string; workspace?: string; report?: boolean }) => {
+    const { runOpenClawA2aControl, runHermesA2aControl, runKnotA2aControl } = await import('./local-agent.js');
+
+    if (options.agent === 'knot') {
+      if (!await runKnotA2aControl(options.workspace ?? process.cwd(), options.report === true)) process.exitCode = 1;
+
+      return;
     }
 
-    const { runOpenClawA2aControl, runHermesA2aControl } = await import('./local-agent.js');
+    if (options.agent && options.agent !== 'openclaw' && options.agent !== 'hermes') {
+      sourceCmd.error('A2A control only supports OpenClaw, Hermes and Knot.');
+    }
+
     const run = options.agent === 'hermes' ? runHermesA2aControl : runOpenClawA2aControl;
 
     if (!await run(options.report === true)) process.exitCode = 1;
@@ -1571,12 +1579,14 @@ program
   .command('bind-project')
   .description('Enroll the current workspace in HTTP local-agent sync and bind it to a ClawPro project. A workspace where this never ran is left alone')
   .option('--project-id <id>', 'Project ID from /projects/mine')
+  .addOption(new Option('--agent <name>', 'Bind the exact current directory for an enrolled Knot device').choices(['knot']))
   .option('--skip', 'Enroll the current workspace without a project (never prompt again)')
   .action(async (cmdOpts) => {
     const { bindCurrentProject } = await import('./local-agent.js');
     await bindCurrentProject({
       projectId: cmdOpts.projectId !== undefined ? parseIntOption('--project-id', String(cmdOpts.projectId), 1) : undefined,
       skip: !!cmdOpts.skip,
+      agent: cmdOpts.agent,
     });
   });
 

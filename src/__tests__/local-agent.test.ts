@@ -82,6 +82,63 @@ function enrolled(...dirs: string[]): Record<string, unknown> {
   return Object.fromEntries(dirs.map((dir) => [dir, { projectId: 0, projectName: '__pending__', boundAt: '2026-01-01T00:00:00.000Z' }]));
 }
 
+describe('local-agent: Knot A2A control', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.skipIf(process.platform === 'win32')('binds before reporting the approved workspace and revokes it when approval is removed', async () => {
+    const workspace = path.join(tmpDir, 'workspace');
+    const skill = '---\nname: review\n---\n# Review\n';
+    const skillFile = path.join(workspace, '.agent', 'skills', 'review', 'SKILL.md');
+    const outside = path.join(tmpDir, 'outside.md');
+    const link = path.join(workspace, '.agent', 'skills', 'linked', 'SKILL.md');
+    const bin = path.join(tmpDir, 'bin');
+    await fse.outputFile(skillFile, skill);
+    await fse.outputFile(outside, 'Outside');
+    await fse.ensureDir(path.dirname(link));
+    await fse.symlink(outside, link);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "knot-cli v0.37.4\\n"\n', { mode: 0o700 });
+    await setupConfig({ [workspace]: { projectId: 5, ideType: 'codebuddy', boundAt: '2026-01-01T00:00:00Z' } }, 'sk-other', 'https://control.example.com');
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, { ...await fse.readJson(configFile), agentTokens: { knot: 'sk-knot' } });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('CLAWPRO_A2A_KNOT_APPROVED_BOT_ID', 'test-knot-bot');
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', '1234567890abcdef');
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+    const calls: Array<{ route: string; authorization: string | null; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const route = new URL(String(input)).pathname;
+      const body: Record<string, unknown> | undefined = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ route, authorization: new Headers(init?.headers).get('Authorization'), body });
+
+      if (route.endsWith('/projects/mine')) return Response.json({ projects: [{ id: 5, name: 'Pilot' }] });
+      if (route.endsWith('/sync')) return Response.json({ ok: true, plugin_config_revision: 'absent' });
+      if (route.endsWith('/get-config')) return Response.json({});
+      return Response.json({ ok: true, instance_id: `local-knot-${String(body?.local_agent_id).slice(-6).toLowerCase()}` });
+    });
+    const { bindCurrentProject, loadLocalAgentConfig, runKnotA2aControl } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    await bindCurrentProject({ agent: 'knot', cwd: workspace, projectId: 5 });
+    const enrolledConfig = await loadLocalAgentConfig();
+
+    expect(enrolledConfig?.workspaceBindings[workspace]).toMatchObject({ projectId: 5, ideType: 'codebuddy' });
+    expect(enrolledConfig?.knotWorkspaceBinding).toEqual({ workspace, projectId: 5 });
+    const controlled = await runKnotA2aControl(workspace, true);
+    expect(controlled, JSON.stringify({ routes: calls.map((call) => call.route), warnings: vi.mocked(log.warn).mock.calls })).toBe(true);
+    expect(calls.map((item) => item.route)).toEqual([
+      '/api/projects/mine', '/api/local-agent/report', '/api/local-agent/report', '/api/local-agent/sync', '/api/local-agent/get-config',
+    ]);
+    expect(calls.every((item) => item.authorization === 'Bearer sk-knot')).toBe(true);
+    expect(calls[1]?.body).not.toHaveProperty('default_workspace');
+    expect(calls[2]?.body).toMatchObject({ agent_type: 'knot', agent_version: '0.37.4', default_workspace: workspace,
+      knot_agent_id: 'test-knot-bot', workspaces: [{ path: workspace, project_id: 5, ide_type: 'knot',
+        skills: [{ slug: 'review', content_sha256: createHash('sha256').update(skill).digest('hex') }] }] });
+    vi.stubEnv('CLAWPRO_A2A_KNOT_APPROVED_BOT_ID', undefined);
+    expect(await runKnotA2aControl(workspace, false)).toBe(false);
+    expect(calls[5]?.body).toMatchObject({ agent_type: 'knot', default_workspace: '', knot_agent_id: '' });
+  });
+});
+
 describe('local-agent: Hermes A2A Gateway control', () => {
   afterEach(() => vi.unstubAllEnvs());
 
