@@ -137,11 +137,14 @@ async function deliverWorkspaceModel(tool: 'grok' | 'workbuddy', git = false) {
   const acks = stubSync({ id: 49, type: 'apply_model_config', scope: 'workspace', workspace_path: workspace, cmd: JSON.stringify(deliveredModel) });
   await localAgent.reportAndSyncLocalAgent({ cwd: workspace, tool, status: 'running' });
   expect(acks[0]?.status).toBe('success');
+  // Delivery records the workspace's physical path. A symlinked temp root spells
+  // the same file differently, and removal opens the recorded path.
+  const linked = path.join(workspace, tool === 'grok' ? '.grok/config.toml' : '.codebuddy/models.json');
 
   return {
     workspace,
     config,
-    file: path.join(workspace, tool === 'grok' ? '.grok/config.toml' : '.codebuddy/models.json'),
+    file: await fs.promises.realpath(linked),
     manifest: path.join(home, '.teamai/local-agent/model-manifest.json'),
   };
 }
@@ -598,10 +601,12 @@ describe('local-agent: apply_model_config', () => {
     stubSync({ id: 49, type: 'apply_model_config', scope: 'workspace', workspace_path: workspace, cmd: JSON.stringify(deliveredModel) });
     const { reportAndSyncLocalAgent, removeLocalAgentHttp } = await import('../local-agent.js');
     await reportAndSyncLocalAgent({ cwd: workspace, tool: 'grok', status: 'running' });
-    const file = path.join(workspace, '.grok/config.toml');
-    expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(1);
+    const linked = path.join(workspace, '.grok/config.toml');
+    expect(grokModelsIn(await fse.readFile(linked, 'utf8')).size).toBe(1);
     const mcp = '\n[mcp_servers.shared]\ncommand = "shared-server"\n';
-    await fse.appendFile(file, mcp);
+    await fse.appendFile(linked, mcp);
+    // Removal renames onto the physical path recorded at delivery.
+    const file = await fs.promises.realpath(linked);
     const lock = path.join(home, '.teamai', '.mcp-lock');
     const heldAtWrite = observeMcpLockAtWrites(file, lock);
 
