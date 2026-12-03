@@ -392,6 +392,7 @@ function grokStdout(stdout: string): ToolReport | null {
   } catch {
     record = jsonRecords(stdout).at(-1);
   }
+
   const reply = record === undefined ? undefined : GrokReply.safeParse(record).data;
 
   if (reply === undefined) return null;

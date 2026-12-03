@@ -17,6 +17,10 @@ export const GrokModelSchema = z.object({
 
 export type GrokModel = z.infer<typeof GrokModelSchema>;
 
+const GrokModelDocumentSchema = z.object({
+  model: z.record(z.string(), GrokModelSchema).optional(),
+});
+
 export interface GrokDeliveredModel {
   provider: string;
   model_id: string;
@@ -36,43 +40,61 @@ interface TableSegment {
   lines: string[];
 }
 
+interface ParsedTables {
+  preamble: string[];
+  segments: TableSegment[];
+}
+
 function keyPart(raw: string): string {
   if (raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1);
 
-  if (raw.startsWith('"') && raw.endsWith('"')) {
-    try {
-      const value: unknown = JSON.parse(raw);
-      return typeof value === 'string' ? value : raw;
-    } catch {
-      return raw;
-    }
-  }
+  if (!raw.startsWith('"') || !raw.endsWith('"')) return raw;
 
-  return raw;
+  try {
+    const parsed = z.string().safeParse(JSON.parse(raw));
+
+    return parsed.success ? parsed.data : raw;
+  } catch {
+    return raw;
+  }
 }
 
 function tableKey(raw: string): string[] | undefined {
   const parts: string[] = [];
   let current = '';
-  let quote: '"' | "'" | undefined;
+  let quoted: '"' | "'" | undefined;
 
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
 
-    if (quote !== undefined) {
+    if (quoted !== undefined) {
       current += ch;
-      if (quote === '"' && ch === '\\') current += raw[++i] ?? '';
-      else if (ch === quote) quote = undefined;
+
+      if (quoted === '"' && ch === '\\') current += raw[++i] ?? '';
+      else if (ch === quoted) quoted = undefined;
+
       continue;
     }
 
-    if (ch === '"' || ch === "'") { quote = ch; current += ch; continue; }
-    if (ch === '.') { parts.push(current.trim()); current = ''; continue; }
+    if (ch === '"' || ch === "'") {
+      quoted = ch;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '.') {
+      parts.push(current.trim());
+      current = '';
+      continue;
+    }
+
     if (/\s/.test(ch)) continue;
+
     current += ch;
   }
 
-  if (quote !== undefined) return undefined;
+  if (quoted !== undefined) return undefined;
+
   parts.push(current.trim());
 
   return parts.every((part) => part !== '') ? parts.map(keyPart) : undefined;
@@ -83,25 +105,36 @@ function tableHeader(line: string): string[] | undefined {
 
   if (!text.startsWith('[') || text.startsWith('[[')) return undefined;
 
-  let quote: '"' | "'" | undefined;
+  let quoted: '"' | "'" | undefined;
   let end = -1;
 
   for (let i = 1; i < text.length; i++) {
     const ch = text[i];
 
-    if (quote !== undefined) {
-      if (quote === '"' && ch === '\\') i++;
-      else if (ch === quote) quote = undefined;
+    if (quoted !== undefined) {
+      if (quoted === '"' && ch === '\\') i++;
+      else if (ch === quoted) quoted = undefined;
+
       continue;
     }
 
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === ']') { end = i; break; }
+    if (ch === '"' || ch === "'") {
+      quoted = ch;
+      continue;
+    }
+
+    if (ch === ']') {
+      end = i;
+      break;
+    }
+
     if (ch === '[') return undefined;
   }
 
   if (end < 0) return undefined;
+
   const tail = text.slice(end + 1).trim();
+
   if (tail !== '' && !tail.startsWith('#')) return undefined;
 
   return tableKey(text.slice(1, end));
@@ -111,14 +144,17 @@ function multilineStart(line: string): '"""' | "'''" | undefined {
   const text = line.trimStart();
 
   if (text.startsWith('#')) return undefined;
+
   const match = /^[A-Za-z0-9_-]+\s*=\s*("""|''')/.exec(text);
+
   if (match === null) return undefined;
 
   const delimiter = match[1] === "'''" ? "'''" : '"""';
+
   return text.slice(match[0].length).includes(delimiter) ? undefined : delimiter;
 }
 
-function tableSegments(source: string): { preamble: string[]; segments: TableSegment[] } {
+function tableSegments(source: string): ParsedTables {
   const preamble: string[] = [];
   const segments: TableSegment[] = [];
   let current: TableSegment | undefined;
@@ -248,9 +284,11 @@ function ensureDefault(source: string, id: string): string {
 
   for (const segment of parsed.segments) {
     lines.push(...segment.lines);
+
     if (found || segment.key.length !== 1 || segment.key[0] !== 'models') continue;
 
     found = true;
+
     if (!segment.lines.some((line) => /^\s*default\s*=/.test(line))) lines.push(`default = ${quote(id)}`);
   }
 
@@ -314,7 +352,7 @@ export async function writeGrokModels(
     parseToml(next);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`apply_model_config: merged grok config ${file} is not valid TOML: ${detail}`);
+    throw new Error(`apply_model_config: merged grok config ${file} is not valid TOML: ${detail}`, { cause: error });
   }
 
   const written = grokModelsIn(next);
@@ -337,12 +375,13 @@ export function grokModelsIn(raw: string): Map<string, GrokModel> {
     if (segment.key.length !== 2 || segment.key[0] !== 'model') continue;
 
     try {
-      const document = parseToml(segment.lines.join('\n')) as Record<string, unknown>;
-      const models = document.model;
+      const document = GrokModelDocumentSchema.safeParse(parseToml(segment.lines.join('\n')));
 
-      if (models === null || typeof models !== 'object' || Array.isArray(models)) continue;
-      const parsed = GrokModelSchema.safeParse((models as Record<string, unknown>)[segment.key[1]]);
-      if (parsed.success) found.set(segment.key[1], parsed.data);
+      if (!document.success) continue;
+
+      const model = document.data.model?.[segment.key[1]];
+
+      if (model !== undefined) found.set(segment.key[1], model);
     } catch {
       // A table this parser does not own stays out of the hash.
     }
