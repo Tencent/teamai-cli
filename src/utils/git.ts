@@ -6,7 +6,7 @@ import { realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
-import { copyRegularTree, openRegularFileSync, readRegularFile } from '@teamai/shared/regular-file';
+import { copyRegularTree, openRegularFileSync, readRegularFile, writeRegularFile } from '@teamai/shared/regular-file';
 import { GitError, simpleGit, type SimpleGit, type SimpleGitOptions, type outputHandler } from 'simple-git';
 import { z } from 'zod';
 import { execCommand } from '@teamai/shared/exec';
@@ -749,13 +749,19 @@ export async function hasCommits(localPath: string): Promise<boolean> {
 async function withRestoredGitFile<T>(git: SimpleGit, repoPath: string, name: string, run: () => Promise<T>): Promise<T> {
   const gitDir = path.resolve(repoPath, (await git.raw(['rev-parse', '--absolute-git-dir'])).trim());
   const file = path.join(gitDir, name);
-  const before = await fs.promises.readFile(file).catch(() => null);
+  let before: Buffer | undefined;
+
+  try {
+    before = await readRegularFile(file);
+  } catch (error) {
+    if (errnoCode(error) !== 'ENOENT') throw error;
+  }
 
   try {
     return await run();
   } finally {
-    if (before === null) await fs.promises.rm(file, { force: true }).catch(() => undefined);
-    else await fs.promises.writeFile(file, before).catch(() => undefined);
+    if (before === undefined) await fs.promises.rm(file, { force: true }).catch(() => undefined);
+    else await writeRegularFile(file, before).catch(() => undefined);
   }
 }
 
