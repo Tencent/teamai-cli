@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { parse as parseToml, type TomlTableWithoutBigInt, type TomlValueWithoutBigInt } from 'smol-toml';
+import { parse as parseToml, type TomlTable, type TomlValue } from 'smol-toml';
 import { z } from 'zod';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { writeFileAtomic } from './utils/fs.js';
@@ -338,22 +338,22 @@ function ensureDefault(source: string, id: string): string {
   return source.trim() === '' ? block : `${source.replace(/\s*$/, '\n\n')}${block}`;
 }
 
-const TomlTableSchema = z.record(z.string(), z.custom<TomlValueWithoutBigInt>());
+const TomlTableSchema = z.record(z.string(), z.custom<TomlValue>());
 
 /** The table `parseToml` returned for `value`, or undefined when that value is not a table. */
-function tomlTable(value: TomlValueWithoutBigInt | undefined): TomlTableWithoutBigInt | undefined {
+function tomlTable(value: TomlValue | undefined): TomlTable | undefined {
   if (value === undefined || Array.isArray(value) || !TomlTableSchema.safeParse(value).success) return undefined;
 
   // SAFETY: TomlTableSchema accepted this parsed TOML value, and it is not an array, so it is the table parseToml returned.
-  return value as TomlTableWithoutBigInt;
+  return value as TomlTable;
 }
 
 /**
  * A parsed config without the model tables teamai may write and the default it may set. Undefined when the text is
  * not valid TOML, which the merged config's own check reports.
  */
-function memberSettingsOf(raw: string, teamai: ReadonlySet<string>): TomlTableWithoutBigInt | undefined {
-  let doc: TomlTableWithoutBigInt;
+function memberSettingsOf(raw: string, teamai: ReadonlySet<string>): TomlTable | undefined {
+  let doc: TomlTable;
 
   try {
     doc = parseToml(raw);
