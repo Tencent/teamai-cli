@@ -682,10 +682,17 @@ export async function keepsEditedCopy(ledger: DeliveryLedger, item: ResourceItem
   // Push takes nothing from the copy of an agent or rule folder: the folder is edited in the team repo.
   const editAt = item.folder === true ? `${path.posix.dirname(item.relativePath)}/` : undefined;
 
+  const keep = (teamChanged: boolean): void => {
+    const entry: DeliveryLedger['kept'][number] = { dest: target.dest, teamRelPath: item.relativePath, teamChanged };
+
+    if (editAt !== undefined) entry.editAt = editAt;
+    ledger.kept.push(entry);
+  };
+
   if (verdict.kind === 'write') return false;
 
   if (verdict.kind === 'keep') {
-    ledger.kept.push({ dest: target.dest, teamRelPath: item.relativePath, teamChanged: verdict.teamChanged, ...(editAt === undefined ? {} : { editAt }) });
+    keep(verdict.teamChanged);
 
     return true;
   }
@@ -698,7 +705,7 @@ export async function keepsEditedCopy(ledger: DeliveryLedger, item: ResourceItem
   } else if (recordedUnder(ledger.otherRecords, target.dest).length > 0) {
     const next = await nextHashes(ledger.otherRecords, item, target);
     const teamChanged = [...next].some(([file, hash]) => hash !== (ledger.otherRecords[file] ?? null));
-    ledger.kept.push({ dest: target.dest, teamRelPath: item.relativePath, teamChanged, ...(editAt === undefined ? {} : { editAt }) });
+    keep(teamChanged);
   } else {
     ledger.members.push({ dest: target.dest, teamRelPath: item.relativePath });
   }
