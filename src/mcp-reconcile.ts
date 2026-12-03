@@ -2390,15 +2390,13 @@ async function mcpEntriesByPlacement(target: McpTarget): Promise<{ keyed: Map<st
 export type McpOwnedFor = (target: McpTarget, options?: { bare?: boolean }) => readonly string[] | null;
 
 /**
- * A server in `present` that the mappers' records do not account for. An empty record list owns
- * nothing, so what remains is the member's. Null records (no tool noted the file) leave every server open.
+ * A server in `present` that the mappers' records do not account for. Neither a null record (no tool
+ * noted the file) nor an empty one (this mapping owns nothing left) proves an earlier mapping left nothing.
  */
 function unownedServer(owned: readonly string[] | null, present: Iterable<string>): string | undefined {
   const names = [...present];
 
-  if (owned === null) return names[0];
-
-  if (owned.length === 0) return undefined;
+  if (owned === null || owned.length === 0) return names[0];
 
   return names.find((name) => !owned.includes(name));
 }
