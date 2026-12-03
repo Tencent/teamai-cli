@@ -14,4 +14,9 @@ export const platforms = {
     adapter: (storeDir) => new ClaudeCodeAdapter('qoder-cn', storeDir),
     adapterAs: (platform, storeDir) => new ClaudeCodeAdapter(platform, storeDir),
   },
+  'qwenwork-cn': {
+    ...facts.platforms['qwenwork-cn'],
+    adapter: (storeDir) => new ClaudeCodeAdapter('qwenwork-cn', storeDir),
+    adapterAs: (platform, storeDir) => new ClaudeCodeAdapter(platform, storeDir),
+  },
 } as const satisfies Record<keyof typeof facts.platforms, SessionPlatformDefinition>;

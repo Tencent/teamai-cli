@@ -32,6 +32,24 @@ const platformFacts = {
     idFormat: 'uuid',
     instanceSessions: true,
   },
+  'qwenwork-cn': {
+    // The app rewrites the engine's config dir name, so its coding transcripts land under ~/.qwenworkcn/projects. Its
+    // tool calls carry the Claude Code names the engine publishes (Read, Bash, TaskCreate), seen in this machine's
+    // records. The desktop app's plain chats go elsewhere — `~/.qwenworkcn/logs/hooks/<hash>.jsonl` beside the SQLite
+    // under `.harness/`, keyed by a hash no session id maps to directly — so those read as no session (2026-12-02).
+    store: { in: 'tool-home', home: 'qwenwork-cn', dir: 'projects' },
+    resume: (id) => `qwenwork-cn --resume ${id}`,
+    thinking: true, images: true,
+    nativeTools: new Set([
+      'Read', 'Write', 'Edit', 'NotebookEdit', 'Bash', 'Glob', 'Grep', 'WebSearch', 'WebFetch',
+      'Agent', 'Skill', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'AskUserQuestion',
+      'EnterPlanMode', 'ExitPlanMode', 'ImageGen', 'ImageSearch', 'VideoGen', 'Monitor', 'Workflow',
+    ]),
+    legacyIdWithoutWorkspace: true,
+    sqliteRegistrationOnWindows: false,
+    idFormat: 'uuid',
+    instanceSessions: true,
+  },
 } as const satisfies Record<string, SessionPlatformFacts>;
 
 /** What every command may load of this family: its tools, its session platforms' facts and its version detectors. */

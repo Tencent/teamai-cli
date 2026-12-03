@@ -25,6 +25,7 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 | JoyCode | `~/.joycode` `$JOYCODE_HOME` | written; reads ? | in the blocks file (JoyCode rules.txt) | copy | `~/.joycode/rules.txt` s | `~/.joycode/agents` s<br>indexed by `agent.json` | `~/.joycode/hooks.json` s | — | joycode |
 | Qoder | `~/.qoder` `$QODER_CONFIG_DIR` `$QODER_CLI_HOME/.qoder` | written; reads ? | `~/.qoder/rules` v | copy | `~/.qoder/rules` s | `~/.qoder/agents` s | `~/.qoder/settings.json` s | `~/.qoder/settings.json` s | qoder |
 | Qoder CN | `~/.qoder-cn` `$QODERCN_CONFIG_DIR` `$QODERCN_CLI_HOME/.qoder-cn` | written; reads ? | `~/.qoder-cn/rules` v | copy | `~/.qoder-cn/rules` t | `~/.qoder-cn/agents` s | `~/.qoder-cn/settings.json` s | `~/.qoder-cn/settings.json` s | qoder-cn |
+| QwenWork CN | `~/.qwenworkcn` | `~/.qwenworkcn/skills` v | `~/.qwenworkcn/rules` s | copy | `~/.qwenworkcn/rules` t | `~/.qwenworkcn/agents` s | `~/.qwenworkcn/settings.json` t | `~/.qwenworkcn/settings.json` t | qwenwork-cn |
 | Kiro | `~/.kiro` | written; reads ? | `~/.kiro/steering` d | copy | `~/.kiro/steering` d | `~/.kiro/agents` d | kiro-hooks d | `~/.kiro/settings/mcp.json` d | — |
 | Trae | `~/.trae` | written; reads ? | written; reads ? | copy | `~/.trae/user_rules` d | ? | ? | — | — |
 | Trae CN | `~/.trae-cn` | written; reads ? | written; reads ? | copy | `~/.trae-cn/user_rules` d | `~/.trae-cn/agents` d | ? | — | — |
@@ -58,6 +59,7 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 | JoyCode | written; reads ? | `.joycode/rules` v | — | `.joycode/agents` s<br>indexed by `agent.json` | `.joycode/hooks.json` s | — |
 | Qoder | written; reads ? | `.qoder/rules` v | `.qoder/rules` s | `.qoder/agents` s | `.qoder/settings.json` s cwd only<br>`.qoder/settings.local.json` s cwd only | `.qoder/settings.json` s |
 | Qoder CN | written; reads ? | `.qoder/rules` v | `.qoder/rules` t | `.qoder/agents` t | `.qoder/settings.json` s cwd only<br>`.qoder/settings.local.json` t cwd only | `.qoder/settings.json` t |
+| QwenWork CN | written; reads ? | `.qoder/rules` s | `.qoder/rules` t | `.qoder/agents` t | `.qoder/settings.json` t cwd only<br>`.qoder/settings.local.json` t cwd only | `.qoder/settings.json` t |
 | Kiro | written; reads ? | `.kiro/steering` d | `.kiro/steering` d | `.kiro/agents` d | user hooks | `.kiro/settings/mcp.json` d |
 | Trae | written; reads ? | `.trae/rules` t | `.trae/rules` d | `.trae/agents` s cwd only | ? | `.trae/mcp.json` d |
 | Trae CN | written; reads ? | `.trae/rules` t | `.trae/rules` d | `.trae/agents` s cwd only | ? | `.trae/mcp.json` d |
@@ -91,21 +93,22 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 | JoyCode | ? | ? | ? | ◐s | ✓t<sup>2</sup> | ✓t | ? | ✓t<sup>1</sup> | ? |
 | Qoder | ? | ? | ? | ◐s | ✓s | ◐t<sup>10</sup> | ✓d | ✓s<sup>11</sup> | ✓s |
 | Qoder CN | ? | ? | ? | ◐s | ✓s | ◐t<sup>10</sup> | ? | ✓s<sup>11</sup> | ✓t<sup>12</sup> |
-| Kiro | ? | ? | ? | ◐d | ? | ? | ✓d | ✓d<sup>13</sup> | ✓d<sup>14</sup> |
-| Trae | ? | ? | ? | ? | ? | ? | ? | ✓s<sup>15</sup> | ? |
-| Trae CN | ? | ? | ? | ? | ? | ? | ? | ✓s<sup>15</sup> | ? |
-| ZCode | ✓t | +s | ? | ✓s | ✓s | ? | +s | ✓d<sup>16</sup> | +t<sup>17</sup> |
-| Oh My Pi | ✓s | +s | ? | ✓v | ✓t<sup>2</sup> | ✓t | ✓d | ✓s<sup>18</sup> | ✓s<sup>19</sup> |
-| Pi Coding Agent | ✓s | +v | ? | ✓v | ✓t<sup>2</sup> | ✓t | ✓s | ◐s<sup>20</sup> | ✓s<sup>21</sup> |
+| QwenWork CN | ? | ? | ? | ◐s | ✓s | ◐t<sup>10</sup> | ? | ✓s<sup>13</sup> | ✗v<sup>14</sup> |
+| Kiro | ? | ? | ? | ◐d | ? | ? | ✓d | ✓d<sup>15</sup> | ✓d<sup>16</sup> |
+| Trae | ? | ? | ? | ? | ? | ? | ? | ✓s<sup>17</sup> | ? |
+| Trae CN | ? | ? | ? | ? | ? | ? | ? | ✓s<sup>17</sup> | ? |
+| ZCode | ✓t | +s | ? | ✓s | ✓s | ? | +s | ✓d<sup>18</sup> | +t<sup>19</sup> |
+| Oh My Pi | ✓s | +s | ? | ✓v | ✓t<sup>2</sup> | ✓t | ✓d | ✓s<sup>20</sup> | ✓s<sup>21</sup> |
+| Pi Coding Agent | ✓s | +v | ? | ✓v | ✓t<sup>2</sup> | ✓t | ✓s | ◐s<sup>22</sup> | ✓s<sup>23</sup> |
 | CodeBuddy | ? | ✓d | ✓d | ✓s | ✓v | ✓t | ✓d | ✓t<sup>1</sup> | ✓s |
-| OpenClaw | ◐d | +d | ? | ✓s | +s | +s<sup>22</sup> | ✓d | ◐s<sup>23</sup> | ✓s<sup>24</sup> |
-| Hermes | ◐s | +s | ? | ✓v | +s | +s<sup>22</sup> | ✓s | ✓s<sup>25</sup> | ✓s<sup>26</sup> |
-| DeepSeek Harness | ✗s | +s | ? | ✓s | ✓t<sup>2</sup> | +s<sup>27</sup> | +s | ◐s<sup>28</sup> | —t |
-| WorkBuddy | ? | ✓t | ✓t | ✓t | ? | ✓t | ✓t | ✓t<sup>29</sup> | ? |
-| WorkBuddy Pro | ? | ✓t | ✓t | ✓t | ? | ✓t | ✓t | ✓t<sup>29</sup> | ? |
-| OpenCode | ? | ✓t | ✓d | ✓v | ✓t<sup>2</sup> | ✓v | ✓v | ✓t<sup>1</sup> | ✓v<sup>30</sup> |
-| Muse Code | ✓t | +v | ? | ✓t | ✓v | ✓t | ✓v | ✓t<sup>1</sup> | ✓t<sup>31</sup> |
-| Antigravity | ✓v<sup>32</sup> | ✓v | ✓d | ✓v | ✓v | ◐v<sup>33</sup> | ✓v | ✓t<sup>34</sup> | ✓t<sup>35</sup> |
+| OpenClaw | ◐d | +d | ? | ✓s | +s | +s<sup>24</sup> | ✓d | ◐s<sup>25</sup> | ✓s<sup>26</sup> |
+| Hermes | ◐s | +s | ? | ✓v | +s | +s<sup>24</sup> | ✓s | ✓s<sup>27</sup> | ✓s<sup>28</sup> |
+| DeepSeek Harness | ✗s | +s | ? | ✓s | ✓t<sup>2</sup> | +s<sup>29</sup> | +s | ◐s<sup>30</sup> | —t |
+| WorkBuddy | ? | ✓t | ✓t | ✓t | ? | ✓t | ✓t | ✓t<sup>31</sup> | ? |
+| WorkBuddy Pro | ? | ✓t | ✓t | ✓t | ? | ✓t | ✓t | ✓t<sup>31</sup> | ? |
+| OpenCode | ? | ✓t | ✓d | ✓v | ✓t<sup>2</sup> | ✓v | ✓v | ✓t<sup>1</sup> | ✓v<sup>32</sup> |
+| Muse Code | ✓t | +v | ? | ✓t | ✓v | ✓t | ✓v | ✓t<sup>1</sup> | ✓t<sup>33</sup> |
+| Antigravity | ✓v<sup>34</sup> | ✓v | ✓d | ✓v | ✓v | ◐v<sup>35</sup> | ✓v | ✓t<sup>36</sup> | ✓t<sup>37</sup> |
 
 注：
 
@@ -121,29 +124,31 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 10. Qoder bills credits and can write zero token counts
 11. Claude Code-style subagents, transcripts under <id>/subagents/ (qodercli 1.1.78); not run
 12. #1224 writes ~/.qoder-cn/settings.json; not rerun
-13. a subagent works in its own context window, without the conversation; not run
-14. runs from teamai's team-hook bridge, which can block a tool call; Kiro's hook docs
-15. the Task tool starts a fresh subagent; no session variable, so the session names its tool with --tools; not run
-16. the built-in general-purpose subagent works in its own context; not run
-17. refused until teamai writes the hooks.events shape (#1224)
-18. the task tool starts each child as a new agent session (omp 18.12.6); not run
-19. runs from teamai's team-hook bridge, which can block a tool call; OMP's extension source
-20. bare Pi starts no subagent, so its session answers h4 and teamai judges the run in the background through pi at best-effort; the subagent example extension adds one (since 0.24.0); not run
-21. runs from teamai's team-hook bridge, which can block a tool call; Pi's extension source
-22. no Stop hook reaches the dashboard
-23. sessions_spawn with isolated context, in the coding and messaging tool profiles; a tool policy can remove it; not run
-24. runs from teamai's team-hook bridge, which can block a tool call; OpenClaw's plugin source
-25. delegate_task starts a child agent with a fresh conversation; not run
-26. runs from teamai's team-hook bridge, which can block a tool call; Hermes's shell-hook source
-27. zstd session files need a newer Node than 20
-28. the subagent tool with the fresh spawn backend, not fork; the minimal preset leaves it out; not run
-29. CodeBuddy's engine, whose session judges its skill-driven run; not run
-30. runs from teamai's team-hook bridge, which can block a tool call; OpenCode 1.18.23 ran a team hook through it
-31. #1224 writes them to settings.json; not rerun
-32. agy 1.4.8 run_command inherits the environment agy starts in
-33. agy 1.4.10 session read 2026-10-31; it names no model, so its tokens show unpriced
-34. invoke_subagent starts a fresh conversation that gets only its prompt (agy 1.4.8); no session variable, so the session names its tool with --tools; not run
-35. runs from teamai's team-hook bridge, which can block a tool call; the dispatcher hands it a Claude payload
+13. Claude Code-style subagents, transcripts under <id>/subagents/ (engine 1.1.75); not run
+14. teamai writes the entries, but the app runs none: its worker starts with --setting-sources "", and a restarted app session records no hook-dispatch run
+15. a subagent works in its own context window, without the conversation; not run
+16. runs from teamai's team-hook bridge, which can block a tool call; Kiro's hook docs
+17. the Task tool starts a fresh subagent; no session variable, so the session names its tool with --tools; not run
+18. the built-in general-purpose subagent works in its own context; not run
+19. refused until teamai writes the hooks.events shape (#1224)
+20. the task tool starts each child as a new agent session (omp 18.12.6); not run
+21. runs from teamai's team-hook bridge, which can block a tool call; OMP's extension source
+22. bare Pi starts no subagent, so its session answers h4 and teamai judges the run in the background through pi at best-effort; the subagent example extension adds one (since 0.24.0); not run
+23. runs from teamai's team-hook bridge, which can block a tool call; Pi's extension source
+24. no Stop hook reaches the dashboard
+25. sessions_spawn with isolated context, in the coding and messaging tool profiles; a tool policy can remove it; not run
+26. runs from teamai's team-hook bridge, which can block a tool call; OpenClaw's plugin source
+27. delegate_task starts a child agent with a fresh conversation; not run
+28. runs from teamai's team-hook bridge, which can block a tool call; Hermes's shell-hook source
+29. zstd session files need a newer Node than 20
+30. the subagent tool with the fresh spawn backend, not fork; the minimal preset leaves it out; not run
+31. CodeBuddy's engine, whose session judges its skill-driven run; not run
+32. runs from teamai's team-hook bridge, which can block a tool call; OpenCode 1.18.23 ran a team hook through it
+33. #1224 writes them to settings.json; not rerun
+34. agy 1.4.8 run_command inherits the environment agy starts in
+35. agy 1.4.10 session read 2026-10-31; it names no model, so its tokens show unpriced
+36. invoke_subagent starts a fresh conversation that gets only its prompt (agy 1.4.8); no session variable, so the session names its tool with --tools; not run
+37. runs from teamai's team-hook bridge, which can block a tool call; the dispatcher hands it a Claude payload
 
 ## 工具实例
 

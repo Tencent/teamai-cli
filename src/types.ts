@@ -578,6 +578,25 @@ export const DEFAULT_TOOL_PATHS = {
       agents: '.qoder-cn/agents',
     },
   },
+  // QwenWork CN is the desktop app over the same engine, and only its user scope
+  // differs: the app rewrites the engine's config dir name to ~/.qwenworkcn. The
+  // project scope keeps the engine's `BRAND_PROJECT_CONFIG_DIR`, the constant
+  // `.qoder` that build ships with (read off the app's own worker bundle), so the
+  // top-level fields stay the same as `qoder` rather than being a guess.
+  'qwenwork-cn': {
+    skills: '.qoder/skills',
+    rules: '.qoder/rules',
+    settings: '.qoder/settings.json',
+    agents: '.qoder/agents',
+    mcp: '.qwenworkcn/settings.json',
+    mcpProject: '.qoder/settings.json',
+    userScope: {
+      skills: '.qwenworkcn/skills',
+      rules: '.qwenworkcn/rules',
+      settings: '.qwenworkcn/settings.json',
+      agents: '.qwenworkcn/agents',
+    },
+  },
   // Kiro: skills, steering (rules), and custom agents sync to .kiro/. Kiro CLI
   // V3 reads the standalone .kiro/hooks/teamai.json lifecycle hook. Legacy
   // TeamAI agentSpawn entries are migrated out of agent files; Kiro 2.x

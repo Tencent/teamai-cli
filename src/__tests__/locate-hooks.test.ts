@@ -152,6 +152,17 @@ const ROWS: readonly (FilesRow | OtherRow)[] = [
     broken: { 'project-subdir': { reason: 'cwd-only', issue: '#1221' } },
     source: `${SELF}: Qoder CN's project hooks are Qoder's <cwd>/.qoder/settings.json`,
   }),
+  settings('qwenwork-cn', 'user', '~/.qwenworkcn/settings.json', '~/.qwenworkcn', {
+    source: 'QwenWork CN is the engine with its user dir renamed by the app; no variable moves that home, so the app owns the path',
+  }),
+  selfSettings('qwenwork-cn', '<root>/.qoder/settings.json', '~/.qwenworkcn', 'cwdOnly', {
+    reads: [
+      { at: '<root>/.qoder/settings.json', when: 'cwdOnly', key: HOOK_LIST },
+      { at: '<root>/.qoder/settings.local.json', when: 'cwdOnly', key: HOOK_LIST },
+    ],
+    broken: { 'project-subdir': { reason: 'cwd-only', issue: '#1221' } },
+    source: `${SELF}: only the user dir is renamed, so the app's project hooks are Qoder's <cwd>/.qoder/settings.json`,
+  }),
   settings('codebuddy', 'user', '~/.codebuddy/settings.json', '~/.codebuddy', { source: CODEBUDDY_SOURCE }),
   settings('codebuddy', 'user', '/cb/settings.json', '/cb', {
     env: { CODEBUDDY_CONFIG_DIR: '/cb' }, reads: [{ at: '/cb/settings.json', when: 'always', key: HOOK_LIST }],

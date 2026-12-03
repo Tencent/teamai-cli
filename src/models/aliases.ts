@@ -119,6 +119,7 @@ const ALIAS_BASE_TOOL: Partial<Record<ToolName, ToolName>> = {
   'codex-internal': 'codex',
   tcodex: 'codex',
   'qoder-cn': 'qoder',
+  'qwenwork-cn': 'qoder',
 };
 
 const OptionSchema = z.union([

@@ -294,6 +294,22 @@ const COMPLETE_ROWS: readonly MatrixRow[] = [
     source: 'Qoder CLI 1.1.73 loader; CN shares project config, assumed',
   },
   {
+    tool: 'qwenwork-cn', scope: 'user',
+    writes: [{ at: '~/.qwenworkcn/settings.json', key: ['mcpServers'] }],
+    existingDirs: ['~/.qwenworkcn'],
+    installed: { probe: '~/.qwenworkcn', met: true },
+    reads: [{ at: '~/.qwenworkcn/settings.json', key: ['mcpServers'], when: 'always' }],
+    source: 'QwenWork CN is the Qoder CN engine with its user directory renamed; the app starts the worker with `--setting-sources ""`, so the read is assumed',
+  },
+  {
+    tool: 'qwenwork-cn', scope: 'project',
+    writes: [{ at: '<root>/.qoder/settings.json', key: ['mcpServers'] }],
+    existingDirs: ['~/.qwenworkcn'],
+    installed: { probe: '~/.qwenworkcn', met: true },
+    reads: [{ at: '<root>/.qoder/settings.json', key: ['mcpServers'], when: 'workspaceUnder' }],
+    source: 'The engine keeps the project directory Qoder names (BRAND_PROJECT_CONFIG_DIR), so it shares it; assumed',
+  },
+  {
     tool: 'qoder-cn', scope: 'user', env: { QODERCN_CONFIG_DIR: '/qodercn' },
     writes: [{ at: '/qodercn/settings.json', key: ['mcpServers'] }], existingDirs: ['/qodercn'], installed: { probe: '/qodercn', met: true },
     reads: [{ at: '/qodercn/settings.json', key: ['mcpServers'], when: 'always' }], source: 'QODERCN_CONFIG_DIR moves Qoder CN user MCP settings',

@@ -55,6 +55,7 @@ const LABELS: ReadonlyMap<string, ToolId> = new Map(Object.entries({
   'DeepSeek Harness': 'dsh',
   Qoder: 'qoder',
   'Qoder CN': 'qoder-cn',
+  'QwenWork CN': 'qwenwork-cn',
   Kiro: 'kiro',
   Trae: 'trae',
   'Trae CN': 'trae-cn',

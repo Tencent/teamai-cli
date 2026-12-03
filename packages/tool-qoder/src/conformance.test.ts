@@ -17,7 +17,7 @@ const qoderTranscript = {
 describeFamily('tool-qoder', family, {
   // `qodercli -p` prints the reply alone, and nothing when the call fails.
   calls: { qoder: { answered: { stdout: fixture('qoder-print-answered.txt'), text: 'It uses Vitest.' }, failed: { stdout: fixture('qoder-print-failed.txt') } } },
-  transcripts: { qoder: qoderTranscript, 'qoder-cn': qoderTranscript },
+  transcripts: { qoder: qoderTranscript, 'qoder-cn': qoderTranscript, 'qwenwork-cn': qoderTranscript },
   tokens: {
     'claude-jsonl': { text: fixture('qoder-transcript.jsonl'), tokens: { input: 2500, output: 65, cacheRead: 17200, cacheCreation: 300 } },
   },
