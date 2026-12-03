@@ -149,6 +149,90 @@ describe('local-agent: MCP install/uninstall commands', () => {
   });
 
 
+  describe.each(['grok', 'codex'])('direct %s TOML installs', (tool) => {
+    const model = 'model = "member-model"\n';
+    const inline = model + 'mcp_servers = { personal = { command = "member-server" } }\n';
+    let file: string;
+    let manifest: string;
+    let id: number;
+
+    beforeEach(() => {
+      file = path.join(tmpDir, `.${tool}`, 'config.toml');
+      manifest = path.join(tmpDir, '.teamai', 'managed-mcp.json');
+      id = 12100;
+    });
+
+    const install = (command: string) => runResponse({ cmds: [{
+      id: id++, type: 'install_mcp', scope: 'user', slug: 'team-mcp', version: '1',
+      mcp_config: { transport: 'stdio', command },
+    }] }, tool);
+
+    it.each([
+      ['an inline MCP table', inline, 'would produce invalid TOML'],
+      ['an already invalid config', model + '[mcp_servers\n', 'as TOML'],
+    ])('leaves %s untouched and creates no ownership record', async (_label, original, error) => {
+      await fse.outputFile(file, original);
+
+      expect((await install('new-server'))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining(error) });
+      expect(await fse.readFile(file, 'utf8')).toBe(original);
+      expect(await fse.pathExists(manifest)).toBe(false);
+    });
+
+    it('preserves existing ownership on an inline-table conflict and updates after the table is expanded', async () => {
+      await fse.outputFile(file, `\uFEFF${model}`);
+      expect((await install('old-server'))[0].status).toBe('success');
+      const installed = await fse.readFile(file, 'utf8');
+      expect(installed.startsWith(`\uFEFF${model}`)).toBe(true);
+      const before = await fse.readFile(manifest, 'utf8');
+      const conflict = `\uFEFF${inline}`;
+      await fse.writeFile(file, conflict);
+
+      expect((await install('new-server'))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('would produce invalid TOML') });
+      expect(await fse.readFile(file, 'utf8')).toBe(conflict);
+      expect(await fse.readFile(manifest, 'utf8')).toBe(before);
+
+      await fse.writeFile(file, installed + '[mcp_servers.personal]\ncommand = "member-server"\n');
+      expect((await install('new-server'))[0].status).toBe('success');
+      const updated = await fse.readFile(file, 'utf8');
+      expect(updated.startsWith('\uFEFF')).toBe(true);
+      expect(parse(updated.slice(1))).toMatchObject({
+        model: 'member-model', mcp_servers: { 'team-mcp': { command: 'new-server' }, personal: { command: 'member-server' } },
+      });
+      expect(await fse.readFile(manifest, 'utf8')).not.toBe(before);
+    });
+
+    it.each(['config', 'manifest'])('keeps the existing config and ownership after a %s write failure, then retries', async (failure) => {
+      await fse.outputFile(file, model);
+      expect((await install('old-server'))[0].status).toBe('success');
+      const original = await fse.readFile(file, 'utf8');
+      const before = await fse.readFile(manifest, 'utf8');
+      const error = `simulated ${failure} write failure`;
+      const rename = fs.promises.rename;
+      const fsUtils = await import('../utils/fs.js');
+      const write = fsUtils.writeJsonAtomic;
+      const spy = failure === 'config'
+        ? vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+          if (to === file) throw new Error(error);
+          await rename(from, to);
+        })
+        : vi.spyOn(fsUtils, 'writeJsonAtomic').mockImplementation(async (target, ...args) => {
+          if (target === manifest) throw new Error(error);
+          await write(target, ...args);
+        });
+
+      expect((await install('new-server'))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining(error) });
+      spy.mockRestore();
+      expect(await fse.readFile(file, 'utf8')).toBe(original);
+      expect(await fse.readFile(manifest, 'utf8')).toBe(before);
+
+      expect((await install('new-server'))[0].status).toBe('success');
+      expect(parse(await fse.readFile(file, 'utf8'))).toMatchObject({
+        model: 'member-model', mcp_servers: { 'team-mcp': { command: 'new-server' } },
+      });
+      expect(await fse.readFile(manifest, 'utf8')).not.toBe(before);
+    });
+  });
+
   it('installs and removes Pi MCP with native transport and timeout units', async () => {
     const file = path.join(tmpDir, '.pi', 'agent', 'mcp.json');
     const acks = await runResponse({ cmds: [{
@@ -1139,6 +1223,25 @@ describe('local-agent: MCP install/uninstall commands', () => {
 
       expect(acks[0].status).toBe('success');
       expect(await fse.readFile(path.join(wsPath, '.git', 'info', 'exclude'), 'utf-8')).not.toMatch(/\.mcp\.json/);
+    });
+
+    it('does not migrate legacy Grok ownership or add a Git exclusion for an invalid edit', async () => {
+      const file = path.join(wsPath, '.grok', 'config.toml');
+      const original = 'model = "member-model"\nmcp_servers = { personal = { command = "member-server" } }\n';
+      await fse.outputFile(file, original);
+      const legacy = path.join(wsPath, '.teamai', 'managed-mcp.json');
+      await fse.outputJson(legacy, { 'grok:project': [{ name: 'clawpro', hash: 'previous', file }] });
+      const before = await fse.readFile(legacy, 'utf8');
+      const exclude = path.join(wsPath, '.git', 'info', 'exclude');
+      const excludeBefore = await fse.readFile(exclude, 'utf8');
+      const acks = await runResponse({
+        cmds: [{ id: 9114, type: 'install_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1', mcp_config: bearer }],
+      }, 'grok');
+
+      expect(acks[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('would produce invalid TOML') });
+      expect(await fse.readFile(file, 'utf8')).toBe(original);
+      expect(await fse.readFile(legacy, 'utf8')).toBe(before);
+      expect(await fse.readFile(exclude, 'utf8')).toBe(excludeBefore);
     });
 
     // Grok keeps its servers in a TOML table, which carries a credential the same way.

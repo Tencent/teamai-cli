@@ -4919,18 +4919,23 @@ async function moveOpencodeServersOut(
   return result || deleted;
 }
 
+/** Validate the entire MCP config without exposing parser excerpts (which can hold credentials). */
+export function isValidMcpToml(source: string): boolean {
+  try {
+    // Codex accepts a leading BOM; keep it in the original text for writes.
+    parseToml(withoutTomlBom(source));
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A Codex config.toml: null when absent, undefined when unreadable or invalid TOML. */
 async function readCodexConfig(file: string): Promise<string | null | undefined> {
-  try {
-    const source = await readFileIfExists(file);
+  const source = await readFileIfExists(file).catch(() => undefined);
 
-    // Codex accepts a leading BOM; keep it in the original text for writes.
-    if (source !== null) parseToml(withoutTomlBom(source));
-
-    return source;
-  } catch {
-    return undefined;
-  }
+  return source !== null && source !== undefined && !isValidMcpToml(source) ? undefined : source;
 }
 
 async function applyCodex(
@@ -5026,15 +5031,11 @@ async function applyCodex(
     plannedChanges.push({ tool: target.tool, server: name, action: 'removed' });
   }
 
-  if (dirty) {
-    try {
-      parseToml(withoutTomlBom(source));
-    } catch {
-      log.warn(`Editing ${target.file} would produce invalid TOML. Teamai left its MCP servers for ${target.tool} unchanged. `
-        + 'If mcp_servers is an inline table, expand it into [mcp_servers.<name>] tables and try again.');
+  if (dirty && !isValidMcpToml(source)) {
+    log.warn(`Editing ${target.file} would produce invalid TOML. Teamai left its MCP servers for ${target.tool} unchanged. `
+      + 'If mcp_servers is an inline table, expand it into [mcp_servers.<name>] tables and try again.');
 
-      return null;
-    }
+    return null;
   }
 
   nextRecords.push(...plannedRecords);
@@ -5054,12 +5055,16 @@ async function applyCodex(
   await writeCodexAtomic(target.file, source);
 
   if (!restoreConfigs.has(snapshotKey)) {
-    restoreConfigs.set(snapshotKey, previous === null
-      ? () => removeCreatedMcpFile(target.file)
-      : () => writeCodexAtomic(target.file, previous));
+    restoreConfigs.set(snapshotKey, () => restoreCodexConfig(target.file, previous));
   }
 
   return true;
+}
+
+/** Restore the original TOML bytes, or remove only the file the write created. */
+export async function restoreCodexConfig(file: string, previous: string | null): Promise<void> {
+  if (previous === null) await removeCreatedMcpFile(file);
+  else await writeCodexAtomic(file, previous);
 }
 
 /**

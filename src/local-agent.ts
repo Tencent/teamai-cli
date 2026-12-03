@@ -59,6 +59,8 @@ import {
   writeJsonDoc,
   withMcpLock,
   restoreMcpDoc,
+  restoreCodexConfig,
+  isValidMcpToml,
   writeCodexAtomic,
   spliceCodexBlock,
   codexServerNames,
@@ -5894,6 +5896,24 @@ async function leaveOtherMcpLocation(
   if (removed && fromTree) await deleteEmptiedMcpFile(other.file).catch(() => false);
 }
 
+async function prepareTomlMcpInstall(
+  format: 'codex' | 'grok', file: string, slug: string, def: McpServerDef,
+): Promise<{ previous: string | null; next: string; block: string }> {
+  const previous = await readFileIfExists(file);
+
+  if (previous !== null && !isValidMcpToml(previous)) throw new Error(`install_mcp: cannot parse ${file} as TOML`);
+
+  const block = renderTomlMcpBlock(format, def);
+  const next = spliceCodexBlock(previous ?? '', slug, block);
+
+  if (!isValidMcpToml(next)) {
+    throw new Error(`install_mcp: editing ${file} would produce invalid TOML. `
+      + 'If mcp_servers is an inline table, expand it into [mcp_servers.<name>] tables and install the server again.');
+  }
+
+  return { previous, next, block };
+}
+
 async function installMcpServer(
   config: LocalAgentConfig,
   command: LocalAgentCommand,
@@ -5952,6 +5972,11 @@ async function installMcpServer(
   const target = describeMcpLocation({ file: targetFile, projectKey: active?.projectKey });
   const fileOf = (record: ManagedMcpRecord): string => recordedFileOf({ ...place, file: targetFile, mappedFile }, record);
 
+  // Loading project ownership can migrate legacy records. Validate the edit before even that write.
+  const edit = isTomlMcp(format)
+    ? { kind: 'toml' as const, ...await prepareTomlMcpInstall(format, targetFile, slug, def) }
+    : { kind: 'json' as const, format };
+
   const { resolveDataHomeForScope } = await import('./config.js');
   const dataHome = await resolveDataHomeForScope(projectScope ? 'project' : 'user', projectScope ? workspacePath : undefined);
   const { manifestPath, manifest, save } = await loadLocalAgentMcpManifest(localConfig, dataHome);
@@ -5993,45 +6018,56 @@ async function installMcpServer(
   }));
 
   const owned = candidates.filter((_, i) => inTarget[i]);
-  const ownedNames = new Set(owned.map((r: ManagedMcpRecord) => r.name));
+  const ownedRecord = owned.find((r) => r.name === slug);
   const otherKey = other ? mcpManifestKey(other) : undefined;
 
   const movedFrom = candidates.find((r: ManagedMcpRecord, i) => r.name === slug && !inTarget[i])
     ?? (otherKey ? manifest[otherKey]?.find((r) => r.name === slug) : undefined);
+
+  const previousRecord = ownedRecord ?? movedFrom;
 
   // A record that does not parse may name the entry already there: incomplete ownership never makes it teamai's to
   // overwrite (`mcpOwnersOf`).
   const unreadableRecord = elsewhere.unreadable.length === 0 ? ''
     : '; an ownership record could not be read, so repair it if that server is teamai\'s';
 
-  if (isTomlMcp(format)) {
-    const block = renderTomlMcpBlock(format, def);
+  if (edit.kind === 'toml') {
+    const { block, previous, next } = edit;
     const hash = entryHash(block);
-    let source = (await readFileIfExists(targetFile)) ?? '';
-    const present = new Set(codexServerNames(source));
 
-    if (present.has(slug) && !ownedNames.has(slug)) {
+    if (codexServerNames(previous ?? '').includes(slug) && !ownedRecord) {
       throw new Error(`install_mcp: server "${slug}" exists in ${tool} config and is not managed by teamai${unreadableRecord}`);
     }
 
-    // A TOML entry carries a credential as a JSON one does, so the same Git protection applies, in the same order (#882).
     const inTree = projectScope && !active?.projectKey;
-
-    // Check Git without changing it until ownership is persisted, as the JSON branch does below.
     const credential = inTree && await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def, true);
     const record: ManagedMcpRecord = { name: slug, hash, file: targetFile };
+    const provisional = credential && !previousRecord;
 
     if (projectScope) record.resolved = credential;
 
-    updateManifestRecord(manifest, manifestKey, record);
-    await save();
+    // Keep an existing record until the config write succeeds. A new credential
+    // install still records ownership before adding a Git exclusion (#882).
+    if (provisional) {
+      updateManifestRecord(manifest, manifestKey, record);
+      await save();
+    }
 
-    if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def);
+    if (credential) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def);
+    await writeCodexAtomic(targetFile, next);
 
-    source = spliceCodexBlock(source, slug, block);
-    await writeCodexAtomic(targetFile, source);
+    if (!provisional) {
+      updateManifestRecord(manifest, manifestKey, record);
+
+      try {
+        await save();
+      } catch (error) {
+        await restoreFailedMcpInstall(targetFile, manifestPath, messageOf(error), () => restoreCodexConfig(targetFile, previous));
+        throw error;
+      }
+    }
   } else {
-    const entry = renderJsonEntry(format, def);
+    const entry = renderJsonEntry(edit.format, def);
     const serverKey = active ? mcpKeyOf(active) : place.key;
     const hash = entryHash(entry);
     const valueHash = format === 'muse' ? museEntryHash(entry) : undefined;
@@ -6052,8 +6088,6 @@ async function installMcpServer(
     // Check Git without changing it until ownership is persisted. Recheck protection before writing the credential (#882).
     // A local scope is outside the working tree: no git exclusion applies to it.
     const credential = projectScope && !active?.projectKey && await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, entry, true);
-    // A record of this server in the file CodeBuddy no longer reads is existing ownership too (#993).
-    const previousRecord = owned.find((record) => record.name === slug) ?? movedFrom;
 
     const ownership = (bare?: boolean): ManagedMcpRecord => {
       const record: ManagedMcpRecord = { name: slug, hash };
@@ -6095,17 +6129,7 @@ async function installMcpServer(
       try {
         await save();
       } catch (error) {
-        if (previousRecord) {
-          try {
-            await restoreMcpDoc(targetFile, doc);
-          } catch (restoreError) {
-            throw new Error(
-              `install_mcp: ownership write failed (${error instanceof Error ? error.message : String(error)}), and restoring ${targetFile} failed `
-              + `(${restoreError instanceof Error ? restoreError.message : String(restoreError)}). The config may not match ${manifestPath}. Repair the config and ownership record after fixing both write errors, then install the server again.`,
-              { cause: restoreError },
-            );
-          }
-        }
+        if (previousRecord) await restoreFailedMcpInstall(targetFile, manifestPath, messageOf(error), () => restoreMcpDoc(targetFile, doc));
 
         throw error;
       }
@@ -6131,6 +6155,18 @@ async function installMcpServer(
   log.debug(`local-agent: installed MCP server "${slug}" for ${tool} (scope=${scope})`);
 
   return command.version;
+}
+
+async function restoreFailedMcpInstall(file: string, manifestPath: string, writeFailure: string, restore: () => Promise<void>): Promise<void> {
+  try {
+    await restore();
+  } catch (restoreError) {
+    throw new Error(
+      `install_mcp: ownership write failed (${writeFailure}), and restoring ${file} failed `
+      + `(${messageOf(restoreError)}). The config may not match ${manifestPath}. Repair the config and ownership record after fixing both write errors, then install the server again.`,
+      { cause: restoreError },
+    );
+  }
 }
 
 /**
