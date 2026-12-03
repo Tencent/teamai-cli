@@ -6009,6 +6009,7 @@ async function installMcpServer(
     if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def, true);
     updateManifestRecord(manifest, manifestKey, { name: slug, hash, file: targetFile });
     await save();
+
     if (inTree) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def);
 
     source = spliceCodexBlock(source, slug, block);

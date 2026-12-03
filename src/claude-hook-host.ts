@@ -131,8 +131,8 @@ const GrokRunsEntrySchema = z.object({
  * Every check of what Grok runs goes through this one predicate; the shell guard runs the same logic from
  * GROK_COPY_CHECK, and claude-hook-host.test.ts runs both.
  */
-export function grokRunsEntries(data: unknown): Array<[string, string, string]> {
-  const file = z.object({ hooks: z.record(z.string(), z.unknown()).optional() }).safeParse(data);
+export function grokRunsEntries(data: JsonValue): Array<[string, string, string]> {
+  const file = z.object({ hooks: z.record(z.string(), JsonValueSchema).optional() }).safeParse(data);
 
   if (!file.success || file.data.hooks === undefined) return [];
 

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { parse as parseToml } from 'smol-toml';
+import { parse as parseToml, type TomlTableWithoutBigInt, type TomlValueWithoutBigInt } from 'smol-toml';
 import { z } from 'zod';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { writeFileAtomic } from './utils/fs.js';
@@ -338,42 +338,54 @@ function ensureDefault(source: string, id: string): string {
   return source.trim() === '' ? block : `${source.replace(/\s*$/, '\n\n')}${block}`;
 }
 
-type TomlTable = Record<string, unknown>;
+const TomlTableSchema = z.record(z.string(), z.custom<TomlValueWithoutBigInt>());
 
-function isTable(value: unknown): value is TomlTable {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+/** The table `parseToml` returned for `value`, or undefined when that value is not a table. */
+function tomlTable(value: TomlValueWithoutBigInt | undefined): TomlTableWithoutBigInt | undefined {
+  if (value === undefined || Array.isArray(value) || !TomlTableSchema.safeParse(value).success) return undefined;
+
+  // SAFETY: TomlTableSchema accepted this parsed TOML value, and it is not an array, so it is the table parseToml returned.
+  return value as TomlTableWithoutBigInt;
 }
 
 /**
  * A parsed config without the model tables teamai may write and the default it may set. Undefined when the text is
  * not valid TOML, which the merged config's own check reports.
  */
-function memberSettingsOf(raw: string, teamai: ReadonlySet<string>): TomlTable | undefined {
-  let doc: TomlTable;
+function memberSettingsOf(raw: string, teamai: ReadonlySet<string>): TomlTableWithoutBigInt | undefined {
+  let doc: TomlTableWithoutBigInt;
 
   try {
-    doc = parseToml(raw) as TomlTable;
+    doc = parseToml(raw);
   } catch {
     return undefined;
   }
 
-  const models = doc.model;
+  const models = tomlTable(doc.model);
 
-  if (isTable(models)) {
+  if (models !== undefined) {
     for (const [id, table] of Object.entries(models)) {
-      if (!isTable(table)) continue;
+      const fields = tomlTable(table);
 
-      if (teamai.has(id)) for (const key of Object.keys(GrokModelSchema.shape)) delete table[key];
-      if (Object.keys(table).length === 0) delete models[id];
+      if (fields === undefined) continue;
+
+      if (teamai.has(id)) {
+        for (const key of Object.keys(GrokModelSchema.shape)) delete fields[key];
+      }
+
+      if (Object.keys(fields).length === 0) delete models[id];
     }
 
     if (Object.keys(models).length === 0) delete doc.model;
   }
 
-  const settings = doc.models;
+  const settings = tomlTable(doc.models);
 
-  if (isTable(settings)) {
-    if (typeof settings.default !== 'string' || teamai.has(settings.default)) delete settings.default;
+  if (settings !== undefined) {
+    const selected = z.string().safeParse(settings.default);
+
+    if (!selected.success || teamai.has(selected.data)) delete settings.default;
+
     if (Object.keys(settings).length === 0) delete doc.models;
   }
 
