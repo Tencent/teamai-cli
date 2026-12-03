@@ -4109,6 +4109,72 @@ servers:
     expect(await fse.pathExists(lock)).toBe(false);
   });
 
+  it.each([false, true])('serializes Grok model delivery and MCP reconciliation (failed model commit: %s)', async (failCommit) => {
+    const { reconcileGrokModels } = await import('../local-agent.js');
+    const grokHome = path.join(homeDir, '.grok');
+    const file = path.join(grokHome, 'config.toml');
+    const lock = path.join(homeDir, '.teamai', '.mcp-lock');
+    const original = '[session]\nauto_compact = true\n';
+    await fse.ensureDir(path.join(grokHome, 'skills'));
+    await fse.writeFile(file, original);
+    await writeMcpYaml('servers:\n  - name: shared\n    transport: stdio\n    command: shared-server\n    tools: [grok]\n');
+    const grokConfig = { ...teamConfig, toolPaths: { ...teamConfig.toolPaths, grok: {
+      skills: '.grok/skills', mcp: '.grok/config.toml', mcpProject: '.grok/config.toml',
+    } } } as TeamaiConfig;
+
+    let enterCommit!: () => void;
+    let finishCommit!: () => void;
+    const committing = new Promise<void>((resolve) => { enterCommit = resolve; });
+    const commitGate = new Promise<void>((resolve) => { finishCommit = resolve; });
+    const delivery = reconcileGrokModels([{
+      provider: 'team', model_id: 'team-model', name: 'Team Model',
+      base_url: 'https://proxy.example.com/v1', api_key: 'test-key',
+    }], false, undefined, file, async () => {
+      enterCommit();
+      await commitGate;
+      if (failCommit) throw new Error('model manifest write failed');
+    });
+    const deliveryResult = failCommit
+      ? expect(delivery).rejects.toThrow(/model manifest write failed.*restored/)
+      : expect(delivery).resolves.toMatchObject({ version: 1 });
+    let mcp: ReturnType<typeof reconcileMcpForConfig> | undefined;
+
+    try {
+      await Promise.race([committing, deliveryResult]);
+      expect(await fse.pathExists(lock)).toBe(true);
+
+      // Start MCP while the model transaction is still open, and observe its first attempt at the same lock.
+      let tryLock!: () => void;
+      const trying = new Promise<void>((resolve) => { tryLock = resolve; });
+      const link = fse.link.bind(fse);
+      const observe = vi.spyOn(fse, 'link').mockImplementation(async (from, to) => {
+        try {
+          await link(from, to);
+        } finally {
+          if (String(to) === lock) tryLock();
+        }
+      });
+
+      try {
+        mcp = reconcileMcpForConfig(grokConfig, localConfig);
+        await Promise.race([trying, mcp]);
+        expect(await fse.readFile(file, 'utf8')).not.toContain('shared-server');
+      } finally {
+        observe.mockRestore();
+      }
+    } finally {
+      finishCommit();
+      await Promise.all([deliveryResult, mcp]);
+    }
+
+    const config = parseToml(await fse.readFile(file, 'utf8'));
+    expect(config.session).toEqual({ auto_compact: true });
+    expect(config.mcp_servers).toMatchObject({ shared: { command: 'shared-server' } });
+    if (failCommit) expect(config.model).toBeUndefined();
+    else expect(config.model).toHaveProperty('team-model');
+    expect(await fse.pathExists(lock)).toBe(false);
+  });
+
   it.each([[false, false], [true, false], [true, true]])('concurrent reconcile keeps configs and ownership, local scopes=%s, failed save=%s', async (localScopes, failedSave) => {
     const { managedMcpManifestPath } = await import('../types.js');
     const sharedDataHome = path.join(tmpDir, 'cc-partition');

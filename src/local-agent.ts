@@ -5081,28 +5081,30 @@ async function removeWorkspaceModels(): Promise<string[]> {
     if (record.agent !== 'grok') continue;
 
     try {
-      const source = await readFileSafe(file);
+      await withMcpLock(async () => {
+        const source = await readFileSafe(file);
 
-      if (source === null) continue;
-      const current = grokModelsIn(source);
-      let next = source;
+        if (source === null) return;
+        const current = grokModelsIn(source);
+        let next = source;
 
-      for (const [id, entry] of Object.entries(record.entries)) {
-        const value = current.get(id);
+        for (const [id, entry] of Object.entries(record.entries)) {
+          const value = current.get(id);
 
-        if (!value || modelHash(value) !== entry.hash) continue;
+          if (!value || modelHash(value) !== entry.hash) continue;
 
-        // A setting a member added under the table is not teamai's to take: the file keeps its record.
-        if (!removalKeepsMemberSettings(next, [id])) {
-          log.warn(`Could not remove teamai's model "${id}" from ${file}: its table holds a setting teamai does not manage.`);
-          left.push(file);
-          continue;
+          // A setting a member added under the table is not teamai's to take: the file keeps its record.
+          if (!removalKeepsMemberSettings(next, [id])) {
+            log.warn(`Could not remove teamai's model "${id}" from ${file}: its table holds a setting teamai does not manage.`);
+            left.push(file);
+            continue;
+          }
+
+          next = removeGrokModel(next, id);
         }
 
-        next = removeGrokModel(next, id);
-      }
-
-      if (next !== source) await writeFileAtomic(file, next);
+        if (next !== source) await writeFileAtomic(file, next);
+      });
     } catch (e) {
       left.push(file);
       log.warn(`Could not remove teamai's models from ${file}: ${messageOf(e)}`);
@@ -9406,6 +9408,18 @@ function grokFileEntries(raw: string): Map<string, ModelFileEntry> {
 }
 
 export async function reconcileGrokModels(
+  models: readonly DeliveredModel[],
+  fullSnapshot: boolean,
+  previous: ModelDeliveryRecord | undefined,
+  file: string,
+  commit?: ModelDeliveryCommit,
+): Promise<ModelDeliveryRecord> {
+  // MCP rewrites the same TOML file. Even a failed model commit must finish
+  // restoring its snapshot before another writer can read or change the file.
+  return withMcpLock(() => reconcileGrokModelsLocked(models, fullSnapshot, previous, file, commit));
+}
+
+async function reconcileGrokModelsLocked(
   models: readonly DeliveredModel[],
   fullSnapshot: boolean,
   previous: ModelDeliveryRecord | undefined,

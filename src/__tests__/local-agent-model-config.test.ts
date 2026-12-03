@@ -104,6 +104,17 @@ function stubSync(command: Record<string, unknown>) {
   return acks;
 }
 
+function observeMcpLockAtWrites(file: string, lock: string): boolean[] {
+  const rename = fse.rename.bind(fse);
+  const heldAtWrite: boolean[] = [];
+  vi.spyOn(fse, 'rename').mockImplementation(async (from, to) => {
+    if (String(to) === file) heldAtWrite.push(await fse.pathExists(lock));
+    await rename(from, to);
+  });
+
+  return heldAtWrite;
+}
+
 const deliveredModel = {
   provider: 'tokenhub',
   model_id: 'deepseek-v3-0324',
@@ -556,7 +567,7 @@ describe('local-agent: apply_model_config', () => {
     expect(acks[0]?.status).toBe('success');
   });
 
-  it('remove-http takes delivered Grok models out of their recorded config', async () => {
+  it('remove-http removes delivered Grok models under the MCP lock without changing MCP servers', async () => {
     const workspace = path.join(home, 'project');
     await fse.ensureDir(workspace);
     const configPath = path.join(home, '.teamai/local-agent/config.json');
@@ -568,14 +579,21 @@ describe('local-agent: apply_model_config', () => {
     await reportAndSyncLocalAgent({ cwd: workspace, tool: 'grok', status: 'running' });
     const file = path.join(workspace, '.grok/config.toml');
     expect(grokModelsIn(await fse.readFile(file, 'utf8')).size).toBe(1);
+    const mcp = '\n[mcp_servers.shared]\ncommand = "shared-server"\n';
+    await fse.appendFile(file, mcp);
+    const lock = path.join(home, '.teamai', '.mcp-lock');
+    const heldAtWrite = observeMcpLockAtWrites(file, lock);
 
     process.exitCode = undefined;
     await removeLocalAgentHttp();
 
     expect(process.exitCode).toBeUndefined();
+    expect(heldAtWrite).toEqual([true]);
+    expect(await fse.pathExists(lock)).toBe(false);
     const cleaned = await fse.readFile(file, 'utf8');
     expect(grokModelsIn(cleaned).size).toBe(0);
     expect(cleaned).not.toContain(`default = ${JSON.stringify(deliveredModel.model_id)}`);
+    expect(cleaned).toContain(mcp.trim());
     expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(false);
   });
 
@@ -2097,16 +2115,20 @@ describe('model delivery transaction', () => {
     expect(cleaned).not.toContain('default = "a"');
   });
 
-  it('restores a Grok config when the record commit fails', async () => {
+  it('keeps the MCP lock through a Grok config write and rollback', async () => {
     const file = path.join(root, '.grok', 'config.toml');
     const original = '# member config\n[session]\nauto_compact = true\n';
 
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, original);
+    const lock = path.join(home, '.teamai', '.mcp-lock');
+    const heldAtWrite = observeMcpLockAtWrites(file, lock);
 
     await expect(localAgent.reconcileGrokModels([model('a')], false, undefined, file, async () => {
       throw new Error('manifest write failed');
     })).rejects.toThrow(/manifest write failed.*restored/);
+    expect(heldAtWrite).toEqual([true, true]);
+    expect(await fse.pathExists(lock)).toBe(false);
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
   });
 
