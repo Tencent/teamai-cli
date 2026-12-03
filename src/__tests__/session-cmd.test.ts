@@ -500,6 +500,15 @@ describe('session push --all', () => {
     );
   }
 
+  it.each(['', '  '])('refuses a blank --session id (%j) before listing a batch', async (id) => {
+    const adapter = fakeAdapter(manySessions(2));
+    await runSession('push', '--source', 'fakeplat', '--session', id, '--repo-root', repoRoot, '--dry-run');
+
+    expect(process.exitCode).toBe(1);
+    expect(errored.join(' ')).toContain('--session requires a non-empty session id');
+    expect(adapter.listConversations).not.toHaveBeenCalled();
+  });
+
   it.each(['2junk', '0', '9007199254740992'])('rejects an invalid push limit %s before reading sessions', async (limit) => {
     const adapter = fakeAdapter(manySessions(2));
 
