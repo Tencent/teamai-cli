@@ -466,7 +466,7 @@ export class AgentsHandler extends ResourceHandler {
       const files = await listFiles(agentsDir);
 
       for (const file of files) {
-        const stem = agentStemFromFilename(file);
+        const stem = agentStemFromFilename(file, agentFormatOf(tool));
 
         if (stem === null) continue;
 
@@ -1037,7 +1037,7 @@ export class AgentsHandler extends ResourceHandler {
         // `.toml`, `.json` or `.agent.md` beside it is the member's own file
         // and not ours to delete (#624 review).
         if (!isLegacyAgent(agentItem)) {
-          await removeStaleAgentSiblings(destDir, item.name, render.ext, ledger, origin);
+          await removeStaleAgentSiblings(destDir, item.name, render.ext, ledger, origin, agentFormatOf(tool));
         }
 
         await writeFile(dest, render.content);
@@ -1076,7 +1076,7 @@ export class AgentsHandler extends ResourceHandler {
       for (const file of await listFiles(dir)) {
         const copy = path.join(dir, file);
 
-        if (agentStemFromFilename(file) === item.name && await recordedUnchanged(ledger.previous, copy)) {
+        if (agentStemFromFilename(file, format) === item.name && await recordedUnchanged(ledger.previous, copy)) {
           ledger.recorder?.report('agents', copy);
         }
       }
@@ -2647,10 +2647,10 @@ function warnLegacyAlias(item: ResourceItem, content: string, aliases: ModelAlia
  * teamai's (#993). A same-stem file of the member's stays, named.
  */
 async function removeStaleAgentSiblings(
-  agentsDir: string, stem: string, targetExt: string, ledger: DeliveryLedger | undefined, origin: CopyOrigin | undefined,
+  agentsDir: string, stem: string, targetExt: string, ledger: DeliveryLedger | undefined, origin: CopyOrigin | undefined, format: AgentTool['format'] | undefined,
 ): Promise<void> {
   for (const file of await listFiles(agentsDir)) {
-    if (agentStemFromFilename(file) !== stem || file === `${stem}${targetExt}`) continue;
+    if (agentStemFromFilename(file, format) !== stem || file === `${stem}${targetExt}`) continue;
     const sibling = path.join(agentsDir, file);
     const removal = await judgeRemoval(ledger?.previous, sibling, origin, ledger?.otherRecords);
 

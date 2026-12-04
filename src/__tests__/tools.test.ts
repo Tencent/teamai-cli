@@ -50,7 +50,7 @@ describe('ToolId', () => {
 
   // KNOWN_AGENTS.skillsPath is also the no-config project root (project-agent-root.ts),
   // so these keep their project path; home detection reads TOOLS[tool].home instead.
-  const PROJECT_SKILLS_PATH: ToolId[] = ['omp', 'opencode', 'pi'];
+  const PROJECT_SKILLS_PATH: ToolId[] = ['mimocode', 'omp', 'opencode', 'pi'];
 
   it('gives each built-in tool the user skills path KNOWN_AGENTS reports, apart from the project-path ones', () => {
     const disagreements = TOOL_IDS.flatMap((tool) => {

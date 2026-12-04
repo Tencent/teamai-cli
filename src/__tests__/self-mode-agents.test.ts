@@ -93,7 +93,16 @@ describe('detectHomeInstalledAgents', () => {
     expect(await detectHomeInstalledAgents(['cursor'])).toEqual(['cursor']);
   });
 
-  it('SELF_MODE_AGENT_CHOICES includes Pi, Copilot, JoyCode, Muse Code and Antigravity CLI among the common coding agents', () => {
+  it.each([
+    ['MIMOCODE_HOME', ['mimo-state', 'config']],
+    ['XDG_CONFIG_HOME', ['mimo-state', 'mimocode']],
+  ] as const)('auto-detects Xiaomi MiMo via %s', async (variable, segments) => {
+    vi.stubEnv(variable, path.join(home, segments[0]));
+    await fse.ensureDir(path.join(home, ...segments));
+    expect(await detectHomeInstalledAgents(['mimocode'])).toEqual(['mimocode']);
+  });
+
+  it('keeps the common coding tools in picker order', () => {
     expect([...SELF_MODE_AGENT_CHOICES]).toEqual([
       'claude',
       'codex',
@@ -105,6 +114,7 @@ describe('detectHomeInstalledAgents', () => {
       'workbuddy',
       'muse',
       'agy',
+      'mimocode',
     ]);
   });
 });

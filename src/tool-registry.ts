@@ -132,6 +132,7 @@ export function homeVariables(tool: ToolId): readonly string[] {
   return (home.moves?.by ?? []).flatMap((move): string[] => {
     switch (move.kind) {
       case 'env':
+      case 'absolute-env-child':
         return [move.name];
       case 'qoder-home':
         return ['QODER_CONFIG_DIR', 'QODER_CLI_HOME'];

@@ -644,6 +644,20 @@ const COMPLETE_ROWS: readonly MatrixRow[] = [
     writtenBy: 'claude',
   },
   {
+    tool: 'mimocode', scope: 'user',
+    channel: 'none',
+    existingDirs: ['~/.config/mimocode'],
+    installed: { probe: '~/.config/mimocode', met: true },
+    source: 'TeamAI does not write user MCP configuration for MiMoCode',
+  },
+  {
+    tool: 'mimocode', scope: 'project',
+    channel: 'none',
+    existingDirs: ['~/.config/mimocode'],
+    installed: { probe: '~/.config/mimocode', met: true },
+    source: 'TeamAI does not write project MCP configuration for MiMoCode',
+  },
+  {
     tool: 'trae', scope: 'user',
     channel: 'none',
     existingDirs: ['~/.trae'],

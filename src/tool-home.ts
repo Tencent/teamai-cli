@@ -141,6 +141,12 @@ function moveOf(move: HomeMove, host: Host): EnvToolHome | null {
       return value ? { dir: absoluteOn(value, host), variable: move.name, kind: 'own' } : null;
     }
 
+    case 'absolute-env-child': {
+      const dir = absoluteEnv(host, move.name);
+
+      return dir === null ? null : { dir: host.path.join(dir, move.child), variable: move.name, kind: 'own' };
+    }
+
     case 'qoder-home':
       return qoderHome(host);
     case 'qoder-cn-home':

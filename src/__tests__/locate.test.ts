@@ -152,7 +152,7 @@ describe('envToolHome', () => {
   type MoveCase = { tool: ToolId; env: Record<string, string>; dir: string | null };
   const cases: MoveCase[] = Object.keys(TOOLS).filter(isToolId).flatMap<MoveCase>((tool) => {
     const { home } = TOOLS[tool];
-    return 'moves' in home ? home.moves.by.flatMap<MoveCase>((move) => {
+    return 'moves' in home ? home.moves.by.flatMap<MoveCase>((move): MoveCase[] => {
       switch (move.kind) {
         case 'env':
           return [
@@ -174,6 +174,11 @@ describe('envToolHome', () => {
             { tool, env: { QODERCN_CONFIG_DIR: '/abs/home', QODERCN_CLI_HOME: '/abs/cli' }, dir: '/abs/home' },
             { tool, env: { QODERCN_CONFIG_DIR: ' ', QODERCN_CLI_HOME: '/abs/cli' }, dir: '/abs/cli/.qoder-cn' },
             { tool, env: { QODERCN_CONFIG_DIR: ' ', QODERCN_CLI_HOME: ' ' }, dir: null },
+          ];
+        case 'absolute-env-child':
+          return [
+            { tool, env: { [move.name]: 'rel/home' }, dir: null },
+            { tool, env: { [move.name]: '/abs/home', XDG_CONFIG_HOME: '/xdg' }, dir: `/abs/home/${move.child}` },
           ];
         case 'xdg':
           return [
