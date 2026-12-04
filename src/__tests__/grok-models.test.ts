@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { grokBackend, grokModelOf, readGrokConfig, setGrokDefault, spliceGrokModel } from '../grok-models.js';
+import { grokBackend, grokModelOf, isGrokModelKey, readGrokConfig, setGrokDefault, spliceGrokModel } from '../grok-models.js';
 
 const team = grokModelOf({
   provider: 'openai',
@@ -11,6 +11,11 @@ const team = grokModelOf({
 });
 
 describe('grok model delivery', () => {
+  it.each(['a]b', 'a[b', 'a[]b'])('refuses the model id %s, whose brackets the table matcher cannot find again', (id) => {
+    expect(isGrokModelKey(id)).toBe(false);
+    expect(isGrokModelKey('team/default')).toBe(true);
+  });
+
   it('maps a provider name onto Grok\'s api_backend', () => {
     expect(grokBackend('anthropic')).toBe('messages');
     expect(grokBackend('openai-responses')).toBe('responses');

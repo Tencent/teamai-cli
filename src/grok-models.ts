@@ -75,7 +75,7 @@ export function isGrokModelKey(id: string): boolean {
   for (let i = 0; i < id.length; i++) {
     const code = id.charCodeAt(i);
 
-    if (code <= 0x1f || code === 0x7f || code === 0x22 || code === 0x5c) return false;
+    if (code <= 0x1f || code === 0x7f || code === 0x22 || code === 0x5b || code === 0x5c || code === 0x5d) return false;
   }
 
   return true;
