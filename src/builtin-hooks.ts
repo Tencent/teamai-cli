@@ -605,7 +605,7 @@ function renderBuiltinDefs(tool: string, specs: BuiltinHookSpec[], form: Builtin
   const base = baseToolOf(tool);
   // ZCode renders per-event timeouts from the ZCODE_TIMEOUT_MS table in its own
   // writer (toZcodeEntry), so def.timeout stays unset for it.
-  const withTimeout = base === 'cursor' || base === 'copilot' || base === 'workbuddy' || base === 'codebuddy' || base === 'joycode' || isCodexTool(tool);
+  const withTimeout = base === 'cursor' || base === 'copilot' || base === 'workbuddy' || base === 'codebuddy' || base === 'joycode' || base === 'grok' || isCodexTool(tool);
 
   const buildCommand = base === 'zcode'
     ? getRawDispatchCommand

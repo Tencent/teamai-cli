@@ -1343,6 +1343,8 @@ export function renderForTool(spec: AgentSpec, tool: ToolName, resolved?: Resolv
       return renderForWorkbuddy(target);
     case 'muse': return renderForMuse(target);
     case 'agy': return renderForAgy(spec, resolved);
+    case 'grok':
+      return { ext, content: renderMarkdownAgent(target, toolExtrasFor(spec, tool), fields) };
     case 'trae':
     case 'trae-cn':
       return { ext, content: renderForTrae(spec, tool, resolved, scope) };
@@ -1405,6 +1407,8 @@ function reverseByParser(tool: ToolName, filePath: string, content: string): Rev
       return reverseFromMuse(filePath, content);
     case 'agy':
       return reverseFromAgy(filePath, content);
+    case 'grok':
+      return reverseFromClaude(filePath, content);
     case 'trae':
     case 'trae-cn':
       return reverseFromTrae(filePath, content);
