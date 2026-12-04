@@ -222,13 +222,14 @@ describe('issue #85 remaining scope-isolation gaps (e2e)', () => {
       // One Stop entry runs the team command. Claude's other-host skip quotes that
       // same command so Grok can match it, so the marker text occurs twice inside
       // that one entry. Counting the text would report a duplicate that was never written.
-      for (const [file, settings] of files.map((file, index) => [file, before[index]] as const)) {
+      for (const [file, settings] of files.map((hookFile, index) => [hookFile, before[index]] as const)) {
         const parsed = JSON.parse(settings) as { hooks?: { Stop?: Array<{ hooks?: Array<{ command?: string }> }> } };
         const commands = (parsed.hooks?.Stop ?? []).flatMap((entry) => entry.hooks ?? []).map((hook) => hook.command ?? '');
-        expect(commands.filter((hook) => hook.includes(marker)), file).toEqual([
+        const matching = commands.filter((hook) => hook.includes(marker));
+        expect(matching, file).toEqual([
           file.includes('.claude') ? `${claudeHookOtherHostSkip('Stop', undefined, command)}${command}` : expect.stringContaining(command),
         ]);
-        expect(commands.filter((hook) => hook.includes(marker))[0].split(marker), file).toHaveLength(file.includes('.claude') ? 3 : 2);
+        expect(matching[0].split(marker), file).toHaveLength(file.includes('.claude') ? 3 : 2);
       }
 
       const res = await runCLI(['hooks', 'inject'], { HOME: homeDir }, projectRoot);
