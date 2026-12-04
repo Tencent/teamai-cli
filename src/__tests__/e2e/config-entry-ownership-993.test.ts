@@ -207,8 +207,9 @@ describe('ownership of unrecorded MCP servers and hook entries (#993 bug 12)', (
     removeMcpManifests();
     t.publish({ 'mcp/mcp.yaml': 'servers: []\n' }, 'drop');
     const preview = pull(pulled, '--dry-run');
+    // A dry run does not fetch, so it still sees the server the clone has and would record the copy.
     expect(preview.output).toContain(
-      `Would remove MCP server plain-api from ${path.join(pulled, '.mcp.json')}: it equals a server the team has removed.`,
+      `Would record MCP server plain-api in ${path.join(pulled, '.mcp.json')} as teamai's: it already holds the team's plain-api.`,
     );
     expect(mcpServer(pulled, 'plain-api')).toEqual({ type: 'http', url: 'https://team.example.com/v1' });
     pull(pulled);
