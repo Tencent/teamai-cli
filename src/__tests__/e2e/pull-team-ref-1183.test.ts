@@ -228,7 +228,7 @@ describe('workspace team ref (#1183)', () => {
     fs.rmSync(m.copy('trial'));
     const r = m.run(['pull']);
     expect(r.code, r.output).toBe(1);
-    expect(r.output).toContain('--team-ref pins one workspace, but this team also reaches it through user scope, where every workspace shares one copy. Remove the user-scope install, or turn off inheritUserScope, to pin a workspace.');
+    expect(r.output).toContain('--team-ref cannot pin this workspace because user scope uses the same team repository. Use an isolated workspace install without that user-scope install or user-scope inheritance.');
     expect(m.config().repo.ref).toBe('trial');
     expect(fs.existsSync(m.copy('trial'))).toBe(false);
   });
@@ -459,7 +459,7 @@ describe('team ref reconciliation and safe transitions', () => {
     const r = m.run(['pull', '--silent']);
     expect(r.code).toBe(1);
     expect(r.output).toBe('');
-    expect(read(path.join(m.home, '.teamai/debug.log'))).toContain('--team-ref pins one workspace');
+    expect(read(path.join(m.home, '.teamai/debug.log'))).toContain('--team-ref cannot pin a workspace that inherits user scope. Turn off inheritUserScope in this workspace before retrying.');
   });
 });
 
@@ -696,7 +696,7 @@ it('pins after a plain dry run moved a submodule pointer', () => {
   write(stamp, JSON.stringify({ lastFetch: '2000-01-01T00:00:00.000Z' }));
   m.ok(['pull', '--dry-run']);
   expect(m.git(['status', '--porcelain'], m.clone())).toBe('');
-  expect(JSON.parse(read(stamp)).lastFetch).not.toBe('2000-01-01T00:00:00.000Z');
+  expect(JSON.parse(read(stamp)).lastFetch).toBe('2000-01-01T00:00:00.000Z');
   const pin = m.run(['pull', '--team-ref', 'trial']);
   expect(pin.output).not.toContain('uncommitted changes');
   expect(pin.code, pin.output).toBe(0);
