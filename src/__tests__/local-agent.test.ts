@@ -85,6 +85,55 @@ function enrolled(...dirs: string[]): Record<string, unknown> {
 describe('local-agent: Knot A2A control', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it.skipIf(process.platform === 'win32')('runs the Knot installer with the worker runtime on PATH', async () => {
+    const bin = path.join(tmpDir, 'bin');
+    await fse.outputFile(
+      path.join(bin, 'knot-runtime-fixture'),
+      '#!/bin/sh\n[ "$KNOT_JWT_TOKEN" = "fixture-credential" ] && [ "$CLAWPRO_A2A_KNOT_APPROVED_BOT_ID" = "fixture-bot" ]\n',
+      { mode: 0o700 },
+    );
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('KNOT_JWT_TOKEN', 'fixture-credential');
+    const { execPluginCommand } = await import('../local-agent.js');
+
+    await expect(execPluginCommand('knot-runtime-fixture', 5_000, {
+      knotRuntime: { agentId: 'fixture-bot', workspace: tmpDir },
+    })).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('registers Knot before selecting a project and pins the reported device scope', async () => {
+    const workspace = path.join(tmpDir, 'knot');
+    const bin = path.join(tmpDir, 'bin');
+    await fse.ensureDir(workspace);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "knot-cli v0.37.4\\n"\n', { mode: 0o700 });
+    await setupConfig({}, 'sk-existing-other-runtime', 'https://control.example.com');
+    const configPath = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configPath, { ...await fse.readJson(configPath), agentTokens: { knot: 'sk-new-knot' } });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', '1234567890abcdef');
+    vi.stubEnv('CLAWPRO_A2A_KNOT_APPROVED_BOT_ID', undefined);
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({}, { status: 403 }))
+      .mockResolvedValue(Response.json({ ok: true, instance_id: 'local-knot-abcdef' }));
+    const { loadLocalAgentConfig, runKnotA2aControl } = await import('../local-agent.js');
+
+    expect(await runKnotA2aControl(workspace, true, 'new-knot-bot')).toBe(false);
+    expect((await loadLocalAgentConfig())?.knotRuntime).toBeUndefined();
+    expect(await runKnotA2aControl(workspace, true, 'new-knot-bot')).toBe(true);
+    expect(await runKnotA2aControl(workspace, true, 'other-bot')).toBe(false);
+    const config = await loadLocalAgentConfig();
+    expect(config?.knotRuntime).toEqual({ agentId: 'new-knot-bot', workspace: await fs.promises.realpath(workspace) });
+    expect(config?.knotWorkspaceBinding).toBeUndefined();
+    expect(config?.token).toBe('sk-existing-other-runtime');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [url, request] = fetch.mock.calls[1]!;
+    expect(String(url)).toMatch(/\/api\/local-agent\/report$/);
+    expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer sk-new-knot');
+    expect(JSON.parse(String(request?.body))).toMatchObject({ agent_type: 'knot', agent_version: '0.37.4' });
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty('default_workspace');
+  });
+
+
   it.skipIf(process.platform === 'win32')('binds before reporting the approved workspace and revokes it when approval is removed', async () => {
     const workspace = path.join(tmpDir, 'workspace');
     const skill = '---\nname: review\n---\n# Review\n';

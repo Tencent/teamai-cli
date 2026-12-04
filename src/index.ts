@@ -730,15 +730,37 @@ sourceCmd
   .command('a2a-control', { hidden: true })
   .description('Poll the HTTP source for A2A configuration')
   .option('--agent <name>', 'Agent receiving A2A configuration')
-  .option('--workspace <path>', 'Bound project workspace for the Knot controller (defaults to cwd)')
-  .option('--report', 'Refresh the default workspace inventory')
-  .action(async (options: { agent?: string; workspace?: string; report?: boolean }) => {
-    const { runOpenClawA2aControl, runHermesA2aControl, runKnotA2aControl } = await import('./local-agent.js');
+  .option('--workspace <path>', 'Knot Bot workspace (defaults to cwd)')
+  .option('--knot-agent-id <id>', 'Register the verified Knot Bot ID with this device')
+  .option('--watch', 'Run the registered Knot workspace controller until the device is removed')
+  .option('--report', 'Report the device and refresh any bound workspace inventory')
+  .action(async (options: { agent?: string; workspace?: string; knotAgentId?: string; report?: boolean; watch?: boolean }) => {
+    const { runOpenClawA2aControl, runHermesA2aControl, runKnotA2aControl, watchKnotA2aControl } = await import('./local-agent.js');
 
     if (options.agent === 'knot') {
-      if (!await runKnotA2aControl(options.workspace ?? process.cwd(), options.report === true)) process.exitCode = 1;
+      const workspace = options.workspace ?? process.cwd();
+
+      if (options.watch) {
+        if (options.report || options.knotAgentId !== undefined) {
+          sourceCmd.error('Enroll the Knot device before starting --watch.');
+        }
+
+        if (!await watchKnotA2aControl(workspace)) process.exitCode = 1;
+
+        return;
+      }
+
+      if (options.knotAgentId !== undefined && !options.report) {
+        sourceCmd.error('--knot-agent-id requires --report.');
+      }
+
+      if (!await runKnotA2aControl(workspace, options.report === true, options.knotAgentId)) process.exitCode = 1;
 
       return;
+    }
+
+    if (options.knotAgentId !== undefined || options.watch) {
+      sourceCmd.error('--knot-agent-id and --watch require --agent knot.');
     }
 
     if (options.agent && options.agent !== 'openclaw' && options.agent !== 'hermes') {

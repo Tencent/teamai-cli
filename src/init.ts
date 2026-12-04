@@ -961,6 +961,22 @@ export async function initHttp(
 
   validateLocalAgentTokenReplacement({ token: options.token, replaceToken: options.replaceToken });
 
+  if (requestedAgents.length === 1 && requestedAgents[0] === 'knot') {
+    const token = options.token?.trim();
+
+    if (!token?.startsWith('sk-')) throw new Error('Knot requires a dedicated ClawPro device access token (sk-).');
+
+    if (options.dryRun) {
+      log.info('[dry-run] Would configure the Knot device credentials.');
+
+      return;
+    }
+
+    await initLocalAgentHttp({ endpoint: url, token, filterAgents: ['knot'], force: options.force, replaceToken: options.replaceToken });
+
+    return;
+  }
+
   if (!options.force) {
     await assertNoLocalAgentReplacement({ endpoint: url, token: options.token, filterAgents: requestedAgents });
   }
