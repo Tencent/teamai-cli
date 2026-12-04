@@ -427,6 +427,16 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         }
       }
 
+      const limitInput = String(opts.limit).trim();
+      const limit = /^[+]?\d+$/.test(limitInput) ? Number(limitInput) : NaN;
+
+      if (!opts.all && (!Number.isSafeInteger(limit) || limit < 1)) {
+        console.error('Error: --limit must be a positive safe integer.');
+        process.exitCode = 1;
+
+        return;
+      }
+
       const workCwd = opts.cwd ?? process.cwd();
       const archive = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun() });
       const { root: repoRoot, reports, legacy } = archive;
@@ -436,9 +446,6 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
       const metas = await listPushSource(source, workCwd, Boolean(opts.all));
 
       if (!metas) return;
-      const limitRaw = parseInt(opts.limit, 10);
-      // Non-numeric / 0 / negative all fall back to the default. slice(0, -1)'s negative semantics would quietly drop one result
-      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 5;
       const sorted = metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       const selected = opts.all ? sorted : sorted.slice(0, limit);
 
@@ -893,9 +900,9 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         return;
       }
 
-      const workCwd = opts.cwd ?? process.cwd();
+      const resumeCwd = path.resolve(opts.cwd ?? '.');
       const archives = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun(), read: true });
-      const repoIdentity = resolveRepoIdentity(workCwd);
+      const repoIdentity = resolveRepoIdentity(resumeCwd);
 
       // A session teamai-reports does not hold is read from the archive the team kept on its default branch before.
       const held = archivedSessions(archives, () => [repoIdentity], opts.author)
@@ -917,7 +924,6 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         process.exit(1);
       }
 
-      const resumeCwd = opts.cwd ?? process.cwd();
       const resumeAdapter = await safeGetAdapter(opts.platform, resumeCwd);
       session.cwd = resumeCwd;
 
@@ -972,8 +978,9 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
       const workCwd = opts.cwd ?? process.cwd();
       const archives = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun(), read: true });
       const repoIdentity = resolveRepoIdentity(workCwd);
-      const limitRaw = parseInt(opts.limit, 10);
-      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 10;
+      const limitInput = opts.limit.trim();
+      const limitRaw = /^\+?\d+$/.test(limitInput) ? Number(limitInput) : NaN;
+      const limit = Number.isSafeInteger(limitRaw) && limitRaw > 0 ? limitRaw : 10;
 
       const loadedSessions: LoadedSession[] = [];
 
