@@ -373,10 +373,13 @@ function withoutField(snapshot: Snapshot | undefined, key: string): Snapshot | u
  */
 function sameManaged(agent: ModelAgent, a: Snapshot | undefined, b: Snapshot | undefined): boolean {
   // `id` keys the provider for TeamAI and is never written to the file, so it
-  // is compared out: the recorded snapshot carries it, the one read back off
-  // disk cannot, and an exact-equality check would report the agent as taken
-  // over on every restore.
-  if (agent === 'pi' || agent === 'omp') return equal(withoutField(a ?? {}, 'id'), withoutField(b ?? {}, 'id'));
+  // is compared out to keep compatibility with older manifests while still
+  // distinguishing an absent provider (`null`) from an existing object.
+  if (agent === 'pi' || agent === 'omp') {
+    if (!isJsonObject(a) || !isJsonObject(b)) return (a ?? null) === (b ?? null);
+
+    return equal(withoutField(a, 'id'), withoutField(b, 'id'));
+  }
 
   if (agent !== 'claude') return equal(a, b);
 
@@ -559,9 +562,8 @@ function piProvider(profile: ResolvedModelProfile): PiProvider | null {
 type PiSnapshot = JsonObject | null;
 
 /**
- * Read the provider TeamAI manages. Its key is the profile ref, which is not
- * part of the snapshot, so `reference` names it — the snapshot last written for
- * this agent, and the same role OpenCode's constant `teamai` key plays there.
+ * Read the provider TeamAI manages, re-attaching its key `id` from `reference`
+ * so equality checks and write-ahead recovery preserve which ref was on disk.
  */
 function piSnapshot(doc: JsonObject, reference?: Snapshot): PiSnapshot {
   const id = piKeyOf(reference);
@@ -569,7 +571,7 @@ function piSnapshot(doc: JsonObject, reference?: Snapshot): PiSnapshot {
   if (id === null) return null;
   const provider = (isJsonObject(doc.providers) ? doc.providers : {})[id];
 
-  return isJsonObject(provider) ? provider : null;
+  return isJsonObject(provider) ? { ...provider, id } : null;
 }
 
 /**
@@ -1431,15 +1433,19 @@ async function recoverPending(manifest: ModelSwitchManifest, agent: ModelAgent, 
   const after = await currentSnapshot(agent, roots, state.lastWritten);
 
   if (pending.kind === 'switch') {
+    const beforeRef = (agent === 'pi' || agent === 'omp') && isJsonObject(pending.before) && piKeyOf(pending.before) === null
+      ? pending.prior?.lastWritten
+      : pending.before;
+
     if (sameManaged(agent, after, state.lastWritten)) {
       delete state.pending;
-    } else if (sameManaged(agent, await currentSnapshot(agent, roots, pending.before), pending.before)) {
+    } else if (sameManaged(agent, await currentSnapshot(agent, roots, beforeRef), pending.before)) {
       if (pending.prior) manifest.agents[agent] = pending.prior;
       else delete manifest.agents[agent];
     } else return false;
   } else if (sameManaged(agent, after, state.lastWritten)) {
     delete state.pending;
-  } else if (sameManaged(agent, await currentSnapshot(agent, roots, state.previous), state.previous)) {
+  } else if (sameManaged(agent, agent === 'pi' || agent === 'omp' ? after : await currentSnapshot(agent, roots, state.previous), state.previous)) {
     delete manifest.agents[agent];
   } else return false;
   await saveManifest(manifest);
@@ -1447,7 +1453,7 @@ async function recoverPending(manifest: ModelSwitchManifest, agent: ModelAgent, 
   return true;
 }
 
-async function firstSwitchCollision(agent: ModelAgent, roots: AgentRoots, profile: ResolvedModelProfile): Promise<string | undefined> {
+async function firstSwitchCollision(agent: ModelAgent, roots: AgentRoots): Promise<string | undefined> {
   if (agent === 'codex') {
     const source = (await readOptionalFile(codexSettingsPath(roots))) ?? '';
     const providers = parseCodex(source).model_providers;
@@ -1468,17 +1474,17 @@ async function firstSwitchCollision(agent: ModelAgent, roots: AgentRoots, profil
     return taken ? `opencode already has a user-owned provider named ${taken}` : undefined;
   }
 
-  if (agent === 'pi' || agent === 'omp') {
-    // The provider key is the profile ref, so a member who already has a
-    // provider under that ref is refused rather than silently overwritten.
-    const id = piProviderKey(profile);
-    const doc = await piDoc(agent);
-    const providers = isJsonObject(doc.providers) ? doc.providers : {};
-
-    return providers[id] !== undefined ? `${agent} already has a user-owned provider named ${id}` : undefined;
-  }
-
   return undefined;
+}
+
+async function piCollision(agent: 'pi' | 'omp', profile: ResolvedModelProfile, state: AgentState | undefined): Promise<string | undefined> {
+  const id = piProviderKey(profile);
+
+  if (state && piKeyOf(state.lastWritten) === id) return undefined;
+  const doc = await piDoc(agent);
+  const providers = isJsonObject(doc.providers) ? doc.providers : {};
+
+  return providers[id] !== undefined ? `${agent} already has a user-owned provider named ${id}` : undefined;
 }
 
 async function buddyCollision(agent: BuddyAgent, desired: BuddySnapshot, state: AgentState | undefined): Promise<string | undefined> {
@@ -1607,7 +1613,7 @@ async function switchModelProfileUnlocked(
         warning = "Shells started before this switch lack teamai's agy function, which hands agy the profile's key and endpoint: open a new shell before running agy, or agy refuses to start with modelProvider set";
       }
 
-      const current = await currentSnapshot(agent, roots, state ? state.lastWritten : desired);
+      const current = await currentSnapshot(agent, roots, state ? state.lastWritten : agent === 'pi' || agent === 'omp' ? undefined : desired);
 
       if (state && !sameManaged(agent, current, state.lastWritten)) {
         results.push({ agent, status: 'skipped', message: `${agent} model settings changed outside TeamAI; leaving them untouched` });
@@ -1670,7 +1676,9 @@ async function switchModelProfileUnlocked(
 
       const collision = agent === 'codebuddy' || agent === 'workbuddy'
         ? await buddyCollision(agent, buddySnapshotOf(agent, desired), state)
-        : state ? undefined : await firstSwitchCollision(agent, roots, profile);
+        : agent === 'pi' || agent === 'omp'
+          ? await piCollision(agent, profile, state)
+          : state ? undefined : await firstSwitchCollision(agent, roots);
 
       if (collision) {
         results.push({ agent, status: 'skipped', message: collision });
