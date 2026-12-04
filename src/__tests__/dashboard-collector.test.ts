@@ -83,7 +83,7 @@ const HOST_BLOCKED_LINE = JSON.stringify({
 // Use a temp dir for each test to avoid cross-test interference
 let tmpDir: string;
 let originalHome: string;
-
+let originalProfile: string;
 /** Simulate Copilot flushing its current shutdown after SessionEnd fires. */
 function appendCopilotShutdownLater(transcript: string, entry: object): NodeJS.Timeout {
   return setTimeout(() => {
@@ -106,13 +106,20 @@ function writeResumedCopilotLog(transcript: string, oldInputTokens: number): voi
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-dashboard-test-'));
   originalHome = process.env.HOME ?? '';
+  originalProfile = process.env.USERPROFILE ?? '';
   process.env.HOME = tmpDir;
+  // The tools write their session stores under the home the OS reports, which on
+  // Windows is %USERPROFILE% whatever HOME says (tool-home.ts), so a case that
+  // stubs only HOME reads the developer's real profile there and finds no
+  // transcript.
+  process.env.USERPROFILE = tmpDir;
   _setLogFilePath(path.join(tmpDir, '.teamai', 'debug.log'));
 });
 
 afterEach(() => {
   useToolInstances(new Map());
   process.env.HOME = originalHome;
+  process.env.USERPROFILE = originalProfile;
   resetLogger();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -1722,7 +1729,7 @@ describe('local request log', () => {
   it('keeps the cost Pi reported for each request', async () => {
     const transcriptPath = path.join(tmpDir, 'pi-session.jsonl');
     fs.writeFileSync(transcriptPath, JSON.stringify({
-      type: 'message', id: '8b1d4e6a', timestamp: '2026-09-01T15:01:51.019Z',
+      type: 'message', id: '8b1d4e6a', timestamp: new Date().toISOString(),
       message: { role: 'assistant', provider: 'openai-codex', model: 'gpt-5.6-sol', usage: { input: 2_039, output: 921, cacheRead: 87_808, cacheWrite: 0, cost: { total: 0.0616992 } } },
     }) + '\n');
 
@@ -3166,7 +3173,32 @@ describe('dashboard-report records the git state a session started on', () => {
     expect([stop.gitHead, stop.gitBranch]).toEqual([git(linked, 'rev-parse', 'HEAD'), 'side']);
   });
 
-  it('writes a Stop without its head, in time, when git outlives its time cap with a child holding the pipe (#1387)', async () => {
+  it('writes a Stop without its head when the git reads remain pending after abort (#1387)', async () => {
+    const { repo } = committedRepo();
+    const gitReads = await import('../utils/git.js');
+    let release = () => {};
+    const pending = new Promise<null>((resolve) => { release = () => resolve(null); });
+    const head = vi.spyOn(gitReads, 'getHeadCommit').mockReturnValue(pending);
+    const branch = vi.spyOn(gitReads, 'getCurrentBranch').mockReturnValue(pending);
+    const started = Date.now();
+
+    try {
+      await runHook({ hook_event_name: 'Stop', session_id: 'git-pending', cwd: repo });
+
+      expect(Date.now() - started).toBeLessThan(4_500);
+      expect(head.mock.calls[0]?.[2]?.aborted).toBe(true);
+      expect(branch.mock.calls[0]?.[1]?.aborted).toBe(true);
+      const [stop] = await readEvents();
+      expect(stop).toMatchObject({ type: 'stop', sessionId: 'git-pending' });
+      expect(stop).not.toHaveProperty('gitHead');
+    } finally {
+      release();
+      head.mockRestore();
+      branch.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('writes a Stop without its head, in time, when git outlives its time cap with a child holding the pipe (#1387)', async () => {
     const { repo } = committedRepo();
     const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).stdout.trim();
     const wrapperDir = path.join(tmpDir, 'git-wrapper');

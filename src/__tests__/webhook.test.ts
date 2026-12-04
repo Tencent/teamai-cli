@@ -227,7 +227,14 @@ describe('webhook', () => {
       mockAutoDetectInit.mockResolvedValueOnce(singleEndpointConfig(0));
       mockFetch.mockResolvedValue({ ok: false, status: 500 });
 
-      await testWebhook();
+      const previousExitCode = process.exitCode;
+      try {
+        process.exitCode = 0;
+        await testWebhook();
+        expect(process.exitCode).toBe(1);
+      } finally {
+        process.exitCode = previousExitCode;
+      }
 
       expect(log.success).not.toHaveBeenCalled();
       expect(log.error).toHaveBeenCalledWith('Webhook test failed: https://example.com/hook');
@@ -280,6 +287,25 @@ describe('webhook', () => {
         'https://open.feishu.cn/open-apis/bot/v2/hook/test',
         expect.anything(),
       );
+    });
+
+    it('refuses a URL no configured endpoint matches instead of reporting no endpoints', async () => {
+      const { testWebhook } = await import('../webhook.js');
+      const { log } = await import('@teamai/shared/log');
+      mockAutoDetectInit.mockResolvedValueOnce(singleEndpointConfig(0));
+      const previousExitCode = process.exitCode;
+
+      try {
+        process.exitCode = 0;
+        await testWebhook('https://example.com/other');
+        expect(process.exitCode).toBe(1);
+      } finally {
+        process.exitCode = previousExitCode;
+      }
+
+      expect(log.error).toHaveBeenCalledWith('No webhook endpoint matches https://example.com/other.');
+      expect(log.warn).not.toHaveBeenCalledWith('No webhook endpoints configured.');
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 
