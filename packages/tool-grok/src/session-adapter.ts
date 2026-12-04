@@ -179,13 +179,7 @@ export class GrokAdapter extends AgentAdapter {
 
     if (!summary) throw new Error(`grok session ${ref.sessionId} was not found`);
     const file = ref.filePath ?? path.join(summary.dir, 'updates.jsonl');
-    let raw = '';
-
-    try {
-      raw = await readRegularFile(file, 'utf8');
-    } catch {
-      raw = '';
-    }
+    const raw = await readRegularFile(file, 'utf8');
 
     return {
       sessionId: summary.id,
