@@ -31,7 +31,7 @@ import {
 } from './wiki-engine/adapters/index.js';
 import type { CodeFact, InterfaceInventory, CallChain } from './wiki-engine/adapters/index.js';
 import type { CodeCollectedFile, SourceManifest } from './wiki-engine/code-knowledge/code-collector.js';
-import { CODE_COLLECTION_VERSION, SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
+import { CODE_COLLECTION_VERSION, SourceManifestSchema, gitCommit } from './wiki-engine/code-knowledge/code-collector.js';
 import type { ExtractorContext } from './wiki-engine/code-knowledge/extractors/index.js';
 import { SCALA_DECL_PREFIX, SCALA_WILDCARD_PREFIX } from './wiki-engine/code-knowledge/extractors/index.js';
 import { isMetadataRelation } from './wiki-engine/code-knowledge/code-extractors.js';
@@ -861,20 +861,35 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
       );
 
       if (changes.added.length === 0 && changes.changed.length === 0 && changes.deleted.length === 0) {
-        if (opts.json) {
-          console.log(JSON.stringify({ status: 'up-to-date', project }));
+        // The checksum scan only sees the first `maxFiles` collected files, and
+        // a clone cache's untracked LAST_SYNC keeps git's commit diff out of
+        // play, so a scan that finds nothing can still hide a moved baseline
+        // (#2312). A full-repo import whose checkout is past the published head
+        // must re-extract. A subdirectory's head moves with commits outside it,
+        // which the scoped diff already reported as no change (#1502).
+        const baselineHead = provenanceManifest?.headSha;
+        const checkoutHead = await gitCommit(root);
+
+        if (!sourceRepo.sourceSubdir && baselineHead && checkoutHead && baselineHead !== checkoutHead) {
+          if (!opts.json) {
+            console.log(chalk.dim(`[extract] ${project}: published baseline ${baselineHead.slice(0, 8)} is behind ${checkoutHead.slice(0, 8)}, re-extracting`));
+          }
         } else {
-          console.log(chalk.green(`[extract] ${project}: no changes, skipped.`));
+          if (opts.json) {
+            console.log(JSON.stringify({ status: 'up-to-date', project }));
+          } else {
+            console.log(chalk.green(`[extract] ${project}: no changes, skipped.`));
+          }
+
+          return false;
         }
+      } else {
+        changedFiles = [...changes.added, ...changes.changed];
+        deletedFiles = changes.deleted;
 
-        return false;
-      }
-
-      changedFiles = [...changes.added, ...changes.changed];
-      deletedFiles = changes.deleted;
-
-      if (!opts.json) {
-        console.log(chalk.dim(`[extract] incremental: ${changedFiles.length} files changed, ${deletedFiles.length} deleted`));
+        if (!opts.json) {
+          console.log(chalk.dim(`[extract] incremental: ${changedFiles.length} files changed, ${deletedFiles.length} deleted`));
+        }
       }
     } catch {
       if (!opts.json) {
