@@ -55,7 +55,7 @@ describe('the fence of a fleet member step', { timeout: 120_000 }, () => {
       await Promise.all([left.command.exit.catch(() => undefined), again.command.exit.catch(() => undefined)]);
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
-  }, 30_000);
+  });
 
   it('leaves the fence a restarted member wrote intact, whichever of the guardian\'s calls it lands before as the guardian says it is ready', () => {
     const killed = JSON.stringify({ at: 1, owner: 'killed-run' });
@@ -163,5 +163,5 @@ setInterval(() => {}, 1000);`);
       await command.exit.catch(() => undefined);
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
-  }, 30_000);
+  });
 });
