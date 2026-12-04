@@ -89,7 +89,7 @@ export const BASE_ID_COMPARISONS = new Map(Object.entries({
   // Code's and Codex's: an instance keeps its team hooks in its own home for each checkout (docs/guide/reference.md),
   // recorded and matched by command at both ends. The legacy manifests and host guard predate instances.
   // `--agent codex` alone reconciles Codex's team-hook dispatchers.
-  'src/hooks.ts': 14,
+  'src/hooks.ts': 15,
   // `--team-hooks --tool codex` runs Codex's team-hook dispatcher, which an instance does not have (see src/hooks.ts).
   'src/index.ts': 1,
   // Iterates RELOCATABLE_TOOLS (src/types.ts), which holds only the shipped tools.
@@ -98,8 +98,6 @@ export const BASE_ID_COMPARISONS = new Map(Object.entries({
   'src/instruction-targets.ts': 1,
   // The local agent delivers models to the closed `ModelAgentKind` union; an instance gets no kind and no model.
   'src/local-agent.ts': 4,
-  // Grok's `api_backend`: the delivered model's vendor, which may name Claude's protocol. That string is never a teamai tool id.
-  'src/grok-models.ts': 1,
   // tclaude and Muse Code read the project file the shipped claude target writes; an instance's target is another writer.
   'src/mcp-reconcile.ts': 1,
   // A model profile routes the `ModelAgent` tools, a closed list of shipped tools (src/models/profile.ts).

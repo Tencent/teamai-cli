@@ -10,7 +10,6 @@ import JSON5 from 'json5';
 import {
   DSH_MCP_PLUGIN,
   dshMcpPatchId,
-  renderGrokBlock,
   renderJsonEntry,
   serverNameProblem,
   supportsTransport,
@@ -148,118 +147,6 @@ describe('local-agent: MCP install/uninstall commands', () => {
     expect(parse(await fse.readFile(file, 'utf8')).mcp_servers).toEqual({ mine: { command: 'mine' } });
   });
 
-
-  describe.each(['grok', 'codex'])('direct %s TOML installs', (tool) => {
-    const model = 'model = "member-model"\n';
-    const inline = model + 'mcp_servers = { personal = { command = "member-server" } }\n';
-    let file: string;
-    let manifest: string;
-    let id: number;
-
-    beforeEach(() => {
-      file = path.join(tmpDir, `.${tool}`, 'config.toml');
-      manifest = path.join(tmpDir, '.teamai', 'managed-mcp.json');
-      id = 12100;
-    });
-
-    const install = (command: string) => runResponse({ cmds: [{
-      id: id++, type: 'install_mcp', scope: 'user', slug: 'team-mcp', version: '1',
-      mcp_config: { transport: 'stdio', command },
-    }] }, tool);
-
-    it.each([
-      ['an inline MCP table', inline, 'would produce invalid TOML'],
-      ['an already invalid config', model + '[mcp_servers\n', 'as TOML'],
-    ])('leaves %s untouched and creates no ownership record', async (_label, original, error) => {
-      await fse.outputFile(file, original);
-
-      expect((await install('new-server'))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining(error) });
-      expect(await fse.readFile(file, 'utf8')).toBe(original);
-      expect(await fse.pathExists(manifest)).toBe(false);
-    });
-
-    it('preserves existing ownership on an inline-table conflict and updates after the table is expanded', async () => {
-      await fse.outputFile(file, `\uFEFF${model}`);
-      expect((await install('old-server'))[0].status).toBe('success');
-      const installed = await fse.readFile(file, 'utf8');
-      expect(installed.startsWith(`\uFEFF${model}`)).toBe(true);
-      const before = await fse.readFile(manifest, 'utf8');
-      const conflict = `\uFEFF${inline}`;
-      await fse.writeFile(file, conflict);
-
-      expect((await install('new-server'))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('would produce invalid TOML') });
-      expect(await fse.readFile(file, 'utf8')).toBe(conflict);
-      expect(await fse.readFile(manifest, 'utf8')).toBe(before);
-
-      await fse.writeFile(file, installed + '[mcp_servers.personal]\ncommand = "member-server"\n');
-      expect((await install('new-server'))[0].status).toBe('success');
-      const updated = await fse.readFile(file, 'utf8');
-      expect(updated.startsWith('\uFEFF')).toBe(true);
-      expect(parse(updated.slice(1))).toMatchObject({
-        model: 'member-model', mcp_servers: { 'team-mcp': { command: 'new-server' }, personal: { command: 'member-server' } },
-      });
-      expect(await fse.readFile(manifest, 'utf8')).not.toBe(before);
-    });
-
-    it.each(['config', 'manifest'])('keeps the existing config and ownership after a %s write failure, then retries', async (failure) => {
-      await fse.outputFile(file, model);
-      expect((await install('old-server'))[0].status).toBe('success');
-      const original = await fse.readFile(file, 'utf8');
-      const before = await fse.readFile(manifest, 'utf8');
-      const error = `simulated ${failure} write failure`;
-      const rename = fs.promises.rename;
-      const fsUtils = await import('../utils/fs.js');
-      const write = fsUtils.writeJsonAtomic;
-      const spy = failure === 'config'
-        ? vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-          if (to === file) throw new Error(error);
-          await rename(from, to);
-        })
-        : vi.spyOn(fsUtils, 'writeJsonAtomic').mockImplementation(async (target, ...args) => {
-          if (target === manifest) throw new Error(error);
-          await write(target, ...args);
-        });
-
-      expect((await install('new-server'))[0]).toMatchObject({ status: 'failed', error: expect.stringContaining(error) });
-      spy.mockRestore();
-      expect(await fse.readFile(file, 'utf8')).toBe(original);
-      expect(await fse.readFile(manifest, 'utf8')).toBe(before);
-
-      expect((await install('new-server'))[0].status).toBe('success');
-      expect(parse(await fse.readFile(file, 'utf8'))).toMatchObject({
-        model: 'member-model', mcp_servers: { 'team-mcp': { command: 'new-server' } },
-      });
-      expect(await fse.readFile(manifest, 'utf8')).not.toBe(before);
-    });
-
-    it('keeps ownership when uninstall encounters an unfinished TOML value hiding the server, then removes it after repair', async () => {
-      await fse.outputFile(file, model);
-      expect((await runResponse({ cmds: [{
-        id: id++, type: 'install_mcp', scope: 'user', slug: 'team-mcp', version: '1',
-        mcp_config: { transport: 'http', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer secret-token' } },
-      }] }, tool))[0].status).toBe('success');
-
-      const installed = await fse.readFile(file, 'utf8');
-      const before = await fse.readFile(manifest, 'utf8');
-      const broken = `note = """unfinished\n${installed}`;
-      await fse.writeFile(file, broken);
-
-      const uninstall = () => runResponse({ cmds: [{
-        id: id++, type: 'uninstall_mcp', scope: 'user', slug: 'team-mcp', version: '1',
-      }] }, tool);
-
-      expect((await uninstall())[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('cannot parse') });
-      expect(await fse.readFile(file, 'utf8')).toBe(broken);
-      expect(await fse.readFile(manifest, 'utf8')).toBe(before);
-
-      await fse.writeFile(file, `note = """fixed"""\n${installed}`);
-      expect((await uninstall())[0].status).toBe('success');
-      const after = await fse.readFile(file, 'utf8');
-      expect(after).not.toContain('secret-token');
-      expect(parse(after)).toEqual({ note: 'fixed', model: 'member-model' });
-      expect((await fse.readJson(manifest) as Record<string, unknown>)[tool]).toBeUndefined();
-    });
-  });
 
   it('installs and removes Pi MCP with native transport and timeout units', async () => {
     const file = path.join(tmpDir, '.pi', 'agent', 'mcp.json');
@@ -1253,94 +1140,6 @@ describe('local-agent: MCP install/uninstall commands', () => {
       expect(await fse.readFile(path.join(wsPath, '.git', 'info', 'exclude'), 'utf-8')).not.toMatch(/\.mcp\.json/);
     });
 
-    it('does not migrate legacy Grok ownership or add a Git exclusion for an invalid edit', async () => {
-      const file = path.join(wsPath, '.grok', 'config.toml');
-      const original = 'model = "member-model"\nmcp_servers = { personal = { command = "member-server" } }\n';
-      await fse.outputFile(file, original);
-      const legacy = path.join(wsPath, '.teamai', 'managed-mcp.json');
-      await fse.outputJson(legacy, { 'grok:project': [{ name: 'clawpro', hash: 'previous', file }] });
-      const before = await fse.readFile(legacy, 'utf8');
-      const exclude = path.join(wsPath, '.git', 'info', 'exclude');
-      const excludeBefore = await fse.readFile(exclude, 'utf8');
-      const acks = await runResponse({
-        cmds: [{ id: 9114, type: 'install_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1', mcp_config: bearer }],
-      }, 'grok');
-
-      expect(acks[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('would produce invalid TOML') });
-      expect(await fse.readFile(file, 'utf8')).toBe(original);
-      expect(await fse.readFile(legacy, 'utf8')).toBe(before);
-      expect(await fse.readFile(exclude, 'utf8')).toBe(excludeBefore);
-    });
-
-    it('keeps workspace Grok ownership when uninstall cannot parse a credential-bearing config, then removes it after repair', async () => {
-      const configFile = path.join(wsPath, '.grok', 'config.toml');
-      expect((await runResponse({
-        cmds: [{ id: 9115, type: 'install_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0', mcp_config: bearer }],
-      }, 'grok'))[0].status).toBe('success');
-
-      const manifestPath = await workspaceFile('managed-mcp.json');
-      const manifestBefore = await fse.readFile(manifestPath, 'utf8');
-      const installed = await fse.readFile(configFile, 'utf8');
-      const broken = `note = "unclosed\n${installed}`;
-      await fse.writeFile(configFile, broken);
-
-      const failed = await runResponse({
-        cmds: [{ id: 9116, type: 'uninstall_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0' }],
-      }, 'grok');
-
-      expect(failed[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('cannot parse') });
-      expect(await fse.readFile(configFile, 'utf8')).toBe(broken);
-      expect(await fse.readFile(manifestPath, 'utf8')).toBe(manifestBefore);
-
-      await fse.writeFile(configFile, `note = "closed"\n${installed}`);
-      const retried = await runResponse({
-        cmds: [{ id: 9117, type: 'uninstall_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0' }],
-      }, 'grok');
-
-      expect(retried[0].status).toBe('success');
-      const after = await fse.readFile(configFile, 'utf8');
-      expect(after).not.toContain('bmcp-test-token');
-      expect(parse(after)).toEqual({ note: 'closed' });
-      expect(Object.values(await fse.readJson(manifestPath) as Record<string, unknown[]>).flat()).toEqual([]);
-    });
-
-    // Grok keeps its servers in a TOML table, which carries a credential the same way.
-    it('lists a Grok config.toml before writing a header into it, and withholds the server when git tracks that file', async () => {
-      const configFile = path.join(wsPath, '.grok', 'config.toml');
-      const installGrok = (id: number) => runResponse({
-        cmds: [{ id, type: 'install_mcp', scope: 'workspace', workspace_path: wsPath, slug: 'clawpro', version: '1.0.0', mcp_config: bearer }],
-      }, 'grok');
-
-      const acks = await installGrok(9112);
-
-      expect(acks[0].status).toBe('success');
-      expect(await fse.readFile(configFile, 'utf-8')).toContain('bmcp-test-token');
-      expect(await fse.readFile(path.join(wsPath, '.git', 'info', 'exclude'), 'utf-8')).toMatch(/^\/\.grok\/config\.toml$/m);
-      expect(git('status', '--porcelain', '--untracked-files=all', '--', '.grok/config.toml')).toBe('');
-      expect(Object.entries((await fse.readJson(await workspaceFile('managed-mcp-files.json')) as { files: Record<string, { tools: string[] }> }).files))
-        .toEqual([[expect.stringMatching(/\.grok\/config\.toml$/), { tools: ['grok'] }]]);
-      expect(Object.values(await fse.readJson(await workspaceFile('managed-mcp.json')) as Record<string, Array<{ name: string; resolved?: boolean }>>).flat())
-        .toEqual([expect.objectContaining({ name: 'clawpro', resolved: true })]);
-
-      const tracked = path.join(tmpDir, 'projects', 'repo-grok-tracked');
-
-      await fse.ensureDir(path.join(tracked, '.grok', 'skills'));
-      execFileSync('git', ['init', '-q'], { cwd: tracked });
-      const original = '[session]\nauto_compact = true\n';
-
-      await fse.outputFile(configFile.replace('repo-git', 'repo-grok-tracked'), original);
-      execFileSync('git', ['add', '.grok/config.toml'], { cwd: tracked });
-
-      const withheld = await runResponse({
-        cmds: [{ id: 9113, type: 'install_mcp', scope: 'workspace', workspace_path: tracked, slug: 'clawpro', version: '1.0.0', mcp_config: bearer }],
-      }, 'grok');
-
-      expect(withheld[0].status).toBe('failed');
-      expect(withheld[0].error).toContain('git already tracks');
-      expect(withheld[0].error).toContain('then install the MCP server again.');
-      expect(await fse.readFile(path.join(tracked, '.grok', 'config.toml'), 'utf-8')).toBe(original);
-    });
-
     it('still lists that config when the sync also carried an uninstall_teamai that failed', async () => {
       await install(9106, bearer);
       await fse.writeFile(path.join(wsPath, '.git', 'info', 'exclude'), '');
@@ -1923,43 +1722,6 @@ describe('MCP servers in each tool\'s own settings', () => {
     expect(serverNameProblem('dsh', 'local.tools')).toMatch(/1-32/);
     expect(serverNameProblem('dsh', 'local_tools-1')).toBeNull();
     expect(serverNameProblem('hermes', 'local.tools')).toBeNull();
-    expect(serverNameProblem('grok', 'team_tools')).toBeNull();
-    expect(serverNameProblem('grok', 'team_')).toMatch(/does not end with "_"/);
-    expect(serverNameProblem('grok', '1tool')).toMatch(/Grok/);
-    expect(supportsTransport('grok', 'sse')).toBe(true);
-    expect(supportsTransport('grok', 'stdio')).toBe(true);
-
-    const block = renderGrokBlock({
-      name: 'team_tools', transport: 'http', url: 'https://mcp.example/mcp', headers: { Authorization: 'Bearer t' }, timeout: 1500,
-    });
-
-    expect(block).toContain('[mcp_servers.team_tools]');
-    expect(block).toContain('[mcp_servers.team_tools.headers]');
-    expect(block).toContain('startup_timeout_sec = 2');
-    expect(block).toContain('tool_timeout_sec = 2');
-    expect(block).not.toContain('http_headers');
-    expect(parse(block).mcp_servers).toEqual({
-      team_tools: {
-        url: 'https://mcp.example/mcp',
-        startup_timeout_sec: 2,
-        tool_timeout_sec: 2,
-        headers: { Authorization: 'Bearer t' },
-      },
-    });
-
-    const stdioBlock = renderGrokBlock({
-      name: 'local_tools', transport: 'stdio', command: 'node', args: ['a.js'], env: { A: '1' }, timeout: 2000,
-    });
-
-    expect(parse(stdioBlock).mcp_servers).toEqual({
-      local_tools: {
-        command: 'node',
-        args: ['a.js'],
-        startup_timeout_sec: 2,
-        tool_timeout_sec: 2,
-        env: { A: '1' },
-      },
-    });
   });
 
   it('keeps Hermes comments and unrelated values, even ones JSON cannot hold, and rewrites only its own server map', async () => {

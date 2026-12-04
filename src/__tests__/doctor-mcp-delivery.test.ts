@@ -717,20 +717,6 @@ describe('doctor — MCP servers delivered on disk', () => {
         expect(await excludeCheck()).toBeUndefined();
       });
 
-      it('fails while the tool mapping it today has an empty record and an earlier mapping left a value', async () => {
-        await fse.writeJson(file(), {
-          mcpServers: { gone: { type: 'http', url: 'https://gone.example/mcp', headers: { Authorization: 'Bearer t0ken' } } },
-        });
-        await fse.outputJson(managedMcpManifestPath(getDataHome(localConfig), projectRoot), {
-          [managedMcpManifestKey('claude', true)]: [],
-        });
-
-        const check = await excludeCheck();
-        if (!check) throw new Error('no git exclude check');
-        expect(await check.check()).toBe(false);
-        expect(check.fix).toContain(file());
-      });
-
       describe('written by an older teamai under a mapping only an earlier teamai.yaml made, before a pull on this version', () => {
         beforeEach(async () => {
           const { resolvedMcpFilesPath } = await import('../mcp-resolved-files.js');

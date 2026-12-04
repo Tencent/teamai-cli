@@ -9,7 +9,7 @@ import { NotRegularFileError, readRegularFile } from '@teamai/shared/regular-fil
 import { MAX_TIMER_MS } from '@teamai/shared/timer';
 
 /** The families that run a workflow step: those whose launch adapter has a `step` profile. */
-export type StepFamily = 'claude' | 'codebuddy' | 'codex' | 'opencode' | 'agy' | 'grok';
+export type StepFamily = 'claude' | 'codebuddy' | 'codex' | 'opencode' | 'agy';
 
 /** Why a step ended without the result it was asked for: a code and a message, as a workflow records it. */
 export interface StepFailure {
@@ -313,7 +313,6 @@ export async function runStepLaunch({ tool, input, start, canReattach = false, l
   }
 
   const opencode = tool.family === 'opencode';
-  const grok = tool.family === 'grok';
   // Headless, the version also decides whether OpenCode runs on its own server rather than its background service.
   const opencodeMajor = opencode && (!interactive || input.agent || input.model?.effort) ? await host.opencodeMajor(tool.executable) : ASSUMED_OPENCODE_MAJOR;
 
@@ -504,8 +503,7 @@ export async function runStepLaunch({ tool, input, start, canReattach = false, l
   // OpenCode 1.x exits 0 on a provider's error, a spent limit among them, and writes no result.
   if (!fileResult && isUsageLimit(printed)) return { started: true, exitCode: completed.exitCode, ...settled, ...ended, failure: usageLimited(name, printed.error, input) };
 
-  // Grok also exits 0 on an error it prints in its final JSON object.
-  if (!fileResult && completed.exitCode === 0 && printed?.error !== undefined && (opencode || grok)) {
+  if (!fileResult && completed.exitCode === 0 && printed?.error !== undefined && opencode) {
     return { started: true, exitCode: 0, ...settled, ...ended, failure: { code: 'tool_failed', message: `${name} ended on an error: ${withoutPrompt(printed.error, input)}` } };
   }
 

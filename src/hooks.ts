@@ -47,7 +47,7 @@ import { deliverHookFolders, historicalFolderHookDef, pruneHookFolders, parseTea
 import { entryLayout } from './namespaced-entries.js';
 import { historicalContents } from './utils/team-history.js';
 import { getUserHome, expandHome } from '@teamai/shared/home';
-import { LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP, claudeHookOtherHostSkip, claudeHookUsesPowerShell, copilotRunsEntries, readsClaudeSettings, type GrokHookCopy } from './claude-hook-host.js';
+import { LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP, claudeHookOtherHostSkip, claudeHookUsesPowerShell, copilotRunsEntries, readsClaudeSettings } from './claude-hook-host.js';
 import { gitCommonDir, listWorktrees, resolveAnchors } from './utils/git.js';
 import { staleWorkspaces } from './utils/partition.js';
 import { warnOnce } from './utils/warn-once.js';
@@ -669,14 +669,10 @@ async function judgeUnrecordedTeamEntries(
   const loadRenders = async () => {
     if (renders) return renders;
     const history = await opts.teamHookHistory!();
-    const historicalDefs = scopedTeamDefs(history, opts.teamHookProjectRoot, { tool, file }, 'current', opts.teamHookChildRoots);
+    const historicalDefs = scopedTeamDefs(history, opts.teamHookProjectRoot, { tool, file }, false, opts.teamHookChildRoots);
 
-    // Exact renders under previous guards still prove ownership without a manifest.
-    if (format === 'claude' && readsClaudeSettings(tool, { file })) {
-      for (const guard of ['on-disk', 'legacy'] as const) {
-        historicalDefs.push(...scopedTeamDefs(history, opts.teamHookProjectRoot, { tool, file }, guard, opts.teamHookChildRoots));
-      }
-    }
+    // A render under the previous host guard still proves ownership.
+    if (format === 'claude' && tool === 'claude') historicalDefs.push(...scopedTeamDefs(history, opts.teamHookProjectRoot, { tool, file }, true, opts.teamHookChildRoots));
 
     return renders = [...teamDefsForTool(scopedDefs, tool), ...teamDefsForTool(historicalDefs, tool)]
       .flatMap((def) => {
@@ -1089,10 +1085,6 @@ function gateTeamHookCommand(
 /**
  * `command`, a team hook gated for `projectRoot`, gated again with today's
  * `childRoots` (#913); null when it carries no gate this renderer writes.
- *
- * A PowerShell command also quotes the POSIX gate Grok and Copilot store.
- * That quoted gate has to gain the same children, or a lost record will not
- * match today's render and the entry will be left on yesterday's children.
  */
 function regateTeamHookCommand(command: string, projectRoot: string, childRoots: readonly string[]): string | null {
   const codebuddy = regateCodebuddyTeamHookCommand(command, projectRoot, childRoots);
@@ -1118,7 +1110,7 @@ function regateTeamHookCommand(command: string, projectRoot: string, childRoots:
         if (childBody >= 0 && payload.endsWith(' }')) payload = payload.slice(childBody + 4, -2);
       }
 
-      return gateTeamHookCommand(regateQuotedPosixGates(payload, projectRoot, childRoots), projectRoot, childRoots, 'powershell');
+      return gateTeamHookCommand(payload, projectRoot, childRoots, 'powershell');
     }
   }
 
@@ -1129,44 +1121,6 @@ function regateTeamHookCommand(command: string, projectRoot: string, childRoots:
   const payload = /^case "\$PWD" in .*?\) ;; \*\) \(([\s\S]*)\);; esac$/.exec(run)?.[1] ?? /^\(([\s\S]*)\)$/.exec(run)?.[1];
 
   return payload === undefined ? null : gateTeamHookCommand(payload, projectRoot, childRoots);
-}
-
-/** Re-gate POSIX commands stored inside this PowerShell text as single-quoted literals. */
-function regateQuotedPosixGates(payload: string, projectRoot: string, childRoots: readonly string[]): string {
-  let next = '';
-  let cursor = 0;
-
-  while (cursor < payload.length) {
-    const quote = payload.indexOf("'", cursor);
-
-    if (quote < 0) return next + payload.slice(cursor);
-
-    next += payload.slice(cursor, quote);
-    let value = '';
-    let end = quote + 1;
-
-    while (end < payload.length) {
-      if (payload[end] === "'" && payload[end + 1] === "'") {
-        value += "'";
-        end += 2;
-        continue;
-      }
-
-      if (payload[end] === "'") break;
-
-      value += payload[end];
-      end += 1;
-    }
-
-    if (end >= payload.length) return next + payload.slice(quote);
-
-    const regated = value.startsWith('if [ "$PWD" = ') ? regateTeamHookCommand(value, projectRoot, childRoots) : null;
-
-    next += powershellQuote(regated ?? value);
-    cursor = end + 1;
-  }
-
-  return next;
 }
 
 /**
@@ -1277,8 +1231,7 @@ function isProjectGatedCommand(command: string): boolean {
 
 /**
  * Team commands written for `claude` exit when Cursor runs them and its own
- * teamai hooks are installed, when Grok runs them and its own file already
- * has that event, matcher and command, or when Copilot CLI runs them and the project
+ * teamai hooks are installed, or when Copilot CLI runs them and the project
  * delivers the same command to Copilot for the same event and matcher. A
  * claude-only setup is not skipped.
  * Built-in hooks exit inside hook-dispatch instead of here.
@@ -1289,17 +1242,12 @@ function isProjectGatedCommand(command: string): boolean {
  * needs to know which tool it is rendering for, and `file` which file it
  * renders into: an instance's hooks are in a Claude settings file in a project
  * and in a home of its own in user scope.
- *
- * The comparison uses each native file's command, including its project gate.
  */
-function skipWhenAnotherHostLoadsClaudeSettings(
-  def: HookDef, { tool, file }: HookFileTarget, version: ClaudeGuardVersion, stored: string, grokCopy: GrokHookCopy | null, powershell: boolean,
-): string {
+function skipWhenAnotherHostLoadsClaudeSettings(def: HookDef, { tool, file }: HookFileTarget, legacyGuard = false): string {
   if (!readsClaudeSettings(tool, { file })) return def.command;
 
-  const guard = version === 'legacy' ? LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP
-    : claudeHookOtherHostSkip(CLAUDE_TO_COPILOT_EVENTS[def.event] || def.event, toCopilotEntry(def).matcher, stored,
-      powershell ? 'win32' : 'linux', null, grokCopy, version === 'on-disk');
+  const guard = legacyGuard ? LEGACY_CLAUDE_HOOK_OTHER_HOST_SKIP
+    : claudeHookOtherHostSkip(CLAUDE_TO_COPILOT_EVENTS[def.event], toCopilotEntry(def).matcher, def.command);
 
   return `${guard}${def.command}`;
 }
@@ -2048,38 +1996,24 @@ interface HookFileTarget {
   readonly file: string;
 }
 
-type ClaudeGuardVersion = 'current' | 'on-disk' | 'legacy';
-
-function grokTeamHookCopy(def: HookDef, file: string, projectRoot: string | undefined, childRoots: readonly string[]): GrokHookCopy | null {
-  if (!['settings.json', 'settings.local.json'].includes(path.basename(file))) return null;
-
-  if (teamDefsForTool([def], 'grok').length === 0) return null;
-
-  const command = projectFolderCommand(def, 'grok', false);
-  const stored = toClaudeEntry({ ...def, command: gateTeamHookCommand(command, projectRoot, childRoots, def.shell) });
-
-  return { event: def.event, matcher: stored.matcher, command: stored.hooks[0].command };
-}
-
 function scopedTeamDefs(
   teamDefs: HookDef[],
   projectRoot: string | undefined,
   { tool, file }: HookFileTarget,
-  guardVersion: ClaudeGuardVersion = 'current',
+  legacyGuard = false,
   childRoots: readonly string[] = [],
   codebuddyDualRunner = false,
 ): HookDef[] {
   const prepared = teamDefs.map((def) => {
-    const powershell = baseToolOf(tool) === 'claude' && def.source === 'team' && process.platform === 'win32' && guardVersion !== 'legacy'
+    const powershell = baseToolOf(tool) === 'claude' && def.source === 'team' && process.platform === 'win32' && !legacyGuard
       && claudeHookUsesPowerShell();
 
     const rendered: HookDef = { ...def, command: projectFolderCommand(def, tool, powershell) };
-    const gated = gateTeamHookCommand(rendered.command, projectRoot, childRoots, rendered.shell);
-    const grokCopy = guardVersion === 'current' && readsClaudeSettings(tool, { file }) ? grokTeamHookCopy(def, file, projectRoot, childRoots) : null;
+    const next: HookDef = { ...rendered, command: skipWhenAnotherHostLoadsClaudeSettings(rendered, { tool, file }, legacyGuard) };
 
-    if (powershell) rendered.shell = 'powershell';
+    if (powershell) next.shell = 'powershell';
 
-    return { ...rendered, command: skipWhenAnotherHostLoadsClaudeSettings(rendered, { tool, file }, guardVersion, gated, grokCopy, powershell) };
+    return next;
   });
 
   if (!projectRoot) return prepared;
@@ -2113,7 +2047,7 @@ function manifestRecordsForTool(
   if (removeAll) return [];
 
   // The command as the file holds it, the children's gate included (#913).
-  return teamDefsForTool(scopedTeamDefs(teamDefs, projectRoot, { tool, file }, 'current', childRoots, codebuddyDualRunner), tool).map((d) => (
+  return teamDefsForTool(scopedTeamDefs(teamDefs, projectRoot, { tool, file }, false, childRoots, codebuddyDualRunner), tool).map((d) => (
     d.matcher && d.matcher !== '*'
       ? { id: d.key, event: d.event, matcher: d.matcher, command: d.command }
       : { id: d.key, event: d.event, command: d.command }
@@ -3603,7 +3537,7 @@ export async function reconcileHooks(
 
   const allPriorRecords = manifest?.[tool] ?? [];
   const renderCodebuddyWindows = tool === 'codebuddy' && process.platform === 'win32' && opts.codebuddyDualRunner === true;
-  const scopedDefs = scopedTeamDefs(teamDefs, opts.teamHookProjectRoot, { tool, file: settingsPath }, 'current', opts.teamHookChildRoots, renderCodebuddyWindows);
+  const scopedDefs = scopedTeamDefs(teamDefs, opts.teamHookProjectRoot, { tool, file: settingsPath }, false, opts.teamHookChildRoots, renderCodebuddyWindows);
 
   const projectRecords = opts.teamHookProjectRoot
     ? allPriorRecords.filter((r) => isGatedForProject(r.command, opts.teamHookProjectRoot!))

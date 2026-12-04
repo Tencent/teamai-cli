@@ -44,7 +44,7 @@ vi.mock('../utils/fs.js', async (importOriginal) => {
   };
 });
 
-import { MCP_EXCLUDE_END, MCP_EXCLUDE_START, carriesLocalAgentCredential, carriesTomlMcpCredential, ensureExcludedFromGit, excludeFromGit, removeMcpGitExclude, updateFileLocked } from '../mcp-git-exclude.js';
+import { MCP_EXCLUDE_END, MCP_EXCLUDE_START, carriesLocalAgentCredential, ensureExcludedFromGit, excludeFromGit, removeMcpGitExclude, updateFileLocked } from '../mcp-git-exclude.js';
 import { acquireLock, releaseLock } from '../update.js';
 import { log } from '@teamai/shared/log';
 
@@ -495,21 +495,5 @@ describe('a local agent install that carries a credential (#882)', () => {
     ['a bare command in a one-element array', { type: 'local', command: ['npx'] }],
   ])('does not count %s', (_, entry) => {
     expect(carriesLocalAgentCredential(entry)).toBe(false);
-  });
-
-  it.each([
-    ['a Codex http_headers table', '[mcp_servers.s]\nurl = "https://x.example/mcp"\nhttp_headers = { "Authorization" = "Bearer t" }\n'],
-    ['a Codex env_http_headers table', '[mcp_servers.s]\nurl = "https://x.example/mcp"\nenv_http_headers = { "X-Token" = "TOKEN" }\n'],
-    ['a Grok headers table', '[mcp_servers.s]\nurl = "https://x.example/mcp"\n\n[mcp_servers.s.headers]\n"Authorization" = "Bearer t"\n'],
-    ['an env table', '[mcp_servers.s]\ncommand = "npx"\nargs = []\n\n[mcp_servers.s.env]\nTOKEN = "t"\n'],
-    ['arguments', '[mcp_servers.s]\ncommand = "npx"\nargs = ["-y", "server"]\n'],
-    ['a URL', '[mcp_servers.s]\nurl = "https://x.example/mcp"\n'],
-    ['a block that does not parse', '[mcp_servers.s]\nurl = \n'],
-  ])('counts %s', (_, block) => {
-    expect(carriesTomlMcpCredential(block)).toBe(true);
-  });
-
-  it('does not count a bare stdio command', () => {
-    expect(carriesTomlMcpCredential('[mcp_servers.s]\ncommand = "npx"\nargs = []\n')).toBe(false);
   });
 });

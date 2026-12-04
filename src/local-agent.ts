@@ -41,12 +41,10 @@ import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename 
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
 import { resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
-import { grokModelIdsIn, grokModelsIn, removalKeepsMemberSettings, removeGrokModel, writeGrokModels, type GrokModel } from './grok-models.js';
 import {
   supportsTransport,
   renderJsonEntry,
-  isTomlMcp,
-  renderTomlMcpBlock,
+  renderCodexBlock,
   entryHash,
   museEntryHash,
   serverNameProblem,
@@ -59,8 +57,6 @@ import {
   writeJsonDoc,
   withMcpLock,
   restoreMcpDoc,
-  restoreCodexConfig,
-  isValidMcpToml,
   writeCodexAtomic,
   spliceCodexBlock,
   codexServerNames,
@@ -479,7 +475,7 @@ function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
 
   if (normalized === 'claude') return 'claude';
 
-  if (normalized === 'openclaw' || normalized === 'hermes' || normalized === 'dsh' || normalized === 'grok') return normalized;
+  if (normalized === 'openclaw' || normalized === 'hermes' || normalized === 'dsh') return normalized;
 
   return undefined;
 }
@@ -2855,7 +2851,7 @@ async function scanModelsFromDisk(tool: string, workspacePath?: string): Promise
   const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
   const agentKind = modelAgentKind(tool);
 
-  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok')) {
+  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh')) {
     if (workspacePath) return [];
     const record = manifest.deliveredModels?.[agentKind];
 
@@ -4911,7 +4907,7 @@ async function mayHoldModelKey(file: string): Promise<boolean> {
   let content: string | null;
 
   try {
-    content = await readFileIfExists(file);
+    content = await readFileSafe(file);
   } catch {
     return true;
   }
@@ -4990,7 +4986,7 @@ export async function modelFilesBehind(
 
     const there = options.withKey
       ? await mayHoldModelKey(file)
-      : await fs.promises.lstat(file).then(() => true, (error) => errnoCode(error) !== 'ENOENT');
+      : await fs.promises.lstat(file).then(() => true, () => false);
 
     if (there) files.add(file);
   }
@@ -5079,58 +5075,6 @@ async function removeWorkspaceModels(): Promise<string[]> {
     }
   }
 
-  for (const [file, record] of Object.entries(manifest.deliveredModels?.grok?.files ?? {})) {
-    if (record.agent !== 'grok') continue;
-
-    try {
-      await withMcpLock(async () => {
-        const source = await readFileIfExists(file);
-
-        if (source === null) return;
-        const present = grokModelIdsIn(source);
-        const current = grokModelsIn(source);
-        let next = source;
-        let kept = false;
-
-        for (const [id, entry] of Object.entries(record.entries)) {
-          if (!present.has(id)) continue;
-
-          const value = current.get(id);
-
-          if (!value || modelHash(value) !== entry.hash) {
-            log.warn(`Could not remove teamai's model "${id}" from ${file}: its table was edited or holds a setting teamai does not manage.`);
-            kept = true;
-            continue;
-          }
-
-          // A setting a member added under the table is not teamai's to take: the file keeps its record.
-          if (!removalKeepsMemberSettings(next, [id])) {
-            log.warn(`Could not remove teamai's model "${id}" from ${file}: its table holds a setting teamai does not manage.`);
-            kept = true;
-            continue;
-          }
-
-          const candidate = removeGrokModel(next, id);
-
-          if (grokModelIdsIn(candidate).has(id)) {
-            log.warn(`Could not remove teamai's model "${id}" from ${file}: its table could not be safely removed.`);
-            kept = true;
-            continue;
-          }
-
-          next = candidate;
-        }
-
-        if (kept) left.push(file);
-
-        if (next !== source) await writeFileAtomic(file, next);
-      });
-    } catch (e) {
-      left.push(file);
-      log.warn(`Could not remove teamai's models from ${file}: ${messageOf(e)}`);
-    }
-  }
-
   return left;
 }
 
@@ -5141,7 +5085,7 @@ interface BuddyModelsDocument {
 }
 
 async function readBuddyModelEntries(filePath: string): Promise<BuddyModelsDocument> {
-  const source = await readFileIfExists(filePath);
+  const source = await readFileSafe(filePath);
 
   // The current WorkBuddy / CodeBuddy documentation uses an object wrapper.
   // Product releases also accept the legacy top-level array, so preserve that
@@ -5239,11 +5183,7 @@ async function reconcileBuddyModels(
   }
 
   const document = doc ?? preserved;
-
-  const present = await fs.promises.lstat(targetFile).catch((error) => {
-    if (errnoCode(error) === 'ENOENT') return null;
-    throw error;
-  });
+  const present = await fs.promises.lstat(targetFile).catch(() => null);
 
   if (workspacePath && Object.keys(nextManaged).length === 0 && holdsNoModels(document)) {
     if (!present || (scopeManifest.createdModelsFile && !present.isSymbolicLink() && await gitUntracked(targetFile))) {
@@ -5459,7 +5399,7 @@ async function applyModelConfig(
 
   // The record is saved through `commit`, after the writes land: a failed record write rolls the files back instead
   // of leaving the member with models the manifest does not know teamai delivered.
-  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok') => async (record: ModelDeliveryRecord): Promise<void> => {
+  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh') => async (record: ModelDeliveryRecord): Promise<void> => {
     await writeJsonAtomic(getModelManifestPath(), {
       ...manifest,
       deliveredModels: { ...manifest.deliveredModels, [kind]: record },
@@ -5480,21 +5420,6 @@ async function applyModelConfig(
 
   if (agentKind === 'dsh') {
     await reconcileDshModels(models, fullSnapshot, manifest.deliveredModels?.dsh, toolHome('dsh'), saveDelivered('dsh'));
-
-    return;
-  }
-
-  if (agentKind === 'grok') {
-    if (scope === 'project' && !workspacePath) {
-      throw new Error('apply_model_config: workspace command is missing workspace_path');
-    }
-
-    const file = workspacePath
-      ? path.join(workspacePath, '.grok', 'config.toml')
-      : path.join(toolHome('grok'), 'config.toml');
-
-    if (workspacePath && models.length > 0) await keepModelKeyOutOfGit(file);
-    await reconcileGrokModels(models, fullSnapshot, manifest.deliveredModels?.grok, file, saveDelivered('grok'));
 
     return;
   }
@@ -5918,24 +5843,6 @@ async function leaveOtherMcpLocation(
   if (removed && fromTree) await deleteEmptiedMcpFile(other.file).catch(() => false);
 }
 
-async function prepareTomlMcpInstall(
-  format: 'codex' | 'grok', file: string, slug: string, def: McpServerDef,
-): Promise<{ previous: string | null; next: string; block: string }> {
-  const previous = await readFileIfExists(file);
-
-  if (previous !== null && !isValidMcpToml(previous)) throw new Error(`install_mcp: cannot parse ${file} as TOML`);
-
-  const block = renderTomlMcpBlock(format, def);
-  const next = spliceCodexBlock(previous ?? '', slug, block);
-
-  if (!isValidMcpToml(next)) {
-    throw new Error(`install_mcp: editing ${file} would produce invalid TOML. `
-      + 'If mcp_servers is an inline table, expand it into [mcp_servers.<name>] tables and install the server again.');
-  }
-
-  return { previous, next, block };
-}
-
 async function installMcpServer(
   config: LocalAgentConfig,
   command: LocalAgentCommand,
@@ -5994,11 +5901,6 @@ async function installMcpServer(
   const target = describeMcpLocation({ file: targetFile, projectKey: active?.projectKey });
   const fileOf = (record: ManagedMcpRecord): string => recordedFileOf({ ...place, file: targetFile, mappedFile }, record);
 
-  // Loading project ownership can migrate legacy records. Validate the edit before even that write.
-  const edit = isTomlMcp(format)
-    ? { kind: 'toml' as const, ...await prepareTomlMcpInstall(format, targetFile, slug, def) }
-    : { kind: 'json' as const, format };
-
   const { resolveDataHomeForScope } = await import('./config.js');
   const dataHome = await resolveDataHomeForScope(projectScope ? 'project' : 'user', projectScope ? workspacePath : undefined);
   const { manifestPath, manifest, save } = await loadLocalAgentMcpManifest(localConfig, dataHome);
@@ -6040,56 +5942,33 @@ async function installMcpServer(
   }));
 
   const owned = candidates.filter((_, i) => inTarget[i]);
-  const ownedRecord = owned.find((r) => r.name === slug);
+  const ownedNames = new Set(owned.map((r: ManagedMcpRecord) => r.name));
   const otherKey = other ? mcpManifestKey(other) : undefined;
 
   const movedFrom = candidates.find((r: ManagedMcpRecord, i) => r.name === slug && !inTarget[i])
     ?? (otherKey ? manifest[otherKey]?.find((r) => r.name === slug) : undefined);
-
-  const previousRecord = ownedRecord ?? movedFrom;
 
   // A record that does not parse may name the entry already there: incomplete ownership never makes it teamai's to
   // overwrite (`mcpOwnersOf`).
   const unreadableRecord = elsewhere.unreadable.length === 0 ? ''
     : '; an ownership record could not be read, so repair it if that server is teamai\'s';
 
-  if (edit.kind === 'toml') {
-    const { block, previous, next } = edit;
+  if (format === 'codex') {
+    const block = renderCodexBlock(def);
     const hash = entryHash(block);
+    let source = (await readFileIfExists(targetFile)) ?? '';
+    const present = new Set(codexServerNames(source));
 
-    if (codexServerNames(previous ?? '').includes(slug) && !ownedRecord) {
+    if (present.has(slug) && !ownedNames.has(slug)) {
       throw new Error(`install_mcp: server "${slug}" exists in ${tool} config and is not managed by teamai${unreadableRecord}`);
     }
 
-    const inTree = projectScope && !active?.projectKey;
-    const credential = inTree && await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def, true);
-    const record: ManagedMcpRecord = { name: slug, hash, file: targetFile };
-    const provisional = credential && !previousRecord;
-
-    if (projectScope) record.resolved = credential;
-
-    // Keep an existing record until the config write succeeds. A new credential
-    // install still records ownership before adding a Git exclusion (#882).
-    if (provisional) {
-      updateManifestRecord(manifest, manifestKey, record);
-      await save();
-    }
-
-    if (credential) await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, def);
-    await writeCodexAtomic(targetFile, next);
-
-    if (!provisional) {
-      updateManifestRecord(manifest, manifestKey, record);
-
-      try {
-        await save();
-      } catch (error) {
-        await restoreFailedMcpInstall(targetFile, manifestPath, messageOf(error), () => restoreCodexConfig(targetFile, previous));
-        throw error;
-      }
-    }
+    updateManifestRecord(manifest, manifestKey, { name: slug, hash, file: targetFile });
+    await save();
+    source = spliceCodexBlock(source, slug, block);
+    await writeCodexAtomic(targetFile, source);
   } else {
-    const entry = renderJsonEntry(edit.format, def);
+    const entry = renderJsonEntry(format, def);
     const serverKey = active ? mcpKeyOf(active) : place.key;
     const hash = entryHash(entry);
     const valueHash = format === 'muse' ? museEntryHash(entry) : undefined;
@@ -6110,6 +5989,8 @@ async function installMcpServer(
     // Check Git without changing it until ownership is persisted. Recheck protection before writing the credential (#882).
     // A local scope is outside the working tree: no git exclusion applies to it.
     const credential = projectScope && !active?.projectKey && await keepCredentialOutOfGit({ ...localConfig, dataHome }, tool, slug, targetFile, entry, true);
+    // A record of this server in the file CodeBuddy no longer reads is existing ownership too (#993).
+    const previousRecord = owned.find((record) => record.name === slug) ?? movedFrom;
 
     const ownership = (bare?: boolean): ManagedMcpRecord => {
       const record: ManagedMcpRecord = { name: slug, hash };
@@ -6151,7 +6032,17 @@ async function installMcpServer(
       try {
         await save();
       } catch (error) {
-        if (previousRecord) await restoreFailedMcpInstall(targetFile, manifestPath, messageOf(error), () => restoreMcpDoc(targetFile, doc));
+        if (previousRecord) {
+          try {
+            await restoreMcpDoc(targetFile, doc);
+          } catch (restoreError) {
+            throw new Error(
+              `install_mcp: ownership write failed (${error instanceof Error ? error.message : String(error)}), and restoring ${targetFile} failed `
+              + `(${restoreError instanceof Error ? restoreError.message : String(restoreError)}). The config may not match ${manifestPath}. Repair the config and ownership record after fixing both write errors, then install the server again.`,
+              { cause: restoreError },
+            );
+          }
+        }
 
         throw error;
       }
@@ -6177,18 +6068,6 @@ async function installMcpServer(
   log.debug(`local-agent: installed MCP server "${slug}" for ${tool} (scope=${scope})`);
 
   return command.version;
-}
-
-async function restoreFailedMcpInstall(file: string, manifestPath: string, writeFailure: string, restore: () => Promise<void>): Promise<void> {
-  try {
-    await restore();
-  } catch (restoreError) {
-    throw new Error(
-      `install_mcp: ownership write failed (${writeFailure}), and restoring ${file} failed `
-      + `(${messageOf(restoreError)}). The config may not match ${manifestPath}. Repair the config and ownership record after fixing both write errors, then install the server again.`,
-      { cause: restoreError },
-    );
-  }
 }
 
 /**
@@ -6243,7 +6122,7 @@ async function keepCredentialOutOfGit(
   tool: string,
   slug: string,
   file: string,
-  entry: McpJsonEntry | McpServerDef,
+  entry: McpJsonEntry,
   dryRun = false,
 ): Promise<boolean> {
   const { carriesLocalAgentCredential, ensureExcludedFromGit } = await import('./mcp-git-exclude.js');
@@ -6283,16 +6162,6 @@ async function ownersInOtherScopes(
   const { owners, unreadable } = await mcpOwnersOf({ tool, file }, new Set([ownManifestPath]));
 
   return { owners: owners.filter(({ record }) => record.name === slug), unreadable };
-}
-
-async function readValidTomlMcpForUninstall(file: string): Promise<string | null> {
-  const source = await readFileIfExists(file);
-
-  if (source !== null && !isValidMcpToml(source)) {
-    throw new Error(`uninstall_mcp: cannot parse ${file}. Ownership was kept; repair the config and uninstall the server again.`);
-  }
-
-  return source;
 }
 
 async function uninstallMcpServer(
@@ -6360,9 +6229,8 @@ async function uninstallMcpServer(
 
     if (shared) {
       // Nothing to write: the record below is all this scope gives up. The entry stays for its other owner.
-      if (isTomlMcp(format)) {
-        const source = await readValidTomlMcpForUninstall(targetFile);
-        const block = source === null ? null : codexBlockIn(source, slug);
+      if (format === 'codex') {
+        const block = codexBlockIn((await readFileIfExists(targetFile)) ?? '', slug);
 
         if (block !== null) keptHash = entryHash(block);
       } else {
@@ -6372,20 +6240,13 @@ async function uninstallMcpServer(
 
         if (doc?.servers[slug] !== undefined) keptHash = entryHash(doc.servers[slug]);
       }
-    } else if (isTomlMcp(format)) {
-      const source = await readValidTomlMcpForUninstall(targetFile);
+    } else if (format === 'codex') {
+      const source = (await readFileIfExists(targetFile)) ?? '';
+      const next = spliceCodexBlock(source, slug, null);
 
-      if (source !== null) {
-        const next = spliceCodexBlock(source, slug, null);
-
-        if (next !== source) {
-          if (!isValidMcpToml(next)) {
-            throw new Error(`uninstall_mcp: editing ${targetFile} would produce invalid TOML. Ownership was kept; repair the config and uninstall the server again.`);
-          }
-
-          await writeCodexAtomic(targetFile, next);
-          restoreConfig = () => writeCodexAtomic(targetFile, source);
-        }
+      if (next !== source) {
+        await writeCodexAtomic(targetFile, next);
+        restoreConfig = () => writeCodexAtomic(targetFile, source);
       }
     } else {
       const serverKey = mcpKeyOf(recorded);
@@ -6862,7 +6723,7 @@ async function moveToLocalScope(
   const localKey = mcpManifestKey(local);
   const records = manifest[treeKey] ?? [];
 
-  if (records.length === 0 || isTomlMcp(tree.format)) return;
+  if (records.length === 0 || tree.format === 'codex') return;
   const serverKey = mcpKeyOf(tree);
   const there = describeMcpLocation(local);
   const from = await readJsonDoc(tree.file, serverKey, { syntax: tree.syntax, format: tree.format });
@@ -7888,7 +7749,7 @@ function stableJson(value: JsonValue): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-type ModelDeliveryValue = JsonObject | z.infer<typeof OpenclawModelSchema> | z.infer<typeof HermesModelSchema> | z.infer<typeof DshModelSchema> | GrokModel;
+type ModelDeliveryValue = JsonObject | z.infer<typeof OpenclawModelSchema> | z.infer<typeof HermesModelSchema> | z.infer<typeof DshModelSchema>;
 
 /** sha256 over a model entry or provider's stable JSON form. */
 function modelHash(value: ModelDeliveryValue): string {
@@ -9422,7 +9283,7 @@ export async function scanDeliveredModels(
     let entries: Map<string, ModelFileEntry>;
 
     try {
-      entries = agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : agent === 'grok' ? grokFileEntries(raw) : dshFileEntries(file, raw);
+      entries = agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : dshFileEntries(file, raw);
     } catch {
       continue;
     }
@@ -9473,99 +9334,6 @@ function hermesFileEntries(file: string, raw: string): Map<string, ModelFileEntr
   }
 
   return entries;
-}
-
-function grokFileEntries(raw: string): Map<string, ModelFileEntry> {
-  const entries = new Map<string, ModelFileEntry>();
-
-  for (const [id, value] of grokModelsIn(raw)) entries.set(id, { name: value.name, value });
-
-  return entries;
-}
-
-export async function reconcileGrokModels(
-  models: readonly DeliveredModel[],
-  fullSnapshot: boolean,
-  previous: ModelDeliveryRecord | undefined,
-  file: string,
-  commit?: ModelDeliveryCommit,
-): Promise<ModelDeliveryRecord> {
-  // MCP rewrites the same TOML file. Even a failed model commit must finish
-  // restoring its snapshot before another writer can read or change the file.
-  return withMcpLock(() => reconcileGrokModelsLocked(models, fullSnapshot, previous, file, commit));
-}
-
-async function reconcileGrokModelsLocked(
-  models: readonly DeliveredModel[],
-  fullSnapshot: boolean,
-  previous: ModelDeliveryRecord | undefined,
-  file: string,
-  commit?: ModelDeliveryCommit,
-): Promise<ModelDeliveryRecord> {
-  checkModels(models);
-  const previousEntries = previous?.files[file]?.entries ?? {};
-  const previousIds = Object.keys(previousEntries);
-  const snapshot = await fileSnapshot(file);
-
-  try {
-    await writeGrokModels(file, models, previousIds, fullSnapshot, (id, value) => value !== undefined
-      && previousEntries[id] !== undefined
-      && modelHash(value) === previousEntries[id].hash);
-    const raw = await readFileSafe(file);
-    const written = grokModelsIn(raw ?? '');
-    const entries: ModelDeliveryRecord['files'][string]['entries'] = {};
-
-    for (const model of models) {
-      const value = written.get(model.model_id);
-
-      if (!value) throw new Error(`apply_model_config: grok did not keep model "${model.model_id}" in ${file}`);
-      entries[model.model_id] = { provider: model.provider, name: model.name, hash: modelHash(value) };
-    }
-
-    if (!fullSnapshot) {
-      for (const [id, entry] of Object.entries(previousEntries)) {
-        const value = written.get(id);
-
-        if (entries[id] === undefined && value && modelHash(value) === entry.hash) entries[id] = entry;
-      }
-    } else {
-      const present = grokModelIdsIn(raw ?? '');
-
-      for (const [id, entry] of Object.entries(previousEntries)) {
-        // A table the member edited stays on disk. Keep the record of what teamai delivered;
-        // hashing the edit would make teardown treat it as managed.
-        if (entries[id] === undefined && present.has(id)) entries[id] = entry;
-      }
-    }
-
-    const files = { ...previous?.files };
-
-    if (Object.keys(entries).length === 0) delete files[file];
-    else {
-      files[file] = {
-        agent: 'grok',
-        provider: models[0]?.provider ?? previous?.files[file]?.provider ?? 'grok',
-        entries,
-      };
-    }
-
-    const record: ModelDeliveryRecord = previous?.credentials
-      ? { version: 1, files, credentials: previous.credentials }
-      : { version: 1, files };
-
-    await commit?.(record);
-
-    return record;
-  } catch (error) {
-    const unrestored = await restoreModelWrites([{ file, original: snapshot.content, originalMode: snapshot.mode, next: null, private: false }]);
-
-    throw new Error(
-      unrestored.length === 0
-        ? `${messageOf(error)}. The model files were restored.`
-        : `${messageOf(error)}. These files could not be restored: ${unrestored.join('; ')}`,
-      { cause: error },
-    );
-  }
 }
 
 function dshFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {
