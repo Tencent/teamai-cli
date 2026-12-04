@@ -70,7 +70,8 @@ function stepArgs(input: StepArgsInput, { interactive }: StepArgsHow): string[] 
 
   if (interactive) return [...unattended, ...model, ...effort, ...resume, ...turns, ...agent, input.prompt];
 
-  return ['-p', ...HEADLESS, ...unattended, ...model, ...effort, ...resume, ...turns, ...agent, input.prompt];
+  // `-p` takes the next argument as the prompt, so a flag here would be the prompt.
+  return ['-p', input.prompt, ...HEADLESS, ...unattended, ...model, ...effort, ...resume, ...turns, ...agent];
 }
 
 /** How teamai launches grok headless. Prompt is an argument of `-p`. */
@@ -79,7 +80,7 @@ export const launch = {
     call: {
       evidence: 'docs',
       prompt: 'argv',
-      args: (input) => ['-p', ...HEADLESS, ...UNATTENDED, input.prompt],
+      args: (input) => ['-p', input.prompt, ...HEADLESS, ...UNATTENDED],
       read: readGrok,
       resume: { evidence: 'docs', args: (session) => ['--resume', session] },
     },

@@ -7,7 +7,7 @@ import { tools } from './definitions.js';
 const platformFacts = {
   grok: {
     store: { in: 'tool-home', home: 'grok', dir: 'sessions' },
-    resume: (id) => `grok -p --resume ${id}`,
+    resume: (id) => `grok --resume ${id}`,
     thinking: false,
     images: false,
     nativeTools: new Set(['bash', 'read_file', 'write_file', 'edit_file', 'grep', 'glob', 'web_search']),
