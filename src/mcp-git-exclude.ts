@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { z } from 'zod';
-import { parse as parseToml } from 'smol-toml';
 import type { McpServerDef } from './types.js';
 import type { McpTarget } from './mcp-reconcile.js';
 import {
@@ -72,38 +71,6 @@ export function carriesLocalAgentCredential<TEntry>(entry: TEntry): boolean {
 
   return [fields.url, fields.serverUrl, fields.httpUrl].some((value) => TextOrEmptySchema.parse(value).trim() !== '');
 }
-
-/**
- * Whether a `[mcp_servers.<name>]` TOML block carries a credential (#882), by what
- * `carriesLocalAgentCredential` judges: Codex and Grok keep a header in `http_headers`,
- * `env_http_headers` or a `headers` table. A block that does not parse may hold anything.
- */
-export function carriesTomlMcpCredential(block: string): boolean {
-  let servers: unknown;
-
-  try {
-    servers = TableSchema.parse(parseToml(block)).mcp_servers;
-  } catch {
-    return true;
-  }
-
-  const parsed = TableSchema.safeParse(servers);
-
-  if (!parsed.success) return false;
-
-  for (const value of Object.values(parsed.data)) {
-    const fields = TableSchema.safeParse(value);
-
-    if (!fields.success) continue;
-    const { headers, http_headers: http, env_http_headers: envHttp, ...rest } = fields.data;
-
-    return carriesLocalAgentCredential({ ...rest, headers: [http, envHttp, headers].find((table) => FilledSchema.safeParse(table).success) });
-  }
-
-  return false;
-}
-
-const TableSchema = z.record(z.string(), z.unknown());
 
 /** The fields of an installed JSON MCP entry that can carry a credential, each holding anything. */
 const LocalAgentEntrySchema = z.object({

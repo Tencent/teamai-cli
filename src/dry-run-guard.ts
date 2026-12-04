@@ -126,7 +126,6 @@ export const NO_DRY_RUN_PREVIEW = {
   track: 'hook-only',
   'track-slash': 'hook-only',
   'dashboard-report': 'hook-only',
-  'grok-hook-copy-check': 'hook-only',
   'hook-dispatch': 'hook-only',
   'contribute-check': 'hook-only',
   'todowrite-hint': 'hook-only',

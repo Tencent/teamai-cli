@@ -368,70 +368,6 @@ function agyStdout(stdout: string): ToolReport | null {
   return report;
 }
 
-/** Grok's one headless JSON object: its answer, stop reason, session and usage. */
-const GrokReply = z.object({
-  text: Label,
-  stopReason: Label,
-  error: Label,
-  sessionId: Label,
-  usage: z.object({
-    inputTokens: Count,
-    input_tokens: Count,
-    outputTokens: Count,
-    output_tokens: Count,
-    cachedReadTokens: Count,
-    cache_read_input_tokens: Count,
-  }).optional().catch(undefined),
-});
-
-function grokStdout(stdout: string): ToolReport | null {
-  let record: JsonValue | undefined;
-
-  try {
-    record = JsonValueSchema.parse(JSON.parse(stdout.trim()));
-  } catch {
-    record = jsonRecords(stdout).at(-1);
-  }
-
-  const reply = record === undefined ? undefined : GrokReply.safeParse(record).data;
-
-  if (reply === undefined) return null;
-  const report: ToolReport = {};
-
-  if (reply.text !== undefined) {
-    try {
-      const output: unknown = JSON.parse(reply.text);
-
-      report.output = output;
-    } catch {
-      // An answer that is not JSON is reported as the text Grok printed.
-      report.output = reply.text;
-    }
-  }
-
-  if (reply.sessionId !== undefined) report.session = reply.sessionId;
-
-  const tokens: TokenUsage = {};
-  const input = reply.usage?.inputTokens ?? reply.usage?.input_tokens;
-  const output = reply.usage?.outputTokens ?? reply.usage?.output_tokens;
-  const cached = reply.usage?.cachedReadTokens ?? reply.usage?.cache_read_input_tokens;
-
-  if (input !== undefined) tokens.input = input;
-
-  if (output !== undefined) tokens.output = output;
-
-  if (cached !== undefined) tokens.cachedInput = cached;
-
-  if (Object.keys(tokens).length > 0) report.tokens = tokens;
-
-  if (reply.error !== undefined) report.error = reply.error;
-  else if (reply.stopReason !== undefined && reply.stopReason !== '' && reply.stopReason !== 'end_turn' && reply.stopReason !== 'stop') {
-    report.error = `Grok stopped with ${reply.stopReason}`;
-  }
-
-  return Object.keys(report).length > 0 ? report : null;
-}
-
 /** A `stream_event` line of Claude's `--include-partial-messages`: the event it wraps, a message's start or a delta. */
 const ClaudeStreamLine = z.object({
   type: z.literal('stream_event'),
@@ -558,8 +494,6 @@ export function toolStdout(adapter: string, stdout: string): ToolReport | null {
   if (adapter === 'codex') return codexStdout(stdout);
 
   if (adapter === 'agy') return agyStdout(stdout);
-
-  if (adapter === 'grok') return grokStdout(stdout);
 
   if (adapter === 'opencode') return opencodeStdout(stdout);
 

@@ -9,7 +9,6 @@ import { BUILT_IN_TOOLS } from '@teamai/tool-definitions';
 import { runStepLaunch, toolLauncher, type StepLaunchHost, type ToolClosed, type ToolLauncher } from './run-step-launch.js';
 
 const claude = { name: 'claude', family: 'claude', step: BUILT_IN_TOOLS.claude.launch.claude.step, executable: '/usr/bin/claude' } as const;
-const grok = { name: 'grok', family: 'grok', step: BUILT_IN_TOOLS.grok.launch.grok.step, executable: '/usr/bin/grok' } as const;
 
 const written: unknown[] = [];
 
@@ -266,36 +265,5 @@ describe('runStepLaunch', () => {
     if (settled === 'still waiting') closeSync(openSync(resultPath, constants.O_WRONLY | constants.O_NONBLOCK));
     expect(settled).toMatchObject({ started: true, failure: { code: 'tool_failed', message: `claude left a pipe at its result path, ${resultPath}, not a regular file, so teamai did not read it` } });
     expect(written).toEqual([]);
-  });
-
-  it('reads a Grok step result from its native stdout when the tool wrote no result file', async () => {
-    const resultPath = await resultPathIn();
-    const { start } = fakeLauncher([JSON.stringify({
-      text: '{"ok":true}',
-      stopReason: 'end_turn',
-      sessionId: 'ses_1',
-      usage: { inputTokens: 10, outputTokens: 4, cachedReadTokens: 1 },
-    })]);
-
-    const ran = await runStepLaunch({ tool: grok, input: { prompt: 'Fix it.', cwd: os.tmpdir(), resultPath, secrets: {}, expected: 'a summary' }, start, interactive: false, host });
-
-    expect(ran).toMatchObject({ started: true, exitCode: 0, output: { ok: true }, session: 'ses_1', tokens: { input: 10, output: 4, cachedInput: 1 } });
-    expect(ran.failure).toBeUndefined();
-    expect(written).toEqual([{ output: { ok: true } }]);
-  });
-
-  it('takes plain Grok answer text as the output when the tool wrote no result file', async () => {
-    const { start } = fakeLauncher([JSON.stringify({ text: 'It uses Vitest.', stopReason: 'end_turn', sessionId: 'ses_2' })]);
-    const ran = await runStepLaunch({ tool: grok, input: { prompt: 'Fix it.', cwd: os.tmpdir(), resultPath: await resultPathIn(), secrets: {}, expected: 'a summary' }, start, interactive: false, host });
-
-    expect(ran).toMatchObject({ started: true, exitCode: 0, output: 'It uses Vitest.', session: 'ses_2' });
-    expect(ran.failure).toBeUndefined();
-  });
-
-  it('fails a Grok step that ends on an error in its native response', async () => {
-    const { start } = fakeLauncher([JSON.stringify({ text: '', stopReason: 'error', error: 'quota exceeded' })]);
-    const ran = await runStepLaunch({ tool: grok, input: { prompt: 'Fix it.', cwd: os.tmpdir(), resultPath: await resultPathIn(), secrets: {}, expected: 'a summary' }, start, interactive: false, host });
-
-    expect(ran.failure).toEqual({ code: 'tool_failed', message: 'grok ended on an error: quota exceeded' });
   });
 });
