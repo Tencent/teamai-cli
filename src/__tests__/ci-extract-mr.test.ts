@@ -115,6 +115,19 @@ describe('teamai ci write: the teamwiki update goes through teamai import', () =
     expect(mockPushRepoDirectly).toHaveBeenCalledWith(teamRepo, expect.any(String), [`learnings/${TODAY}-Test-Learning.md`]);
   });
 
+  it('updates the teamwiki when Git quotes the only changed source path', async () => {
+    git('config', 'core.quotePath', 'true');
+    await fse.outputFile(path.join(source, '订单', '计算.ts'), 'export function total() { return 42; }\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'add total');
+    const teamRepo = path.join(tmpDir, 'team-repo');
+    await fse.ensureDir(teamRepo);
+
+    await CiExtractMr.write(flags('https://github.com/org/repo/pull/7', teamRepo));
+
+    expect(mockStartImport).toHaveBeenCalledOnce();
+  });
+
   it('updates the teamwiki for a merge that only deletes a source file', async () => {
     await fse.remove(path.join(source, 'src', 'b.ts'));
     git('add', '-A');

@@ -182,9 +182,9 @@ async function changedSourceFiles(businessRepo: string): Promise<string[]> {
   const defaultBranch = await getDefaultBranch(businessRepo).catch(() => 'master');
 
   const diffCommands = [
-    ['diff', '--name-only', 'HEAD~1', 'HEAD'],
-    ['show', '--name-only', '--format=', 'HEAD'],
-    ['diff', '--name-only', `origin/${defaultBranch}...HEAD`],
+    ['diff', '--name-only', '-z', 'HEAD~1', 'HEAD'],
+    ['show', '--name-only', '-z', '--format=', 'HEAD'],
+    ['diff', '--name-only', '-z', `origin/${defaultBranch}...HEAD`],
   ];
 
   for (const args of diffCommands) {
@@ -194,7 +194,7 @@ async function changedSourceFiles(businessRepo: string): Promise<string[]> {
         { cwd: businessRepo, encoding: 'utf-8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] },
       );
 
-      const changedFiles = diffOutput.trim().split('\n')
+      const changedFiles = diffOutput.split('\0')
         .filter(f => f && /\.(ts|tsx|js|jsx|py|go|rs|java|swift|scala)$/.test(f));
 
       if (changedFiles.length > 0) return changedFiles;
