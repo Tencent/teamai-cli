@@ -17,7 +17,7 @@ import { queueOwner, sameQueueOwner, setAsideQueueOnModeSwitch } from './utils/p
 import { dropAllSearchIndexes } from './utils/search-index.js';
 import { reportsBranch } from './utils/reports-branch.js';
 import { learningsBranch } from './utils/learnings-branch.js';
-import { validateLocalAgentTokenReplacement } from './local-agent.js';
+import { assertHttpEndpoint, validateLocalAgentTokenReplacement } from './local-agent.js';
 
 /**
  * The member's AI tool, which an answer step, a prompt step and teamai's own AI calls run on: the first of `agents`,
@@ -939,6 +939,17 @@ export async function initHttp(
 ): Promise<void> {
   const { resolveApiKey, saveApiKey, getApiKeyPath } = await import('./api-key.js');
 
+  // Before any write: a bad endpoint would otherwise be stored as the team
+  // remote and reported as a finished init.
+  try {
+    assertHttpEndpoint(url);
+  } catch (e) {
+    log.error((e instanceof Error ? e.message : String(e)));
+    process.exitCode = 1;
+
+    return;
+  }
+
   log.info('Initializing teamai (HTTP read-only consumer)...');
   const requestedAgents = normalizeAgentList(options.agent);
   warnAboutUncheckedHttpAgentIds(requestedAgents);
@@ -946,7 +957,7 @@ export async function initHttp(
   // Step 6 below points the local agent at this endpoint; refuse a replacement
   // now, before anything is written (resolving the scope may migrate a config),
   // and only here: by Step 6 the local agent may read back the config this init saved.
-  const { assertNoLocalAgentReplacement, initLocalAgentHttp } = await import('./local-agent.js');
+  const { assertNoLocalAgentReplacement, initLocalAgentHttp, prepareLocalAgentHttpEndpointReplacement } = await import('./local-agent.js');
 
   validateLocalAgentTokenReplacement({ token: options.token, replaceToken: options.replaceToken });
 
@@ -1007,6 +1018,12 @@ export async function initHttp(
   }
 
   const replacedFile = existingLocalConfig && await readConfigFile(existingConfigPath);
+
+  if (!options.dryRun && (options.token?.trim() || resolveApiKey())) {
+    await prepareLocalAgentHttpEndpointReplacement({
+      endpoint: url, token: options.token, force: options.force, replaceToken: options.replaceToken, filterAgents: requestedAgents,
+    });
+  }
 
   // Step 1: API key. Persist --token when given (one command sets endpoint+key),
   // otherwise fall back to TEAMAI_API_TOKEN / an existing ~/.teamai/apikey.

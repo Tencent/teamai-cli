@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import JSON5 from 'json5';
 import { z } from 'zod';
 import * as localAgent from '../local-agent.js';
 import type { DeliveredModel, ModelDeliveryCommit, ModelDeliveryRecord } from '../local-agent.js';
+import { readGrokConfig, setGrokDefault } from '../grok-models.js';
 
 const { ModelDeliveryRecordSchema, scanDeliveredModels } = localAgent;
 
@@ -555,6 +557,28 @@ describe('local-agent: apply_model_config', () => {
     expect(await fse.pathExists(modelManifest)).toBe(false);
   });
 
+  it('takes teamai\'s models out of a workspace Grok config on remove-http, and keeps the member\'s', async () => {
+    const workspace = path.join(home, 'project');
+    const config = path.join(workspace, '.grok/config.toml');
+    await fse.outputFile(config, '[model.member]\nmodel = "member"\n');
+    const configPath = path.join(home, '.teamai/local-agent/config.json');
+    const agent = await fse.readJson(configPath);
+    agent.workspaceBindings[workspace] = { projectId: 5, projectName: 'Project 5', boundAt: '2026-09-09T00:00:00.000Z', ideType: 'grok' };
+    await fse.writeJson(configPath, agent);
+    stubSync({ id: 48, type: 'apply_model_config', scope: 'workspace', workspace_path: workspace, cmd: JSON.stringify(deliveredModel) });
+    const { reportAndSyncLocalAgent, removeLocalAgentHttp } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: workspace, tool: 'grok', status: 'running' });
+
+    expect(await fse.readFile(config, 'utf8')).toContain('proxy-token');
+
+    process.exitCode = undefined;
+    await removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    expect((await fse.readFile(config, 'utf8')).trimEnd()).toBe('[model.member]\nmodel = "member"');
+    expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(false);
+  });
+
   it('keeps a model record remove-http cannot read, and takes the models out once it can', async () => {
     const workspace = path.join(home, 'project');
     await fse.ensureDir(workspace);
@@ -930,6 +954,17 @@ describe('local-agent: apply_model_config', () => {
 });
 
 describe('local-agent: native candidate delivery', () => {
+  // A report for OpenClaw asks the `openclaw` on PATH for its default workspace, once per report.
+  // These cases report several times; a real CLI on the machine spends that budget and the test times out.
+  beforeEach(async () => {
+    const exec = await import('@teamai/shared/exec');
+    const probeBinary = exec.probeBinary;
+
+    vi.spyOn(exec, 'probeBinary').mockImplementation((binary, args, executor) => (
+      binary === 'openclaw' ? Promise.resolve('') : probeBinary(binary, args, executor)
+    ));
+  });
+
   it.each(['openclaw', 'hermes'] as const)('accumulates and reports %s candidates without changing the current model', async (tool) => {
     const file = path.join(home, `.${tool}`, tool === 'openclaw' ? 'openclaw.json' : 'config.yaml');
     const current = 'personal/current';
@@ -1761,6 +1796,62 @@ describe('Hermes delivered model candidates', () => {
   });
 });
 
+describe('Grok delivered models', () => {
+  const grok = (models: readonly DeliveredModel[], full: boolean, previous?: ModelDeliveryRecord, workspace = false) =>
+    localAgent.reconcileGrokModels(models, full, previous, path.join(root, 'config.toml'), undefined, workspace);
+  const read = () => readGrokConfig(fs.readFileSync(path.join(root, 'config.toml'), 'utf8'));
+
+  it('keeps every model of incremental deliveries in the record, so an empty snapshot removes them all', async () => {
+    const file = path.join(root, 'config.toml');
+
+    fs.writeFileSync(file, '# mine\n[model.member]\nmodel = "member"\n');
+    const first = await grok([model('a')], false);
+    const second = await grok([model('b')], false, first);
+
+    expect([...read().models.keys()]).toEqual(['member', 'a', 'b']);
+    expect(read().defaultModel).toBe('a');
+    if (process.platform !== 'win32') expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+
+    const cleared = await grok([], true, second);
+
+    expect([...read().models.keys()]).toEqual(['member']);
+    expect(read().defaultModel).toBeUndefined();
+    expect(fs.readFileSync(file, 'utf8')).toContain('# mine');
+    expect(cleared.files).toEqual({});
+  });
+
+  it('refuses a delivered id that matches a table teamai did not write, and leaves the file alone', async () => {
+    const file = path.join(root, 'config.toml');
+    const before = '[model."a"]\nmodel = "member-a"\n';
+
+    fs.writeFileSync(file, before);
+
+    await expect(grok([model('a')], false)).rejects.toThrow(/did not write; teamai does not overwrite it/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('moves the default it set as its models change, and keeps one the member chose', async () => {
+    const both = await grok([model('a'), model('b')], true);
+    const moved = await grok([model('b')], true, both);
+
+    expect(read().defaultModel).toBe('b');
+
+    fs.writeFileSync(path.join(root, 'config.toml'), setGrokDefault(fs.readFileSync(path.join(root, 'config.toml'), 'utf8'), 'member'));
+    await grok([model('c')], true, moved);
+
+    expect(read().defaultModel).toBe('member');
+    expect([...read().models.keys()]).toEqual(['c']);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps a workspace config out of git before a key goes in', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: root });
+
+    await grok([model('a')], true, undefined, true);
+
+    expect(execFileSync('git', ['check-ignore', 'config.toml'], { cwd: root, encoding: 'utf8' }).trim()).toBe('config.toml');
+  });
+});
+
 function seedDshProfile(base: string, name = 'web'): string {
   const dir = path.join(base, 'profiles', name);
 
@@ -2015,5 +2106,16 @@ describe('model delivery transaction', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
   });
 
+  it('restores Grok\'s config.toml when the record commit fails', async () => {
+    const file = path.join(root, 'config.toml');
+    const original = '# keep\n[session]\nauto_compact = true\n';
+
+    fs.writeFileSync(file, original);
+
+    await expect(localAgent.reconcileGrokModels([model('managed-a')], false, undefined, file, async () => {
+      throw new Error('manifest write failed');
+    })).rejects.toThrow(/manifest write failed.*restored/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
 });
 });

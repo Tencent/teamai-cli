@@ -211,7 +211,7 @@ program
   .argument('[repo]', 'Team repo (owner/repo or full URL). Pass "." for self mode (the current git repo is the team repo).')
   .option('--repo <repo>', 'Team repo (alias of the positional argument)')
   .option('--http <url>', 'Git-free HTTP team repo (read-only consumer; only needs an API key)')
-  .option('--provider <name>', 'Git provider for the team repo on this machine: tgit, github, cnb, gitlab, gitcode, or git. Skips auto-detection. `git` uses your existing Git auth and needs no platform token, but opens no PR/MR.')
+  .option('--provider <name>', 'Git provider for the team repo on this machine: tgit, github, cnb, gitlab, gitcode, codeup, or git. Skips auto-detection. `git` uses your existing Git auth and needs no platform token, but opens no PR/MR.')
   .option('--self', 'Self mode: the current git repo is the team repo (equivalent to `teamai init .`). Knowledge lives on main under .teamai/; reports go to the teamai-reports orphan branch.')
   .option('--token <key>', 'API key for HTTP team repo / status reporting (stored 0600, never committed). Also reads TEAMAI_API_TOKEN. With --http and a single --agent, an sk- token is kept for that agent only, next to the other agents\' tokens (--force keeps them too); while that agent\'s current token still works it is kept and the new one is not used unless --replace-token is passed. Without --agent on a machine where one agent already holds a token, that agent takes it, or — keeping its working one — the new token serves the tools without a token of their own.')
   .option('--replace-token', 'With --http and --token, use the supplied token without checking the old one. Only an sk- token changes: a shared key already replaced the old one, so the option has nothing to do for it. Other agents keep their tokens; the backend may invalidate this agent\'s old token.')
@@ -724,6 +724,22 @@ sourceCmd
   .action(async () => {
     const { runPluginReconcileWorker } = await import('./local-agent.js');
     await runPluginReconcileWorker();
+  });
+
+sourceCmd
+  .command('a2a-control', { hidden: true })
+  .description('Poll the HTTP source for A2A configuration')
+  .option('--agent <name>', 'Agent receiving A2A configuration')
+  .option('--report', 'Refresh the default workspace inventory')
+  .action(async (options: { agent?: string; report?: boolean }) => {
+    if (options.agent && options.agent !== 'openclaw' && options.agent !== 'hermes') {
+      sourceCmd.error('A2A control only supports OpenClaw and Hermes.');
+    }
+
+    const { runOpenClawA2aControl, runHermesA2aControl } = await import('./local-agent.js');
+    const run = options.agent === 'hermes' ? runHermesA2aControl : runOpenClawA2aControl;
+
+    if (!await run(options.report === true)) process.exitCode = 1;
   });
 
 sourceCmd
@@ -1938,7 +1954,7 @@ const codebaseCommand = program
   .option('--deep-enrich', 'Generate deep knowledge docs from extracted evidence. In the team repo it starts the default workflow teamai-codebase-deep-enrich on the driver workflows.driver names, else local, which publishes the docs; an --output teamwiki is written by this process')
   .addOption(new Option('--fix', 'Deprecated: teamwiki lint has no autofix; runs lint in report-only mode').hideHelp())
   .option('--status', 'Show knowledge-base git baseline (headSha / repoUrl / branch)')
-  .addOption(new Option('--severity <level>', 'Minimum severity to report: high|medium|low|info').default('info').hideHelp())
+  .addOption(new Option('--severity <level>', 'Minimum severity to report: high|medium|low|info').choices(['high', 'medium', 'low', 'info']).default('info').hideHelp())
   .option('--json', 'Output report as JSON (suitable for CI)')
   .addOption(new Option('--output <path>', 'Use <path>/teamwiki, as written by `teamai import --output <path>`, instead of the team repo\'s').hideHelp())
   .action(async (cmdOpts) => {
@@ -2160,7 +2176,9 @@ program
         }
 
         const { reviewCmd } = await import('./review-cmd.js');
-        await reviewCmd({ ...globalOpts, ...cmdOpts, idArg });
+        const exitCode = await reviewCmd({ ...globalOpts, ...cmdOpts, idArg });
+
+        if (exitCode !== undefined) process.exitCode = exitCode;
     });
 
 // ─── Unified hook dispatch (replaces individual hook subcommands) ────
@@ -2230,7 +2248,7 @@ program
   .description('Run deep AI knowledge generation for an imported repo, as codebase --deep-enrich does, without publishing: the default workflow teamai-codebase-deep-enrich, on the team repo\'s teamwiki or another --wiki-root, which needs no teamai init')
   .requiredOption('--project <slug>', 'Project slug (directory name in evidence/code/)')
   .option('--wiki-root <path>', 'Teamwiki root path')
-  .option('--max-modules <n>', 'Max modules to process (cost control)', parseInt)
+  .option('--max-modules <n>', 'Max modules to process (cost control)', (value) => parseIntOption('--max-modules', value, 0))
   .action(async (cmdOpts: { project: string; wikiRoot?: string; maxModules?: number }) => {
     const { hiddenDeepEnrichTarget, startDeepEnrich } = await import('./codebase-cmd.js');
     const { DetachedTeamRepoError } = await import('./utils/git.js');

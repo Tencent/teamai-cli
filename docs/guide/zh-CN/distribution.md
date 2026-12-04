@@ -52,6 +52,8 @@ teamai pull --team-ref main  # 用团队的默认分支名解除固定
 
 固定信息保存在该 workspace 的本地配置中，对其所有 checkout 和 hook pull 生效。分支会跟随新提交；标签和提交保持固定。提交必须能从远程分支到达。`pull` 和 `status` 会显示固定状态。
 
+固定版本只作用于 workspace：仅安装 user scope 时不能固定，也不能同时固定两个 scope。如果 workspace 继承 user scope，或 user scope 指向同一个团队仓库，TeamAI 也会拒绝固定，因为多个 workspace 共用 user scope 的团队仓库副本。要验证分支在 workspace scope 的下发，请用独立的 workspace 安装，不继承 user scope，也不要同时安装指向同一团队仓库的 user scope。这样只能验证 workspace 下发，不能验证两个 scope 叠加后的行为。
+
 切换版本时，新版本没有的 skill、rule 和 agent 的未修改副本会被移除。修改过的副本会保留，解除固定时会指出哪些修改会被 `push` 发到默认分支。固定期间 `push` 不发送任何内容，`source add`、`source remove` 和写入团队 wiki 的 `import` 会拒绝执行；pull 仍上报用量和 learnings。固定版本的 pull 失败或交付不完整时退出码为 1。`--team-ref` 不能与 `--dry-run` 同用。
 
 此功能要求 workspace 安装，不继承 user scope，且同一团队未在 user scope 安装。不支持 HTTP 或 self 模式。其他 workspace 保持各自的版本。
@@ -152,7 +154,7 @@ scripts:
 - `preInit` 在 `teamai init` 里跑，本地配置已保存、hook 还没装。它可以读终端。init 会一直等，没有超时。非交互 init（没有终端、设置了 `CI` 或 `TEAMAI_NONINTERACTIVE`）会跳过。之后在终端里执行 `teamai script run preInit`。
 - `postInit` 在 hook 装好之后跑。init 等它结束，再同步一次 MCP，这样脚本里填的值会生效。跳过规则和 `preInit` 一样。`teamai script run postInit` 会再跑一次并同步 MCP。
 - `prePull` 在一次完整 pull 的开头、该 scope 同步之前跑。它不能读终端。pull 最多等 90 秒，超时后让它继续在后台跑。inline pull 不跑它。
-- `postPull` 在完整 pull 结束之后跑。会话启动最多等 90 秒，超时后留在后台。交互式 `teamai pull` 不等。inline pull 不跑。失败记在 `~/.teamai/debug.log`。
+- `postPull` 在完整 pull 结束之后跑。会话启动最多等 90 秒，超时后留在后台。交互式 `teamai pull` 把输出直接打到终端，等待上限同样是 90 秒。inline pull 不跑。失败记在 `~/.teamai/debug.log`。
 - `postDeploy` 对每个新建的 linked worktree 或 submodule checkout 只跑一次，在它第一次交付做完后跑。Git hook 在那条 git 命令返回前跑它；hook 连不上团队仓库时，由它之后的后台 pull 跑。agent 工具不经 Git hooks 创建的 worktree，或在设置 TeamAI 之前就有的 worktree，由工具在那里的第一次会话或工具调用在后台跑。这条路径不会跑 `teamai init`。pull 最多等 15 秒。用 `teamai script run postDeploy` 再跑。脚本应当可以重复执行，并且保留已经存在的个人文件。
 
 ## 角色和项目

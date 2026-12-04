@@ -28,12 +28,13 @@ import { projectsRootDir } from './utils/partition.js';
 import { z } from 'zod';
 import YAML from 'yaml';
 import { parse as parseToml } from 'smol-toml';
-import { withoutTomlBom } from './utils/toml.js';
+import { maskValueHeaders, spliceTomlTable, tomlHeaderPattern, tomlKeyPattern, tomlTableIn, withoutTomlBom } from './utils/toml.js';
 import {
   supportsTransport,
   supportsEnvExpansion,
   renderJsonEntry,
-  renderCodexBlock,
+  isTomlMcp,
+  renderTomlMcpBlock,
   resolvePlaceholders,
   referencedVars,
   entryHash,
@@ -378,7 +379,7 @@ export interface McpTarget {
 export type McpKey = EntryPlace['key'];
 
 export function mcpKeyOf(target: Pick<McpTarget, 'format' | 'key'>): McpKey {
-  return target.key ?? (target.format === 'codex' ? ['mcp_servers'] : [MCP_SERVER_KEY[target.format]]);
+  return target.key ?? (isTomlMcp(target.format) ? ['mcp_servers'] : [MCP_SERVER_KEY[target.format]]);
 }
 
 /**
@@ -649,9 +650,10 @@ export async function resolveMcpTargets(
   /**
    * Also the tools not detected here, and in project scope the built-in
    * location of a tool the team dropped or moved: a file an earlier pull
-   * wrote outlives its tool and its mapping.
+   * wrote outlives its tool and its mapping. Folder cleanup also needs the
+   * local project scopes that can still name a delivered server.
    */
-  options: { includeUndetected?: boolean } = {},
+  options: { includeUndetected?: boolean; includeLocalScopes?: boolean } = {},
 ): Promise<McpTarget[]> {
   const projectScope = localConfig.scope === 'project';
   const install = installOf(teamConfig, localConfig);
@@ -733,6 +735,12 @@ export async function resolveMcpTargets(
 
     if (unmovedFile !== undefined && unmovedFile !== (lookup?.mapped ?? place.path)) target.unmovedFile = unmovedFile;
     targets.push(target);
+
+    if (options.includeLocalScopes && inTree) {
+      const local = own.projectKey !== undefined ? own : where.retired.find(({ was }) => was === 'other-scope')?.place;
+
+      if (local?.projectKey !== undefined) targets.push(mcpTargetAt(tool, channel.format, local, inProjectScope));
+    }
   }
 
   return [...targets, ...builtins];
@@ -1211,94 +1219,13 @@ async function removeCreatedMcpFile(file: string): Promise<void> {
 // ─── Codex TOML target I/O ───────────────────────────────────
 
 /**
- * The part of a matched block teamai owns: from its header through its last line
- * that is neither blank nor a comment. A comment after that last key line sits
- * between the block and the next table but was not written by `renderCodexBlock`,
- * so it belongs to the member and splicing must leave it in place. A comment
- * between the block's own keys stays inside this extent and goes with the block.
- */
-function ownedCodexBlock(text: string): string {
-  let end = 0;
-  let offset = 0;
-
-  for (const line of text.split('\n')) {
-    offset += line.length + 1;
-    const trimmed = line.trim();
-
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-    end = Math.min(offset, text.length);
-  }
-
-  return text.slice(0, end);
-}
-
-/**
  * Replace or delete a `[mcp_servers.<name>]` block by text surgery, leaving the
  * rest of config.toml byte-identical (comments included). A written block
  * always ends in a blank line, appended or replaced, so splicing the same
  * block again changes nothing.
  */
 export function spliceCodexBlock(source: string, name: string, block: string | null): string {
-  const bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
-  source = withoutTomlBom(source);
-  const re = codexBlockRe(name);
-  const match = maskValueHeaders(source).match(re);
-  const padded = block === null ? null : block.endsWith('\n') ? block + '\n' : block + '\n\n';
-
-  if (match && match.index !== undefined) {
-    const owned = ownedCodexBlock(source.slice(match.index, match.index + match[0].length));
-    const before = source.slice(0, match.index);
-    const after = source.slice(match.index + owned.length).replace(/^(?:\r?\n)+/, '');
-
-    if (padded === null) return bom + before + after;
-
-    return bom + before + padded + after;
-  }
-
-  if (padded === null) return bom + source;
-  const sep = source.length === 0 || source.endsWith('\n\n') ? '' : source.endsWith('\n') ? '\n' : '\n\n';
-
-  return bom + source + sep + padded;
-}
-
-/** Mask header-like lines inside multiline values, preserving source offsets. */
-function maskValueHeaders(source: string): string {
-  return source.replace(/^[ \t]*\[/gm, (header, offset: number) => {
-    try {
-      // A real table follows a complete TOML prefix; a line inside a multiline value does not.
-      parseToml(source.slice(0, offset));
-
-      return header;
-    } catch {
-      return header.slice(0, -1) + ' ';
-    }
-  });
-}
-
-/**
- * Matches one `[mcp_servers.<name>]` block, from its header to the next table
- * header that is not one of its own sub-tables (e.g. [mcp_servers.<name>.env]),
- * or to end-of-input. End-of-input must be spelled `(?![\s\S])`: JS has no `\z`,
- * and under the `m` flag `$` only means end-of-line, which would truncate the
- * match early.
- */
-function codexBlockRe(name: string): RegExp {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const header = codexHeaderStart(String.raw`(?:${escaped}|"${escaped}"|'${escaped}')`);
-
-  return new RegExp(
-    String.raw`^[ \t]*\[${header}\]\s*(?:#.*)?$[\s\S]*?(?=^[ \t]*\[(?!${header}[.\]])|(?![\s\S]))`,
-    'm',
-  );
-}
-
-/**
- * What follows the `[` of a `[mcp_servers.<name>]` header as TOML allows it to
- * be written: with spaces inside the brackets or either key quoted. A comment
- * may follow the closing bracket.
- */
-function codexHeaderStart(name: string): string {
-  return String.raw`\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*${name}\s*`;
+  return spliceTomlTable(source, ['mcp_servers', name], block);
 }
 
 /**
@@ -1308,19 +1235,14 @@ function codexHeaderStart(name: string): string {
  * table.
  */
 export function codexBlockIn(source: string, name: string): string | null {
-  source = withoutTomlBom(source);
-  const match = maskValueHeaders(source).match(codexBlockRe(name));
-
-  return match === null || match.index === undefined
-    ? null
-    : ownedCodexBlock(source.slice(match.index, match.index + match[0].length)).trimEnd() + '\n';
+  return tomlTableIn(source, ['mcp_servers', name]);
 }
 
 /** Extract the names of all `[mcp_servers.X]` tables present in a config.toml. */
 export function codexServerNames(source: string): string[] {
   source = maskValueHeaders(withoutTomlBom(source));
   const names = new Set<string>();
-  const header = codexHeaderStart(String.raw`(?:([A-Za-z0-9_-]+)|"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)')`);
+  const header = tomlHeaderPattern([tomlKeyPattern('mcp_servers'), String.raw`(?:([A-Za-z0-9_-]+)|"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)')`]);
 
   for (const m of source.matchAll(new RegExp(String.raw`^[ \t]*\[${header}\]\s*(?:#.*)?$`, 'gm'))) names.add(m[1] ?? m[2] ?? m[3]);
 
@@ -1492,8 +1414,8 @@ function renderMcpEntry(
 
   const resolvedValue = !passthrough && referencedVars(raw).length > 0;
 
-  if (target.format === 'codex') {
-    const block = renderCodexBlock(def);
+  if (isTomlMcp(target.format)) {
+    const block = renderTomlMcpBlock(target.format, def);
 
     return { entry: { entry: block, hash: entryHash(block), block, resolvedValue }, passthrough };
   }
@@ -1655,7 +1577,7 @@ export async function installedMcpEntries(
   /** Only the servers under the format's key, as the tool reads them: not a Copilot file's bare ones beside it. */
   options: { underKeyOnly?: boolean } = {},
 ): Promise<Map<string, JsonValue> | null> {
-  if (target.format === 'codex') {
+  if (isTomlMcp(target.format)) {
     const raw = await readCodexConfig(target.file);
 
     if (raw === undefined) return null;
@@ -1677,13 +1599,17 @@ export async function installedMcpEntries(
 /**
  * The entries some tool's MCP file holds once a reconcile is done, each as JSON, whoever the entry is: one teamai
  * wrote, kept (held, a secret not set here), or left in a tool the member excluded, and one the file holds as the
- * member's. The folder each names stays (#1787).
+ * member's. Returns null if any config cannot be read, so cleanup cannot assume its folders are unused.
  */
-export async function installedMcpEntryTexts(teamConfig: TeamaiConfig, localConfig: LocalConfig): Promise<Array<{ readonly file: string; readonly text: string }>> {
+export async function installedMcpEntryTexts(teamConfig: TeamaiConfig, localConfig: LocalConfig): Promise<Array<{ readonly file: string; readonly text: string }> | null> {
   const texts: Array<{ readonly file: string; readonly text: string }> = [];
 
-  for (const target of await resolveMcpTargets(teamConfig, localConfig, { includeUndetected: true })) {
-    for (const entry of (await installedMcpEntries(target))?.values() ?? []) texts.push({ file: target.file, text: JSON.stringify(entry) });
+  for (const target of await resolveMcpTargets(teamConfig, localConfig, { includeUndetected: true, includeLocalScopes: true })) {
+    const entries = await installedMcpEntries(target);
+
+    if (entries === null) return null;
+
+    for (const entry of entries.values()) texts.push({ file: target.file, text: JSON.stringify(entry) });
   }
 
   return texts;
@@ -1977,11 +1903,11 @@ export async function judgeTeamaiOnlyMcpConfigs(
 
     // The names teamai's records claim in this file, for the tools keeping their servers under `key`.
     const claimed = (key: McpKey | null): Set<string> => new Set(writers
-      .filter((t) => isDeepStrictEqual(t.format === 'codex' ? null : mcpKeyOf(t), key))
+      .filter((t) => isDeepStrictEqual(isTomlMcp(t.format) ? null : mcpKeyOf(t), key))
       .flatMap((t) => manifest[managedMcpManifestKey(t.tool, true)] ?? [])
       .map((record) => record.name));
 
-    if (writers.every((t) => t.format === 'codex')) {
+    if (writers.every((t) => isTomlMcp(t.format))) {
       const names = codexServerNames(raw);
       const ours = claimed(null);
       const rest = names.filter((name) => ours.has(name)).reduce((source, name) => spliceCodexBlock(source, name, null), raw);
@@ -2338,8 +2264,8 @@ export async function recordedMcpFileEvidence(targets: McpTarget[], owned?: McpO
   for (const target of targets) {
     const placed = await mcpEntriesByPlacement(target);
 
-    const other = [...placed?.keyed.keys() ?? []].find((name) => !owned(target).includes(name))
-      ?? [...placed?.bare.keys() ?? []].find((name) => !owned(target, { bare: true }).includes(name));
+    const other = unownedServer(owned(target), placed?.keyed.keys() ?? [])
+      ?? unownedServer(owned(target, { bare: true }), placed?.bare.keys() ?? []);
 
     if (other !== undefined) {
       return `teamai may have written a resolved value to it for ${targets.map((t) => t.tool).join(', ')} under an earlier toolPaths mapping, `
@@ -2372,24 +2298,47 @@ async function mcpEntriesByPlacement(target: McpTarget): Promise<{ keyed: Map<st
 
 /**
  * For a target of a file other tools map today, the servers their records own under its key, or, with
- * `bare`, at a Copilot project file's top level, where only Copilot writes.
+ * `bare`, at a Copilot project file's top level, where only Copilot writes. Null when none of those
+ * tools has a record: the file was never noted, so a server there may still be an earlier write.
  */
-export type McpOwnedFor = (target: McpTarget, options?: { bare?: boolean }) => readonly string[];
+export type McpOwnedFor = (target: McpTarget, options?: { bare?: boolean }) => readonly string[] | null;
+
+/**
+ * A server in `present` that the mappers' records do not account for. An empty record list owns
+ * nothing, so what remains is the member's. Null records (no tool noted the file) leave every server open.
+ */
+function unownedServer(owned: readonly string[] | null, present: Iterable<string>): string | undefined {
+  const names = [...present];
+
+  if (owned === null) return names[0];
+
+  if (owned.length === 0) return undefined;
+
+  return names.find((name) => !owned.includes(name));
+}
 
 /**
  * `McpOwnedFor` from `mappedBy`, the tools a file's mapping reaches today: only the records of those that
  * keep their servers under the judged target's key count (#882). Undefined when no tool maps it today.
+ * Null from the function when none of them has a record for that key.
  */
 export function ownedByMappers(mappedBy: readonly string[], manifest: ManagedMcpManifest | undefined): McpOwnedFor | undefined {
   if (mappedBy.length === 0) return undefined;
 
-  return (target, options = {}) => mappedBy
-    .filter((tool) => {
+  return (target, options = {}) => {
+    const recorded = mappedBy.flatMap((tool) => {
       const format = mcpFormatOf(tool);
 
-      return format !== null && (options.bare ? format === 'copilot' : sameServerKey(format, target.format));
-    })
-    .flatMap((tool) => manifest?.[managedMcpManifestKey(tool, true)] ?? []).map((record) => record.name);
+      if (format === null || (options.bare ? format !== 'copilot' : !sameServerKey(format, target.format))) return [];
+      const list = manifest?.[managedMcpManifestKey(tool, true)];
+
+      return list === undefined ? [] : [list];
+    });
+
+    if (recorded.length === 0) return null;
+
+    return recorded.flat().map((record) => record.name);
+  };
 }
 
 /**
@@ -2437,7 +2386,7 @@ async function observeMcpConfigs(
     const holding = !stillTracked && await recordedMcpFileEvidence(group, owned) !== null;
 
     for (const target of group) {
-      const observation: McpFileObservation = { file, tool: target.tool, state, holding, owned: owned ? [...owned(target)] : [] };
+      const observation: McpFileObservation = { file, tool: target.tool, state, holding, owned: owned?.(target) ?? [] };
 
       if (tracked) observation.tracked = stillTracked;
 
@@ -2957,6 +2906,26 @@ export async function reconcileMcpForConfig(
   localConfig: LocalConfig,
   options: McpReconcileOptions = {},
 ): Promise<McpReconcileResult> {
+  const reconcile = () => reconcileMcpForConfigLocked(teamConfig, localConfig, options);
+
+  return options.dryRun ? reconcile() : withMcpLock(reconcile);
+}
+
+/** MCP configs and ownership span scopes, so their reads, writes and rollback share one machine lock. */
+export async function withMcpLock<T>(body: () => Promise<T>): Promise<T> {
+  const lock = path.join(getTeamaiHomeDir(), '.mcp-lock');
+  const result = await withFileLock(lock, { attempts: 50, delayMs: 100 }, body);
+
+  if (!result.held) throw new Error(`Timed out waiting to sync MCP configs (${lock}). Try the command again.`);
+
+  return result.value;
+}
+
+async function reconcileMcpForConfigLocked(
+  teamConfig: TeamaiConfig,
+  localConfig: LocalConfig,
+  options: McpReconcileOptions,
+): Promise<McpReconcileResult> {
   // Each project config's exclusion from git, established before a resolved value is written into it.
   const exclusions = new Map<string, GitExclusion>();
   // The project configs this run wrote: a line it added for one stays, whatever fails after.
@@ -3195,7 +3164,7 @@ async function protectProjectMcpConfigs(
     const holding = await earlierMappedMcpFileEvidence(target, teamDefs, vars, ctx, owned) !== null;
 
     if (holding) found.push(target.file);
-    const observation: McpFileObservation = { file: target.file, tool: target.tool, state, holding, owned: owned ? [...owned(target)] : [] };
+    const observation: McpFileObservation = { file: target.file, tool: target.tool, state, holding, owned: owned?.(target) ?? [] };
 
     if (owned) observation.remapped = true;
     observations.push(observation);
@@ -3481,7 +3450,11 @@ async function reconcileTargets(
     settleFolders = async () => {
       await placed.commit();
 
-      if (held.size === 0) await pruneMcpFolders(localConfig, teamEntries, (await installedMcpEntryTexts(teamConfig, localConfig)).map(({ text }) => text));
+      if (unparsed || held.size > 0) return;
+
+      const installed = await installedMcpEntryTexts(teamConfig, localConfig);
+
+      if (installed !== null) await pruneMcpFolders(localConfig, teamEntries, installed.map(({ text }) => text));
     };
   }
 
@@ -3657,7 +3630,7 @@ async function reconcileTargets(
           // A project config a pull leaves with no team server goes, as one a cleanup empties.
           // agy's plugin directory is teamai's alone, so an uninstall takes it too.
           if ((!removeAll || target.format === 'agy') && target.projectScope && target.projectKey === undefined) {
-            await deleteEmptiedMcpFile(target.file, target.format === 'codex' ? null : mcpKeyOf(target));
+            await deleteEmptiedMcpFile(target.file, isTomlMcp(target.format) ? null : mcpKeyOf(target));
           }
         }
 
@@ -3935,7 +3908,7 @@ function unrecordedServerKept(target: McpTarget, name: string, owner: Exclude<Un
  * cleanup of a file the tool no longer reads too (a Codex config.toml a moved root left, #1221).
  */
 async function applyMcpFile(...args: Parameters<typeof applyJson>): ReturnType<typeof applyJson> {
-  return args[0].format === 'codex' ? await applyCodex(...args) : await applyJson(...args);
+  return isTomlMcp(args[0].format) ? await applyCodex(...args) : await applyJson(...args);
 }
 
 /** Whether it wrote `target`'s file; null when the file does not parse, and so was not read. */
@@ -4591,6 +4564,10 @@ async function leaveLocalScope(
  * read or write stay. The files it could not clean.
  */
 export async function removeLocalScopeMcpServers(dataHome: string, toolRoots?: Record<string, string>): Promise<string[]> {
+  return withMcpLock(() => removeLocalScopeMcpServersLocked(dataHome, toolRoots));
+}
+
+async function removeLocalScopeMcpServersLocked(dataHome: string, toolRoots?: Record<string, string>): Promise<string[]> {
   const manifestPath = path.join(dataHome, 'managed-local-mcp.json');
   const manifest = await readManifest(manifestPath);
   const recorded = Object.keys(manifest).length > 0;
@@ -4892,6 +4869,9 @@ async function applyCodex(
 
   let source = previous ?? '';
   const present = new Set(codexServerNames(source));
+  const plannedRecords: ManagedMcpRecord[] = [];
+  const plannedChanges: McpChange[] = [];
+  const previews: string[] = [];
   let dirty = false;
   let holdsResolvedValue = false;
 
@@ -4901,22 +4881,22 @@ async function applyCodex(
     const owner = unrecorded ? await judge(name, codexBlockIn(source, name)) : 'teamai';
 
     if (owner !== 'teamai') {
-      changes.push(unrecordedServerKept(target, name, owner));
+      plannedChanges.push(unrecordedServerKept(target, name, owner));
       continue;
     }
 
-    nextRecords.push({ name, hash });
+    plannedRecords.push({ name, hash });
     holdsResolvedValue ||= resolvedValue;
     const next = spliceCodexBlock(source, name, block!);
 
     if (next === source) {
-      if (unrecorded && options.dryRun) log.info(describeAdoptionPreview(target, name));
+      if (unrecorded && options.dryRun) previews.push(describeAdoptionPreview(target, name));
       continue;
     }
 
     source = next;
     dirty = true;
-    changes.push({ tool: target.tool, server: name, action: present.has(name) ? 'updated' : 'added' });
+    plannedChanges.push({ tool: target.tool, server: name, action: present.has(name) ? 'updated' : 'added' });
   }
 
   for (const name of ownedNames) {
@@ -4932,7 +4912,7 @@ async function applyCodex(
     const kept = keep.get(name);
 
     if (kept && present.has(name)) {
-      nextRecords.push(kept);
+      plannedRecords.push(kept);
       holdsResolvedValue = true;
       continue;
     }
@@ -4943,7 +4923,7 @@ async function applyCodex(
     if (next === source) continue;
     source = next;
     dirty = true;
-    changes.push({ tool: target.tool, server: name, action: 'removed' });
+    plannedChanges.push({ tool: target.tool, server: name, action: 'removed' });
   }
 
   // An unrecorded block of a server the team deleted is teamai's when it equals a render of that
@@ -4954,11 +4934,27 @@ async function applyCodex(
 
     if (next === source) continue;
 
-    if (options.dryRun) log.info(describeRemovedServerPreview(target, name));
+    if (options.dryRun) previews.push(describeRemovedServerPreview(target, name));
     source = next;
     dirty = true;
-    changes.push({ tool: target.tool, server: name, action: 'removed' });
+    plannedChanges.push({ tool: target.tool, server: name, action: 'removed' });
   }
+
+  if (dirty) {
+    try {
+      parseToml(withoutTomlBom(source));
+    } catch {
+      log.warn(`Editing ${target.file} would produce invalid TOML. Teamai left its MCP servers for ${target.tool} unchanged. `
+        + 'If mcp_servers is an inline table, expand it into [mcp_servers.<name>] tables and try again.');
+
+      return null;
+    }
+  }
+
+  nextRecords.push(...plannedRecords);
+  changes.push(...plannedChanges);
+
+  for (const preview of previews) log.info(preview);
 
   if (options.dryRun) return false;
 
