@@ -31,7 +31,7 @@ import {
 } from './wiki-engine/adapters/index.js';
 import type { CodeFact, InterfaceInventory, CallChain } from './wiki-engine/adapters/index.js';
 import type { CodeCollectedFile, SourceManifest } from './wiki-engine/code-knowledge/code-collector.js';
-import { CODE_COLLECTION_VERSION, SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
+import { CODE_COLLECTION_VERSION, isWorkingTreeClean, SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
 import type { ExtractorContext } from './wiki-engine/code-knowledge/extractors/index.js';
 import { SCALA_DECL_PREFIX, SCALA_WILDCARD_PREFIX } from './wiki-engine/code-knowledge/extractors/index.js';
 import { isMetadataRelation } from './wiki-engine/code-knowledge/code-extractors.js';
@@ -669,6 +669,7 @@ interface SourceRepositoryMetadata {
 /** source-manifest.json as an import writes it. */
 interface WrittenSourceManifest {
   version: number;
+  cleanCheckout: boolean;
   lastScan: string;
   project: string;
   files: Array<{ relativePath: string; sha256: string; language?: string }>;
@@ -849,6 +850,7 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
 
   let changedFiles: string[] | undefined;
   let deletedFiles: string[] = [];
+  const cleanCheckout = await isWorkingTreeClean(root);
 
   if (opts.incremental && incrementalBaselineMatches) {
     try {
@@ -858,6 +860,7 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
         project,
         maxFiles,
         sourceRepo.sourceSubdir,
+        cleanCheckout,
       );
 
       if (changes.added.length === 0 && changes.changed.length === 0 && changes.deleted.length === 0) {
@@ -1267,6 +1270,7 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
 
   const manifestObject: WrittenSourceManifest = {
     version: CODE_COLLECTION_VERSION,
+    cleanCheckout,
     lastScan: new Date().toISOString(),
     project,
     files: allManifestFiles,
