@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { parseJson } from '@teamai/shared/json';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { AgentAdapter, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
-import type { ContentBlock, Message, Session } from '@teamai/tool-core/sessions/ir';
+import type { Message, Session } from '@teamai/tool-core/sessions/ir';
 import { isSafeSessionFileId } from '@teamai/tool-core/sessions/ids';
 import { fallbackTitle } from '@teamai/tool-core/sessions/title';
 
@@ -232,12 +232,11 @@ function messagesOf(raw: string): Message[] {
 
     if (text === '') continue;
     const role = params.update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant';
-    const block: ContentBlock = { type: 'text', text };
-    const when = iso(timestamp);
     const previous = messages.at(-1);
+    const previousText = previous?.content[0];
 
-    if (previous?.role === role) previous.content.push(block);
-    else messages.push({ role, content: [block], timestamp: when });
+    if (previous?.role === role && previousText?.type === 'text') previousText.text += text;
+    else messages.push({ role, content: [{ type: 'text', text }], timestamp: iso(timestamp) });
   }
 
   return messages;
