@@ -740,6 +740,21 @@ const COMPLETE_ROWS: readonly MatrixRow[] = [
     broken: { 'project-subdir': { reason: 'cwd-only', issue: '#1221' } },
   },
   {
+    tool: 'grok', scope: 'user', env: { GROK_HOME: '/grok' },
+    writes: [{ at: '/grok/config.toml', key: ['mcp_servers'] }],
+    existingDirs: ['/grok'], installed: { probe: '/grok', met: true },
+    reads: [{ at: '/grok/config.toml', key: ['mcp_servers'], when: 'always' }],
+    source: 'Grok CLI: GROK_HOME moves config.toml, whose mcp_servers table holds the user servers',
+  },
+  {
+    tool: 'grok', scope: 'project',
+    writes: [{ at: '<root>/.grok/config.toml', key: ['mcp_servers'] }],
+    existingDirs: ['<root>/.grok'], installed: { probe: '<root>/.grok', met: true },
+    reads: [{ at: '<root>/.grok/config.toml', key: ['mcp_servers'], when: 'workspaceUnder' }],
+    readGates: [{ kind: 'grok-folder-trust', trust: '~/.grok/trusted_folders.toml', checkout: '<root>' }],
+    source: 'Grok CLI: a project config.toml loads only in a folder named by ~/.grok/trusted_folders.toml',
+  },
+  {
     tool: 'opencode', scope: 'user',
     writes: [{ at: '/oc/opencode.json', key: ['mcp'] }],
     existingDirs: ['/oc'],

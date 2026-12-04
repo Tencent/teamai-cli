@@ -667,7 +667,13 @@ describe('doctor — MCP servers delivered on disk', () => {
         });
       });
 
-      it('fails, naming it once, while it holds a server none of the tools mapping it own', async () => {
+      it.each([
+        ['its own server', [{ name: 'docs', hash: 'h', resolved: false }]],
+        // An empty record proves no server there is the member's: the one an older teamai wrote may still be there.
+        ['nothing', []],
+      ])('fails, naming it once, while it holds a server none of the tools mapping it own, their record holding %s', async (_label, records) => {
+        await fse.outputJson(managedMcpManifestPath(getDataHome(localConfig), projectRoot), { [managedMcpManifestKey('claude', true)]: records });
+
         const check = await excludeCheck();
         if (!check) throw new Error('no git exclude check');
         expect(await check.check()).toBe(false);
@@ -844,6 +850,7 @@ describe('doctor — MCP servers delivered on disk', () => {
       teamConfig.toolPaths = { ...teamConfig.toolPaths, codebuddy: { skills: '.codebuddy/skills', mcp: '.codebuddy/mcp.json', mcpProject: '.mcp.json' } };
       // teamai owns nothing there. With no managed-mcp.json at all, any server would hold it.
       await fse.outputJson(managedMcpManifestPath(getDataHome(localConfig), projectRoot), { [managedMcpManifestKey('claude', true)]: [] });
+
       expect(await excludeCheck()).toBeUndefined();
     });
 

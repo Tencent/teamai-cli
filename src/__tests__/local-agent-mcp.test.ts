@@ -10,6 +10,7 @@ import JSON5 from 'json5';
 import {
   DSH_MCP_PLUGIN,
   dshMcpPatchId,
+  renderGrokBlock,
   renderJsonEntry,
   serverNameProblem,
   supportsTransport,
@@ -1722,6 +1723,24 @@ describe('MCP servers in each tool\'s own settings', () => {
     expect(serverNameProblem('dsh', 'local.tools')).toMatch(/1-32/);
     expect(serverNameProblem('dsh', 'local_tools-1')).toBeNull();
     expect(serverNameProblem('hermes', 'local.tools')).toBeNull();
+    expect(serverNameProblem('grok', 'team_tools')).toBeNull();
+    expect(serverNameProblem('grok', 'team_')).toMatch(/does not end with "_"/);
+    expect(serverNameProblem('grok', '1tool')).toMatch(/Grok/);
+    expect(supportsTransport('grok', 'sse')).toBe(true);
+    expect(supportsTransport('grok', 'stdio')).toBe(true);
+
+    const block = renderGrokBlock({
+      name: 'team_tools', transport: 'http', url: 'https://mcp.example/mcp', headers: { Authorization: 'Bearer t' }, timeout: 1500,
+    });
+
+    expect(block).toContain('[mcp_servers.team_tools]');
+    expect(block).not.toContain('http_headers');
+    expect(parse(block)).toEqual({ mcp_servers: { team_tools: {
+      url: 'https://mcp.example/mcp', startup_timeout_sec: 2, tool_timeout_sec: 2, headers: { Authorization: 'Bearer t' },
+    } } });
+    expect(parse(renderGrokBlock({ name: 'local', transport: 'stdio', command: 'node', env: { A: '1' }, timeout: 1000 }))).toEqual({
+      mcp_servers: { local: { command: 'node', args: [], startup_timeout_sec: 1, tool_timeout_sec: 1, env: { A: '1' } } },
+    });
   });
 
   it('keeps Hermes comments and unrelated values, even ones JSON cannot hold, and rewrites only its own server map', async () => {
