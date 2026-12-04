@@ -912,6 +912,7 @@ async function placeNewResources(args: {
         return false;
       case 'invalid-selection':
         log.error(destination.message);
+        process.exitCode = 2;
 
         return false;
       case 'shared-root':

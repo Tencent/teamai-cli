@@ -307,6 +307,25 @@ describe('push namespace routing', () => {
     expect(said).toContain('--role <ns>');
   });
 
+  it('fails when the namespace selection is out of range', async () => {
+    const pushedItems: Array<Record<string, unknown>> = [];
+    mockAutoDetectInit.mockResolvedValue({
+      localConfig: makeLocalConfig(),  // primaryRole=hai → skills: [common, hai]
+      teamConfig: makeTeamConfig(),
+    });
+    mockSkillHandler(pushedItems);
+
+    // "99" is outside the 1-3 the menu offers (common, hai, shared root).
+    readlineAnswer = '99';
+    await push({ all: true });
+
+    expect(pushedItems).toHaveLength(0);
+    expect(process.exitCode).toBe(2);
+    const { log: pushLog } = await import('@teamai/shared/log');
+    const said = vi.mocked(pushLog.error).mock.calls.flat().join(' ');
+    expect(said).toContain('Invalid selection');
+  });
+
   it('allows selecting a non-default namespace', async () => {
     const pushedItems: Array<Record<string, unknown>> = [];
     mockAutoDetectInit.mockResolvedValue({
