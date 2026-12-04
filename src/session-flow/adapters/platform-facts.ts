@@ -12,6 +12,7 @@ export const SESSION_PLATFORM_FACTS = {
   tcodex: BUILT_IN_FACTS.codex.platforms.tcodex,
   qoder: BUILT_IN_FACTS.qoder.platforms.qoder,
   'qoder-cn': BUILT_IN_FACTS.qoder.platforms['qoder-cn'],
+  'qwenwork-cn': BUILT_IN_FACTS.qoder.platforms['qwenwork-cn'],
   joycode: BUILT_IN_FACTS.joycode.platforms.joycode,
   codebuddy: BUILT_IN_FACTS.codebuddy.platforms.codebuddy,
   'codebuddy-ide': BUILT_IN_FACTS.codebuddy.platforms['codebuddy-ide'],

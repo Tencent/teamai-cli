@@ -527,7 +527,7 @@ describe('renderForOpencode', () => {
 // ─── renderForTool: tool_extras key per tool ─────────────────────────────────
 
 describe('renderForTool tool_extras dispatch', () => {
-  it.each(['qoder', 'qoder-cn', 'zcode', 'omp'] as const)('%s renders its own extras and never Claude extras', (tool) => {
+  it.each(['qoder', 'qoder-cn', 'qwenwork-cn', 'zcode', 'omp'] as const)('%s renders its own extras and never Claude extras', (tool) => {
     const spec = makeSpec({ tool_extras: { claude: { color: 'blue', memory: 'user' }, [tool]: { color: 'green' } } });
     const { ext, content } = renderForTool(spec, tool);
     expect(ext).toBe('.md');

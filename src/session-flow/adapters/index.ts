@@ -58,6 +58,7 @@ export const ADAPTER_REGISTRY: AdapterRegistry = {
   codex: stored(BUILT_IN_TOOLS.codex.platforms.codex),
   qoder: stored(BUILT_IN_TOOLS.qoder.platforms.qoder),
   'qoder-cn': stored(BUILT_IN_TOOLS.qoder.platforms['qoder-cn']),
+  'qwenwork-cn': stored(BUILT_IN_TOOLS.qoder.platforms['qwenwork-cn']),
   // CodeBuddy has two independent stores, split into two platforms:
   //   codebuddy     = CLI (<CodeBuddy home>/projects/...)
   //   codebuddy-ide = IDE GUI (CodeBuddyExtension/.../history)

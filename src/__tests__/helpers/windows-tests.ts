@@ -46,6 +46,7 @@ export const WINDOWS_TESTS = [
   'src/__tests__/pull-user-record-key.test.ts',
   'src/__tests__/push-team-config.test.ts',
   'src/__tests__/qoder-cn.test.ts',
+  'src/__tests__/qwenwork-cn.test.ts',
   'src/__tests__/role-assignments-cache.test.ts',
   'src/__tests__/rule-folder-paths.test.ts',
   'src/__tests__/shell-command.test.ts',

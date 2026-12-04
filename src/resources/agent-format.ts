@@ -1282,6 +1282,7 @@ export function agentEffortField(tool: ToolName): string | undefined {
     case 'codebuddy':
     case 'qoder':
     case 'qoder-cn':
+    case 'qwenwork-cn':
       return 'effort';
     case 'codex':
     case 'codex-internal':
@@ -1330,6 +1331,7 @@ export function renderForTool(spec: AgentSpec, tool: ToolName, resolved?: Resolv
     case 'codebuddy':
     case 'qoder':
     case 'qoder-cn':
+    case 'qwenwork-cn':
     case 'zcode':
     case 'omp':
       return { ext, content: renderMarkdownAgent(target, toolExtrasFor(spec, tool), fields) };
@@ -1389,6 +1391,7 @@ function reverseByParser(tool: ToolName, filePath: string, content: string): Rev
     case 'qoder':
       return reverseFromClaude(filePath, content);
     case 'qoder-cn':
+    case 'qwenwork-cn':
       return reverseFromClaude(filePath, content);
     case 'kiro':
       return reverseFromKiro(filePath, content);

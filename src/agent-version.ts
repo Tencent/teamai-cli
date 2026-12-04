@@ -33,6 +33,7 @@ const DETECTORS: Record<ToolId, VersionDetector | null> = {
   joycode: null,
   qoder: null,
   'qoder-cn': null,
+  'qwenwork-cn': null,
   kiro: null,
   trae: null,
   'trae-cn': null,

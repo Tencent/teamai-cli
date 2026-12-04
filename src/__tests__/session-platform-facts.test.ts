@@ -57,6 +57,7 @@ describe('session platform facts (#1140)', () => {
     expect(AgentSession.platformForTool('omp')).toBe('omp');
     expect(AgentSession.platformForTool('qoder')).toBe('qoder');
     expect(AgentSession.platformForTool('qoder-cn')).toBe('qoder-cn');
+    expect(AgentSession.platformForTool('qwenwork-cn')).toBe('qwenwork-cn');
   });
 
   it('prints the resume command each CLI accepts', () => {
