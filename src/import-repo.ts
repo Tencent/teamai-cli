@@ -15,7 +15,7 @@ import { touchCacheEntry } from './utils/cache-index.js';
 import { log } from '@teamai/shared/log';
 import { hasFrontmatter, stripFrontmatter } from './utils/frontmatter.js';
 import { resolveTeamwiki } from './utils/teamwiki-root.js';
-import { SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
+import { hasOutdatedLanguages, SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
 import { JsonObjectSchema } from '@teamai/shared/json';
 import { readRegularFile } from '@teamai/shared/regular-file';
 
@@ -254,9 +254,13 @@ export interface RepoFetchOptions {
 
 /** The head commit of `evidenceDest`'s published source-manifest.json, when it names one. */
 async function publishedHead(evidenceDest: string | undefined): Promise<string | undefined> {
-    return evidenceDest
-        ? (await readRegularFile(path.join(evidenceDest, 'source-manifest.json'), 'utf8').then((text) => SourceManifestSchema.safeParse(JSON.parse(text)).data).catch(() => undefined))?.headSha
-        : undefined;
+    if (!evidenceDest) return undefined;
+
+    const manifest = await readRegularFile(path.join(evidenceDest, 'source-manifest.json'), 'utf8')
+        .then((text) => SourceManifestSchema.safeParse(JSON.parse(text)).data)
+        .catch(() => undefined);
+
+    return manifest && !hasOutdatedLanguages(manifest) ? manifest.headSha : undefined;
 }
 
 /**
