@@ -85,6 +85,26 @@ function enrolled(...dirs: string[]): Record<string, unknown> {
 describe('local-agent: Knot A2A control', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('keeps the existing HTTP site and its credentials when adding Knot', async () => {
+    const original = 'https://other-clawpro.example.com';
+    await setupConfig({}, 'hk-existing', original);
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    const config = { ...await fse.readJson(configFile), agentTokens: { codebuddy: 'sk-existing-codebuddy' } };
+
+    await fse.writeJson(configFile, config);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ projects: [] }));
+    const { sourceAddHttp } = await import('../source.js');
+    const options = { agent: 'knot', token: 'sk-new-knot' };
+
+    await expect(sourceAddHttp('https://new-clawpro.example.com', options)).rejects.toThrow('already initialized');
+    expect(await fse.readJson(configFile)).toEqual(config);
+    await sourceAddHttp(original, options);
+    expect(await fse.readJson(configFile)).toMatchObject({
+      endpoint: original, token: 'hk-existing',
+      agentTokens: { codebuddy: 'sk-existing-codebuddy', knot: 'sk-new-knot' },
+    });
+  });
+
   it.skipIf(process.platform === 'win32')('runs the Knot installer with the worker runtime on PATH', async () => {
     const bin = path.join(tmpDir, 'bin');
     await fse.outputFile(

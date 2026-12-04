@@ -7327,7 +7327,9 @@ async function configureLocalAgentHttp(endpoint: string, options: InitLocalAgent
   // A replacement is refused earlier by assertNoLocalAgentReplacement.
   const replaces = !sameEndpoint || (token !== undefined && token !== existing?.token);
 
-  if (existing && configExisted && !options.force && replaces && !(perAgent && sameEndpoint)) {
+  const hasSource = configExisted || agent === 'knot';
+
+  if (existing && hasSource && !options.force && replaces && !(perAgent && sameEndpoint)) {
     throw new Error('HTTP local agent is already initialized. Re-run with --force to overwrite.');
   }
 
