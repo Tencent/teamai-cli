@@ -56,6 +56,15 @@ it('takes for gone only a pid no process has, never one another user runs or one
   expect([0, 1, Number.NaN, -4242, 2.5].map(mayBeRunning)).toEqual([true, true, true, true, true]);
 });
 
+it.skipIf(!READS_PS)('reports an unknown group when the ps probe cannot start at all', async () => {
+  // A host policy can deny the launch synchronously, before execFile ever returns a child: #2324.
+  vi.mocked(execFile).mockImplementationOnce(() => {
+    throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' });
+  });
+
+  await expect(ownGroups()).resolves.toBeUndefined();
+});
+
 it.skipIf(process.platform === 'win32')('signals the group it is given and no process outside it, then tells the group is gone', async () => {
   // The bystander shares this test run's group, which a signal to pid 0 would reach.
   const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
