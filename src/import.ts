@@ -88,6 +88,19 @@ function parsePositiveInt(name: string, value: string | undefined, fallback: num
   return parsed;
 }
 
+/** The source flags a call passed, as it typed them. `import` runs one source per call. */
+function sourceFlags(opts: ImportOptions): string[] {
+  return [
+    opts.dir !== undefined ? '--dir' : undefined,
+    opts.fromRepo !== undefined ? '--from-repo' : undefined,
+    opts.fromRepoList !== undefined ? '--from-repo-list' : undefined,
+    opts.fromOrg !== undefined ? '--from-org' : undefined,
+    opts.fromMr !== undefined ? '--from-mr' : undefined,
+    opts.fromIwiki !== undefined ? '--from-iwiki' : undefined,
+    (opts.fromTools ?? opts.fromClaude) ? '--from-tools' : undefined,
+  ].filter((flag): flag is string => flag !== undefined);
+}
+
 /**
  * Main entry point for the import command, orchestrating dir, MR, org, and other import flows.
  *
@@ -98,6 +111,14 @@ export async function importCmd(opts: ImportOptions): Promise<void> {
   const { Listr, PRESET_TIMER } = await import('listr2');
 
   try {
+    const sources = sourceFlags(opts);
+
+    if (sources.length > 1) {
+      // The branches below are an if/else chain: without this, the first source
+      // runs and the rest are dropped, and the command still exits 0.
+      throw new Error(`Pass one source, not ${sources.join(' and ')}: --dir, --from-repo, --from-repo-list, --from-org, --from-mr, --from-iwiki, or --from-tools.`);
+    }
+
     const maxFiles = parseMaxFiles(opts.maxFiles);
 
     if (opts.fromOrg) {
