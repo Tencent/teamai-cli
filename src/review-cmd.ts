@@ -277,12 +277,26 @@ export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> 
             console.log(JSON.stringify({ ok: false, reason: `not found: id="${idArg}"`, dryRun: dryRun ? true : undefined }));
         }
 
-        return apply ? 1 : undefined;
+        return 1;
     }
 
     // ── reject 模式 ───────────────────────────────────────
     if (reject) {
-        if (!dryRun) await removePendingReview(cwd, idArg);
+        // False when the item went away between the read above and the locked
+        // decision, so saying "rejected" would claim a removal that never happened.
+        const removed = dryRun || await removePendingReview(cwd, idArg);
+
+        if (!removed) {
+            const reason = `not found: id="${idArg}"`;
+
+            log.warn(`[review] not rejected: ${reason}`);
+
+            if (jsonMode) {
+                console.log(JSON.stringify({ ok: false, action: 'reject', reason, id: idArg, dryRun: dryRun ? true : undefined }));
+            }
+
+            return 1;
+        }
 
         if (jsonMode) {
             console.log(JSON.stringify({ ok: true, action: 'reject', id: idArg, dryRun: dryRun ? true : undefined }));
