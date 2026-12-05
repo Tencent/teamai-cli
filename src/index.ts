@@ -1954,7 +1954,7 @@ const codebaseCommand = program
   .option('--deep-enrich', 'Generate deep knowledge docs from extracted evidence. In the team repo it starts the default workflow teamai-codebase-deep-enrich on the driver workflows.driver names, else local, which publishes the docs; an --output teamwiki is written by this process')
   .addOption(new Option('--fix', 'Deprecated: teamwiki lint has no autofix; runs lint in report-only mode').hideHelp())
   .option('--status', 'Show knowledge-base git baseline (headSha / repoUrl / branch)')
-  .addOption(new Option('--severity <level>', 'Minimum severity to report: high|medium|low|info').choices(['high', 'medium', 'low', 'info']).default('info').hideHelp())
+  .addOption(new Option('--severity <level>', 'Minimum severity to report: high|medium|low|info (default: info)').choices(['high', 'medium', 'low', 'info']).hideHelp())
   .option('--json', 'Output report as JSON (suitable for CI)')
   .addOption(new Option('--output <path>', 'Use <path>/teamwiki, as written by `teamai import --output <path>`, instead of the team repo\'s').hideHelp())
   .action(async (cmdOpts) => {
