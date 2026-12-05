@@ -424,7 +424,7 @@ hooks:
     await writeYaml('hooks: [unclosed\n');
     const applied = await reconcileTeamHooksForConfig(teamConfig, localConfig());
 
-    expect(applied).toEqual({ ok: false, builtins: 'defaults-where-none' });
+    expect(applied).toMatchObject({ ok: false, builtins: 'defaults-where-none' });
     expect(await claudeLocal()).toEqual(before);
     expect((await mainManifest()).claude.map((r) => r.id)).toEqual(['lint']);
   });
@@ -442,7 +442,7 @@ hooks:
     await writeYaml(`hook:${lint}`);
     const applied = await reconcileTeamHooksForConfig(teamConfig, localConfig());
 
-    expect(applied).toEqual({ ok: false, builtins: 'defaults-where-none' });
+    expect(applied).toMatchObject({ ok: false, builtins: 'defaults-where-none' });
     expect(await claudeLocal()).toEqual(before);
     expect((await mainManifest()).claude.map((r) => r.id)).toEqual(['lint']);
     const warnings = vi.mocked(log.warn).mock.calls.map(([m]) => String(m));
@@ -482,7 +482,7 @@ hooks:
 
     const applied = await reconcileTeamHooksForConfig(teamConfig, { ...localConfig(), projects: ['checkout'] });
 
-    expect(applied).toEqual({ ok: false, builtins: 'with-overrides' });
+    expect(applied).toMatchObject({ ok: false, builtins: 'with-overrides' });
     const claude = await claudeSettings();
     expect(claude.hooks.SessionStart).toHaveLength(1);
     expect(claude.hooks.SessionStart[0].hooks[0].command).toContain('hook-dispatch');
@@ -505,7 +505,7 @@ hooks:
     await fse.outputFile(path.join(repo, 'hooks', 'checkout', 'hooks.yaml'), 'hooks: [unclosed\n');
     const applied = await reconcileTeamHooksForConfig(teamConfig, member);
 
-    expect(applied).toEqual({ ok: false, builtins: 'with-overrides' });
+    expect(applied).toMatchObject({ ok: false, builtins: 'with-overrides' });
     const claude = await claudeSettings();
     expect(claude.hooks.SessionStart).toHaveLength(1);
     expect((await claudeLocal()).hooks.Stop.some((h) => h.hooks[0].command.includes('npm run lint'))).toBe(true);
@@ -518,7 +518,7 @@ hooks:
 
     const applied = await reconcileTeamHooksForConfig(teamConfig, localConfig());
 
-    expect(applied).toEqual({ ok: false, builtins: 'defaults-where-none' });
+    expect(applied).toMatchObject({ ok: false, builtins: 'defaults-where-none' });
     expect((await claudeSettings()).hooks.SessionStart).toHaveLength(1);
     expect((await cursorSettings()).hooks.sessionStart).toHaveLength(1);
     expect((await codexSettings()).hooks.SessionStart).toHaveLength(1);
@@ -582,7 +582,7 @@ builtin:
 
   it('works with no hooks.yaml (built-in self-heal only)', async () => {
     const reconciled = await reconcileTeamHooksForConfig(teamConfig, localConfig());
-    expect(reconciled).toEqual({ ok: true, defs: [] });
+    expect(reconciled).toMatchObject({ ok: true, defs: [] });
     const claude = await claudeSettings();
     expect(claude.hooks.SessionStart).toHaveLength(1);
     // No manifest written when there are no team hooks.

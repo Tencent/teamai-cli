@@ -24,7 +24,7 @@ import { realHost, toolHome, type Host } from './tool-home.js';
  * Kept small on purpose — the common coding agents, not the full KNOWN_AGENTS list.
  */
 // oxlint-disable-next-line teamai/tool-facts -- the picker's choices in display order; a tool missing here is still detected
-export const SELF_MODE_AGENT_CHOICES = ['claude', 'codex', 'cursor', 'copilot', 'pi', 'joycode', 'codebuddy', 'workbuddy', 'muse', 'agy'] as const satisfies readonly ToolId[];
+export const SELF_MODE_AGENT_CHOICES = ['claude', 'codex', 'cursor', 'copilot', 'pi', 'joycode', 'codebuddy', 'workbuddy', 'muse', 'agy', 'dsh'] as const satisfies readonly ToolId[];
 
 /**
  * Normalize the `--agent` option into a deduplicated id list.
