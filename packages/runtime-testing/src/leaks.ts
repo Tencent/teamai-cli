@@ -14,7 +14,7 @@ import type { Connection } from './connect.js';
 export function processesUnder(dir: string): string[] {
   const roots = [...new Set([dir, ...(fs.existsSync(dir) ? [fs.realpathSync(dir)] : [])])];
 
-  return execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' }).split('\n').map((line) => line.trim()).filter((line) => line !== '' && roots.some((root) => line.includes(root)));
+  return execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8', windowsHide: true }).split('\n').map((line) => line.trim()).filter((line) => line !== '' && roots.some((root) => line.includes(root)));
 }
 
 /** An answer about a place that names what the runtime leaves of it on purpose. */
