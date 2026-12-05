@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@teamai/shared/log', () => ({
@@ -71,6 +72,22 @@ describe('source commands exit 1 when they refuse', () => {
     await sourceBrowse('missing', {});
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('not found'));
     expect(process.exitCode).toBe(1);
+  });
+
+  it('source browse rejects a teamai.yaml in the source it cannot read', async () => {
+    const home = process.env.HOME!;
+    const repoDir = path.join(
+      home,
+      '.teamai',
+      'source-repos',
+      createHash('sha256').update('https://example.test/shared.git').digest('hex'),
+      'repo',
+    );
+    fs.mkdirSync(repoDir, { recursive: true });
+    // Present but unreadable: an unclosed list makes the YAML fail to parse.
+    fs.writeFileSync(path.join(repoDir, 'teamai.yaml'), 'publicSkills: [unclosed\n');
+
+    await expect(sourceBrowse('shared', { dryRun: true })).rejects.toThrow(/could not be read/);
   });
 
   it('source add-http without an endpoint', async () => {
