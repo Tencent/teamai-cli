@@ -1615,7 +1615,7 @@ const recallCmd = program
   .command('recall [query...]')
   .description('Search team learnings knowledge base')
   .option('--depth <level>', 'Recall depth: route (entry-points only) | context (module-level, default) | lookup (full graph traversal)', 'context')
-  .option('--check', 'Relevance precheck only: print RELEVANT/NOT_RELEVANT + top score; no file reads, no upvote')
+  .option('--check', 'Print the relevance verdict and top score without upvoting. Exit 1 if an index rebuild fails and no relevant result is available')
   .addOption(new Option('--caller <name>', 'Internal, set by the teamai-recall subagent to mark its own runs; do not pass it yourself').hideHelp())
   .action(async (queryParts: string[], cmdOpts) => {
     const globalOpts = program.opts<GlobalOptions>();
