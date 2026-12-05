@@ -123,6 +123,10 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
   const json = Boolean(opts.json);
 
   try {
+    if (sessionId && opts.all && !json) {
+      return { error: { code: 'invalid_options', message: 'Pass either a session id or --all, not both.' } };
+    }
+
     // A driver never answers a prompt: refuse up front, before anything is copied.
     if (json) {
       const refuse = (message: string) => ({ error: { code: 'prompt_refused', message } });

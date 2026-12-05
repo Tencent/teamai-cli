@@ -791,6 +791,15 @@ describe('session push archive key (native cwd, not the run directory)', () => {
 });
 
 describe('session migrate batch limit', () => {
+  it('rejects a session id with --all before listing or copying sessions', async () => {
+    const adapter = fakeAdapter([mkSession({ sessionId: 's-1' }), mkSession({ sessionId: 's-2' })]);
+    await runSession('migrate', 's-1', '-s', 'fakeplat', '-t', 'fakeplat', '--all', '-y');
+    expect(process.exitCode).toBe(1);
+    expect(errored.join('\n')).toContain('Pass either a session id or --all, not both.');
+    expect(adapter.listConversations).not.toHaveBeenCalled();
+    expect(mocks.previewCalls).toEqual([]);
+  });
+
   it.each(['2junk', '0', '9007199254740992'])('rejects %s before listing sessions', async (limit) => {
     const adapter = fakeAdapter([]);
     await runSession('migrate', '-s', 'fakeplat', '-t', 'fakeplat', '--all', '--limit', limit);
