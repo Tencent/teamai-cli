@@ -23,7 +23,7 @@ describe('checkConfinedDir', () => {
 
   it('refuses a symlink, a file, a confined.json that is not JSON or names an unknown key, and a schema outside the directory', async () => {
     const real = await dirWith(runDir(), 'real', { 'confined.json': '{"level":"verified"}' });
-    await fs.symlink(real, path.join(runDir(), 'link'));
+    await fs.symlink(real, path.join(runDir(), 'link'), process.platform === 'win32' ? 'junction' : 'dir');
     await fs.writeFile(path.join(runDir(), 'plain'), 'x');
     await dirWith(runDir(), 'broken', { 'confined.json': '{level' });
     await dirWith(runDir(), 'loose', { 'confined.json': '{"level":"best-effort","isolation":"none"}' });
@@ -56,6 +56,44 @@ describe('checkConfinedDir', () => {
     const dir = await dirWith(runDir(), 'evidence', { 'confined.json': '{"level":"best-effort","prefer":"cursor","schema":"reply.json"}', 'reply.json': '{"type":"object"}' });
 
     expect(await checkConfinedDir({ step: 'judge', runDir: runDir(), dir: 'evidence' })).toEqual({ ok: true, place: { level: 'best-effort', prefer: 'cursor', schema: path.join(dir, 'reply.json'), dir } });
+  });
+
+  it('refuses a schema reaching outside the directory through an intermediate symlink', async () => {
+    const outside = await dirWith(root, 'outside-schema', { 'reply.json': '{"type":"object"}' });
+    const dir = await dirWith(runDir(), 'escape', { 'confined.json': '{"level":"verified","schema":"linked/reply.json"}' });
+    await fs.symlink(outside, path.join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+
+    expect(await checkConfinedDir({ step: 'judge', runDir: runDir(), dir: 'escape' })).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'confined_invalid',
+        message: expect.stringContaining('which is not inside the directory.'),
+      },
+    });
+
+    const missingDir = await dirWith(runDir(), 'escape-missing', { 'confined.json': '{"level":"verified","schema":"linked/nonexistent.json"}' });
+    await fs.symlink(outside, path.join(missingDir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+
+    expect(await checkConfinedDir({ step: 'judge', runDir: runDir(), dir: 'escape-missing' })).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'confined_invalid',
+        message: expect.stringContaining('which is not inside the directory.'),
+      },
+    });
+  });
+
+  it('takes a schema in a subdirectory of the confined directory', async () => {
+    const dir = await dirWith(runDir(), 'nested-evidence', {
+      'confined.json': '{"level":"best-effort","schema":"schemas/reply.json"}',
+    });
+    await fs.mkdir(path.join(dir, 'schemas'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'schemas', 'reply.json'), '{"type":"object"}');
+
+    expect(await checkConfinedDir({ step: 'judge', runDir: runDir(), dir: 'nested-evidence' })).toEqual({
+      ok: true,
+      place: { level: 'best-effort', schema: path.join(dir, 'schemas', 'reply.json'), dir },
+    });
   });
 });
 
