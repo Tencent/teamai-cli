@@ -221,10 +221,9 @@ export async function projectsMembers(
       listed.add(file);
       const content = await readFileSafe(path.join(root, 'members', file));
 
-      if (!content) continue;
-
       try {
-        const member = MemberConfigSchema.parse(parseYaml(content));
+        // An empty or unreadable file is reported as invalid below, not dropped silently.
+        const member = MemberConfigSchema.parse(parseYaml(content ?? ''));
 
         if ((member.projects ?? []).includes(projectId)) {
           const display = member.displayName ? ` — ${member.displayName}` : '';
