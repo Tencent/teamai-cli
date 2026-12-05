@@ -288,8 +288,10 @@ export async function importCmd(opts: ImportOptions): Promise<void> {
         command: opts.fromTools ? 'teamai import --from-tools' : 'teamai import --from-claude',
       });
     } else {
-      // 默认：未指定来源，提示用户
-      log.info('Please specify import source: --dir <path>, --from-repo <url>, --from-repo-list <yaml>, --from-org <org>, --from-mr <url>, --from-tools, or --from-iwiki <id>');
+      // A call with no source used to print this hint and exit 0, so a script
+      // read a run that imported nothing as a success.
+      log.error('Pass an import source: --dir <path>, --from-repo <url>, --from-repo-list <yaml>, --from-org <org>, --from-mr <url>, --from-iwiki <id>, --from-tools or --from-claude.');
+      process.exitCode = 1;
 
       return;
     }
