@@ -894,6 +894,22 @@ describe('local-agent: local_agent_id derivation (per-tool install dir)', () => 
   });
 });
 
+describe('local-agent: project selection', () => {
+  it.each(['1junk', '1.5', '1e0'])('does not bind a project from the partial number %s', async (selection) => {
+    await setupConfig();
+    const prompt = await import('../utils/prompt.js');
+    vi.spyOn(prompt, 'isInteractive').mockReturnValue(true);
+    vi.spyOn(prompt, 'askQuestion').mockResolvedValueOnce('y').mockResolvedValueOnce(selection);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ok: true, projects: [{ id: 100, name: 'alpha' }, { id: 200, name: 'beta' }] })));
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    const before = await fse.readFile(configFile, 'utf8');
+    const { bindWorkspaceToProject } = await import('../local-agent.js');
+
+    expect(await bindWorkspaceToProject(tmpDir)).toBeNull();
+    expect(await fse.readFile(configFile, 'utf8')).toBe(before);
+  });
+});
+
 describe('local-agent: bindCurrentProject --skip', () => {
   it('writes projectId 0 and __skipped__ marker to config', async () => {
     await setupConfig();
