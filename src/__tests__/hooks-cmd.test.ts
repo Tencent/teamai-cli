@@ -97,6 +97,13 @@ const mockTeamConfig = {
 
 const TEAM_DEFS = [{ id: 'x', event: 'Stop', command: 'echo x', description: 'x' }];
 const COPILOT_HOME_FIXTURE = '/tmp/custom-copilot';
+/**
+ * A HOME that is not this machine's. It must not sit under `/home`: macOS mounts
+ * that path with autofs, and every stat on a missing home there waits on the
+ * automounter — once per tool `hooks list` probes, which is what made the cases
+ * below take seconds on the macOS shard (#1889).
+ */
+const TEST_HOME = path.join(os.tmpdir(), 'teamai-hooks-home');
 
 function copilotConfig() {
     return {
@@ -423,7 +430,7 @@ describe('hooksList', () => {
 
 describe('hooksList', () => {
     it('should list hook status for configured tools', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         mockedGetHookStatus
             .mockResolvedValueOnce('installed')
@@ -435,15 +442,15 @@ describe('hooksList', () => {
 
             expect(mockedGetHookStatus).toHaveBeenCalledTimes(3);
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.claude/settings.json'),
+                path.join(TEST_HOME, '.claude/settings.json'),
                 { tool: 'claude', from: 'version', builtinOverride: undefined },
             );
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.claude-internal/settings.json'),
+                path.join(TEST_HOME, '.claude-internal/settings.json'),
                 { tool: 'claude-internal', from: 'version', builtinOverride: undefined },
             );
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.cursor/hooks.json'),
+                path.join(TEST_HOME, '.cursor/hooks.json'),
                 { tool: 'cursor', from: 'version', builtinOverride: undefined },
             );
 
@@ -461,7 +468,7 @@ describe('hooksList', () => {
     });
 
     it('should list only HOME base dir when project config detected (#264)', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectConfig = {
             ...mockLocalConfig,
@@ -480,7 +487,7 @@ describe('hooksList', () => {
             // #264: project scope only checks HOME, not projectRoot.
             expect(mockedGetHookStatus).toHaveBeenCalledTimes(3);
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.claude/settings.json'),
+                path.join(TEST_HOME, '.claude/settings.json'),
                 { tool: 'claude', from: 'version', builtinOverride: undefined },
             );
             expect(mockedGetHookStatus).not.toHaveBeenCalledWith(
@@ -503,7 +510,7 @@ describe('hooksList', () => {
     // resources in ~/.qoder-cn, so the previous project-scope lookup probed the
     // international build's ~/.qoder/settings.json and always said "missing".
     it('probes each tool settings file at the scope hooks were injected into', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         mockedAutoDetectInit.mockResolvedValue({
             localConfig: { ...mockLocalConfig, scope: 'project', projectRoot: '/path/to/project' },
@@ -517,11 +524,11 @@ describe('hooksList', () => {
         }
 
         expect(mockedGetHookStatus).toHaveBeenCalledWith(
-            path.join('/home/testuser', '.qoder-cn', 'settings.json'),
+            path.join(TEST_HOME, '.qoder-cn', 'settings.json'),
             { tool: 'qoder-cn', from: 'version', builtinOverride: undefined },
         );
         expect(mockedGetHookStatus).not.toHaveBeenCalledWith(
-            path.join('/home/testuser', '.qoder', 'settings.json'),
+            path.join(TEST_HOME, '.qoder', 'settings.json'),
             { tool: 'qoder-cn', from: 'version', builtinOverride: undefined },
         );
     });
@@ -530,7 +537,7 @@ describe('hooksList', () => {
     // the file is one install. Listing it twice would report the second target as
     // "missing" — the hooks there carry the owning target's dispatch identity.
     it('lists a settings file shared by two targets once, for its owner', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectRoot = '/path/to/project';
         mockedAutoDetectInit.mockResolvedValue({
@@ -562,7 +569,7 @@ describe('hooksList', () => {
     // `<root>/.qoder/settings.json` for Qoder's dispatch identity, reported
     // `missing`, and never listed the enabled `qoder-cn` at all.
     it('gives the shared file to the enabled target, not the table-earlier one', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectRoot = '/path/to/project';
         mockedAutoDetectInit.mockResolvedValue({
@@ -590,7 +597,7 @@ describe('hooksList', () => {
 
     // The same rule with no whitelist: `disabledAgents` alone moves ownership.
     it('gives the shared file to Qoder CN when Qoder is disabled', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectRoot = '/path/to/project';
         mockedAutoDetectInit.mockResolvedValue({
@@ -690,7 +697,7 @@ describe('hooksList', () => {
         // reconciliation writes one generated artifact each, so its presence
         // is the status. Falling through to the generic branch printed
         // "not configured" for tools the pipeline does install hooks for.
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const out: string[] = [];
         const consoleLog = vi.spyOn(console, 'log').mockImplementation((m?: unknown) => { out.push(String(m)); });
         mockedAutoDetectInit.mockResolvedValue({
@@ -814,7 +821,7 @@ describe('hooksRemove', () => {
     });
 
     it('removes from HOME and cleans up legacy projectRoot entries (#264)', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         mockedAutoDetectInit.mockResolvedValue({
             localConfig: { ...mockLocalConfig, scope: 'project', projectRoot: '/path/to/project' },
             teamConfig: mockTeamConfig,
@@ -827,13 +834,13 @@ describe('hooksRemove', () => {
         expect(mockedReconcile).toHaveBeenCalledTimes(1);
         expect(mockedReconcile).toHaveBeenCalledWith(
             mockTeamConfig.toolPaths,
-            '/home/testuser',
+            TEST_HOME,
             [],
             expect.any(String),
-            { removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: '/path/to/project', mainCheckout: null, keepRecordsFor: new Set(), unwritten: [], codexTrust: { kind: 'enabled', codexHome: '/home/testuser/.codex' } },
+            { removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: '/path/to/project', mainCheckout: null, keepRecordsFor: new Set(), unwritten: [], codexTrust: { kind: 'enabled', codexHome: `${TEST_HOME}/.codex` } },
         );
         const userManifest = mockedReconcile.mock.calls[0][3] as string;
-        expect(userManifest).toContain('/home/testuser');
+        expect(userManifest).toContain(TEST_HOME);
         expect(mockedSweep).toHaveBeenCalledWith(
             mockTeamConfig.toolPaths,
             expect.objectContaining({ scope: 'project', projectRoot: '/path/to/project' }),
@@ -843,7 +850,7 @@ describe('hooksRemove', () => {
     });
 
     it('self mode removes once, without a redundant legacy sweep (#370)', async () => {
-        mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         mockedAutoDetectInit.mockResolvedValue({
             localConfig: {
                 ...mockLocalConfig,
@@ -869,7 +876,7 @@ describe('hooksRemove', () => {
                 removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: undefined, mainCheckout: null, keepRecordsFor: new Set(), unwritten: [],
                 // The team hooks in settings.local.json go too (#915).
                 selfLocalTeamHooks: { relocate: false },
-                codexTrust: { kind: 'enabled', codexHome: '/home/testuser/.codex' },
+                codexTrust: { kind: 'enabled', codexHome: `${TEST_HOME}/.codex` },
             },
         );
     });
