@@ -36,6 +36,7 @@ import { isHttpEnrolled, recordLoginEnrolment } from './hook-fast-path.js';
 import { channelsOf, toolOf } from './tool-registry.js';
 import { readStdin, takeHandedOffHookStdin } from './utils/hook-stdin.js';
 import { isSelfMode } from './types.js';
+import { findGitBashWindows } from './bundled-runtime.js';
 
 export { claudeHookRunsInAnotherHost };
 
@@ -560,7 +561,7 @@ async function runHookDispatch(
 
     // This pass runs inside the login environment: it tells a later prompt whose command deferred that environment
     // whether the machine syncs over HTTP (hook-fast-path.ts runLoginDeferredHook).
-    if (process.platform !== 'win32' && channelsOf(tool).hooks.loginDeferrable) recordLoginEnrolment(raw, process.env);
+    if ((process.platform !== 'win32' || findGitBashWindows() !== null) && channelsOf(tool).hooks.loginDeferrable) recordLoginEnrolment(raw, process.env);
 
     // The detached pull needs the same directory as the capture, even when SessionStart omitted cwd.
     const sessionStartCwd = event === 'session-start' && localConfig ? inheritedCwd : undefined;
