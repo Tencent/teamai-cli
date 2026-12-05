@@ -1031,7 +1031,8 @@ export async function reconcileCopy(main: string, branch: string, expected: stri
 /**
  * A bare repository keeps `core.bare = true` in the configuration every worktree shares. With `extensions.worktreeConfig`
  * on, git still reads it there for the linked worktrees, which then fail with "must be run in a work tree". Moves it to
- * the `config.worktree` of the main (bare) worktree, so only that one stays bare.
+ * the `config.worktree` of the main (bare) worktree, so only that one stays bare. A `core.bare` already in that file is
+ * overwritten: git never read it while the extension was off, and the shared value is the one the repository ran with.
  */
 async function keepBareWithMain(dir: string): Promise<void> {
   const bare = (await git(dir, ['config', '--local', '--type=bool', '--get', 'core.bare'])).stdout.trim();

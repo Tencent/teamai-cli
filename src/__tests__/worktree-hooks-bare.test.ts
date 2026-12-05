@@ -52,4 +52,20 @@ describe('worktreeHooks in a worktree of a bare repository', () => {
     expect(git(['--git-dir', bare, 'rev-parse', '--is-bare-repository'], sandbox)).toBe('true');
     expect(git(['config', '--worktree', '--get', 'core.hooksPath'], member)).toBe(path.join(sandbox, 'hooks'));
   });
+
+  // Without extensions.worktreeConfig git never reads config.worktree, so a value left there is not the one in effect.
+  // Turning the extension on must not bring it into effect: the main worktree stays as bare as it was.
+  it.each(['true', 'false'])('sets core.bare = true over a config.worktree of the main worktree that has core.bare = %s', async (before) => {
+    const config = path.join(bare, 'config.worktree');
+
+    git(['config', '--file', config, 'core.bare', before], sandbox);
+    await worktreeHooks(member, path.join(sandbox, 'hooks'));
+
+    expect(git(['config', '--file', config, '--get', 'core.bare'], sandbox)).toBe('true');
+    expect(git(['--git-dir', bare, 'rev-parse', '--is-bare-repository'], sandbox)).toBe('true');
+
+    for (const dir of [member, sibling]) {
+      expect(spawnSync('git', ['status', '--porcelain'], { cwd: dir }).status).toBe(0);
+    }
+  });
 });
