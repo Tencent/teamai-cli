@@ -383,7 +383,14 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         process.exit(1);
       }
 
-      if (opts.session) {
+      if (opts.session !== undefined) {
+        if (!opts.session.trim()) {
+          console.error('Error: --session requires a non-empty session id.');
+          process.exitCode = 1;
+
+          return;
+        }
+
         const { reports: config } = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun() });
 
         if (opts.all || !config) {
