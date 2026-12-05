@@ -188,11 +188,17 @@ const PublishedManifestSchema = z.object({ headSha: z.string().optional().defaul
 export async function publishedHeadSha(wikiRoot: string, slug: string): Promise<string | undefined> {
   const manifestPath = path.join(wikiRoot, 'evidence', 'code', slug, 'source-manifest.json');
 
+  // A project that was never published has no manifest, which is not an event. Anything else that goes wrong here reads
+  // as "no published commit", and that is exactly what a teamwiki pinned to an old commit looks like, so it is logged.
+  if (!(await fs.pathExists(manifestPath))) return undefined;
+
   try {
     const parsed = PublishedManifestSchema.safeParse(JSON.parse(await readRegularFile(manifestPath, 'utf-8')));
 
     return parsed.success && parsed.data.headSha !== '' ? parsed.data.headSha : undefined;
-  } catch {
+  } catch (error) {
+    log.debug(`[import] ${slug}: ${manifestPath} could not be read, so the published commit is unknown: ${error instanceof Error ? error.message : String(error)}`);
+
     return undefined;
   }
 }

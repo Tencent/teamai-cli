@@ -31,6 +31,16 @@ describe('publishedHeadSha', () => {
     expect(await publishedHeadSha(wikiRootWith('blank', { headSha: '' }), 'blank')).toBeUndefined();
   });
 
+  it('reads no commit from a manifest it cannot parse', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-head-sha-'));
+    roots.push(root);
+    const dir = path.join(root, 'evidence', 'code', 'broken');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'source-manifest.json'), '{"headSha": ');
+
+    expect(await publishedHeadSha(root, 'broken')).toBeUndefined();
+  });
+
   it('reads no commit when the project has no published manifest', async () => {
     expect(await publishedHeadSha(wikiRootWith('other', { headSha: 'x' }), 'absent')).toBeUndefined();
   });
