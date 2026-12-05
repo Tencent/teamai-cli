@@ -196,7 +196,22 @@ async function applyReview(cwd: string, item: PendingReviewItem, dryRun: boolean
  */
 export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> {
     const cwd = process.cwd();
-    const { idArg, apply, reject, allApply, maxRisk = 'medium', json: jsonMode, dryRun = false } = opts;
+    const { idArg, apply, reject, allApply, maxRisk = 'medium', json: jsonMode, dryRun = false, reason } = opts;
+
+    // Each of these would be dropped by the mode that runs: --all-apply never
+    // reads the id and applies instead of rejecting, and no mode records a
+    // reason without a rejection. Say so rather than doing something else.
+    if (allApply && idArg !== undefined) {
+        throw new Error('--all-apply applies every item at or below --max-risk; drop the id');
+    }
+
+    if (allApply && reject) {
+        throw new Error('--all-apply cannot be combined with --reject');
+    }
+
+    if (reason !== undefined && !reject) {
+        throw new Error('--reason only applies to --reject');
+    }
 
     // ── all-apply 模式 ────────────────────────────────────
     if (allApply) {
@@ -285,12 +300,14 @@ export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> 
         if (!dryRun) await removePendingReview(cwd, idArg);
 
         if (jsonMode) {
-            console.log(JSON.stringify({ ok: true, action: 'reject', id: idArg, dryRun: dryRun ? true : undefined }));
+            console.log(JSON.stringify({ ok: true, action: 'reject', id: idArg, reason, dryRun: dryRun ? true : undefined }));
 
             return;
         }
 
-        console.log(chalk.yellow(dryRun ? `[dry-run] [review] Would reject: ${idArg}` : `[review] rejected: ${idArg}`));
+        const why = reason === undefined ? '' : ` — ${reason}`;
+
+        console.log(chalk.yellow(dryRun ? `[dry-run] [review] Would reject: ${idArg}${why}` : `[review] rejected: ${idArg}${why}`));
 
         return;
     }
