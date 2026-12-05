@@ -56,11 +56,14 @@ export function startupEntries(root) {
 }
 
 /**
- * The startup entries of `root`, and among them the modules a waited command loads, whose own `import()`s run before
- * it answers.
- * @param {string} root
+ * The startup entries of `nativeRoot`, and among them the modules a waited command loads, whose own `import()`s run
+ * before it answers.
+ * @param {string} nativeRoot
  */
-function startupsOf(root) {
+function startupsOf(nativeRoot) {
+  // The native root reaches this from a temporary directory, so its separators are the platform's. Everything below
+  // joins and cuts it with path.posix, which would keep a backslash inside the entries it reports.
+  const root = nativeRoot.split('\\').join('/');
   const known = startups.get(root);
 
   if (known !== undefined) return known;
