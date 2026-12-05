@@ -60,9 +60,17 @@ async function readProcesses<T>({ args, fromPs, fromProc, signal }: {
   tellProcessRead({ ps: args, spawned: true });
 
   return new Promise((resolve) => {
-    execFile('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: PS_TIMEOUT_MS, ...(signal !== undefined && { signal }) }, (error, stdout) => {
+    const read = (error: Error | null, stdout: string): void => {
       resolve(error ? undefined : fromPs(stdout));
-    });
+    };
+
+    try {
+      execFile('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: PS_TIMEOUT_MS, ...(signal !== undefined && { signal }) }, read);
+    } catch {
+      // A host policy can deny the launch synchronously (EPERM on macOS) rather than through the callback. This probe
+      // is optional, so an unstartable ps reads as "unknown" instead of rejecting the caller and aborting the command.
+      resolve(undefined);
+    }
   });
 }
 
