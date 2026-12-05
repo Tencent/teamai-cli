@@ -27,7 +27,8 @@ vi.mock('../utils/git.js', () => ({
   generateBranchName: vi.fn(),
 }));
 
-import { syncTeamUpdatesToLocal } from '../utils/pre-push-sync.js';
+import { restoreCutShortSync, syncTeamUpdatesToLocal } from '../utils/pre-push-sync.js';
+import { log } from '@teamai/shared/log';
 import { fileHash } from '../utils/fs.js';
 import { recordDelivered } from '../resources/delivered-copies.js';
 import { withSkillFrontmatter } from '../resources/skills.js';
@@ -722,6 +723,55 @@ describe('syncTeamUpdatesToLocal — skills', () => {
     expect(await fse.readFile(dotfiles, 'utf-8')).toBe('v1 skill');
     // The copy is left whole, as pull keeps a skill holding a link of the member's.
     expect(await fse.readFile(path.join(localSkillDir, 'notes.md'), 'utf-8')).toBe('team notes v1');
+  });
+
+  it('puts back a skill a cut-short sync left hidden, then syncs the team version over it (#1880)', async () => {
+    const teamSkillDir = path.join(repoPath, 'skills', 'my-skill');
+    await fse.ensureDir(teamSkillDir);
+    await fse.writeFile(path.join(teamSkillDir, 'SKILL.md'), 'v2 skill');
+
+    // A sync killed between its two renames left the member's copy in -prev and the staged update in -sync; the skill
+    // folder itself is gone.
+    const skillsDir = path.join(homeDir, '.claude', 'skills');
+    const tag = '.my-skill.39046.70ae504ae3d2';
+    await fse.outputFile(path.join(skillsDir, `${tag}.teamai-prev`, 'SKILL.md'), 'v1 skill');
+    await fse.outputFile(path.join(skillsDir, `${tag}.teamai-prev`, 'notes.md'), 'my notes');
+    await fse.outputFile(path.join(skillsDir, `${tag}.teamai-sync`, 'SKILL.md'), 'v2 skill');
+
+    mockGetFileContentAtRev.mockResolvedValue(Buffer.from('v1 skill'));
+
+    await syncTeamUpdatesToLocal(teamConfig, localConfig, 'abc1234');
+
+    const localSkillDir = path.join(skillsDir, 'my-skill');
+    expect(await fse.readFile(path.join(localSkillDir, 'SKILL.md'), 'utf-8')).toBe(withSkillFrontmatter('v2 skill', 'my-skill'));
+    // The member's own file survives, as it would a copy over the delivered one.
+    expect(await fse.readFile(path.join(localSkillDir, 'notes.md'), 'utf-8')).toBe('my notes');
+    expect((await fse.readdir(skillsDir)).filter((name) => name.includes('teamai-'))).toEqual([]);
+  });
+
+  it('restoreCutShortSync renames a cut-short -prev back and drops the -sync', async () => {
+    const skillsDir = path.join(homeDir, '.claude', 'skills');
+    const tag = '.my-skill.39046.70ae504ae3d2';
+    await fse.outputFile(path.join(skillsDir, `${tag}.teamai-prev`, 'SKILL.md'), 'v1 skill');
+    await fse.outputFile(path.join(skillsDir, `${tag}.teamai-sync`, 'SKILL.md'), 'v2 skill');
+
+    await restoreCutShortSync(path.join(skillsDir, 'my-skill'));
+
+    expect(await fse.readFile(path.join(skillsDir, 'my-skill', 'SKILL.md'), 'utf-8')).toBe('v1 skill');
+    expect(await fse.pathExists(path.join(skillsDir, `${tag}.teamai-sync`))).toBe(false);
+    expect(vi.mocked(log.warn).mock.calls.map(([message]) => String(message)).filter((message) => message.includes('cut short'))).toHaveLength(1);
+  });
+
+  it('restoreCutShortSync leaves a skill that is already in place', async () => {
+    const skillsDir = path.join(homeDir, '.claude', 'skills');
+    await fse.outputFile(path.join(skillsDir, 'my-skill', 'SKILL.md'), 'v1 skill');
+    const tag = '.my-skill.39046.70ae504ae3d2';
+    await fse.outputFile(path.join(skillsDir, `${tag}.teamai-prev`, 'SKILL.md'), 'v1 skill');
+
+    await restoreCutShortSync(path.join(skillsDir, 'my-skill'));
+
+    expect(await fse.readFile(path.join(skillsDir, 'my-skill', 'SKILL.md'), 'utf-8')).toBe('v1 skill');
+    expect(await fse.pathExists(path.join(skillsDir, `${tag}.teamai-prev`))).toBe(true);
   });
 
   it('should sync skill dir when team repo updated but user did not edit', async () => {
