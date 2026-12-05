@@ -803,11 +803,17 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         return;
       }
 
+      if (opts.publish !== undefined || opts.idle !== undefined || opts.within !== undefined || opts.scorers !== undefined) {
+        return refuseCommand({ code: 'invalid_arguments', message: '--publish, --idle, --within and --scorers only apply to the --finished listing. Add --finished.' }, opts.json);
+      }
+
       if (opts.suite !== undefined || opts.sizes !== undefined) {
         await listPushedCandidates(opts, isDryRun());
 
         return;
       }
+
+      if (opts.json) return refuseCommand({ code: 'invalid_arguments', message: '--json prints the --finished or --suite listing, so it takes --finished or --suite <dir>. Add one of them.' }, opts.json);
 
       const workCwd = opts.cwd ?? process.cwd();
       const archives = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun(), read: true });
