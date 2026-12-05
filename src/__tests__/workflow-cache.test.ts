@@ -91,6 +91,42 @@ afterEach(() => {
 });
 
 describe('workflow cache', () => {
+  it.each(['unique', 'invalid duplicate', 'kept alias'])('validates a team workflow that calls another by its alias (%s)', async (state) => {
+    const config = testConfig();
+    const repository = initializeTeamRepository(config);
+    const check = `schemaVersion: v1alpha1
+name: check
+alias: lint
+description: Check the project.
+steps:
+  - id: check
+    command: echo checked
+`;
+    writeWorkflow(config, 'check', check);
+
+    if (state === 'invalid duplicate') {
+      writeWorkflow(config, 'extra', check.replace('name: check', 'name: extra').replace('command: echo checked', 'workflow: missing'));
+    } else if (state === 'kept alias') {
+      await syncScorersThenWorkflows(config);
+      writeWorkflow(config, 'check', check.replace('alias: lint', 'alias: next').replace('command: echo checked', 'workflow: missing'));
+    }
+
+    writeWorkflow(config, 'build', `schemaVersion: v1alpha1
+name: build
+description: Build the project.
+steps:
+  - id: lint
+    workflow: lint
+`);
+    repository.commit('add workflow called by alias');
+
+    const result = await syncScorersThenWorkflows(config);
+
+    expect(result.invalid).toHaveLength(state === 'unique' ? 0 : 1);
+    expect(await loadCachedWorkflow(config, 'build')).not.toBeNull();
+    expect((await loadCachedWorkflow(config, 'lint'))?.definition.name).toBe('check');
+  });
+
   it('stores the team revision when the knowledge path is a symlink alias', async () => {
     const directConfig = testConfig();
     const linkedKnowledge = path.join(path.dirname(directConfig.repo.localPath), 'knowledge-link');
@@ -1855,15 +1891,15 @@ steps:
     expect(result.cached).toEqual(['build']);
   });
 
-  it('reports recursion in every file of the cycle', async () => {
+  it.each(['', 'alias-'])('reports recursion in every file of the cycle through %s names', async (prefix) => {
     const config = testConfig();
     const runs = (name: string, id: string, child: string): string => `schemaVersion: v1alpha1
 name: ${name}
 description: Run ${child}.
 steps:
   - id: ${id}
-    workflow: ${child}
-`;
+    workflow: ${prefix}${child}
+${prefix ? `alias: ${prefix}${name}\n` : ''}`;
     writeWorkflow(config, 'ship', runs('ship', 'check', 'check'));
     writeWorkflow(config, 'check', runs('check', 'again', 'ship'));
     writeWorkflow(config, 'loop', runs('loop', 'self', 'loop'));
@@ -1872,9 +1908,9 @@ steps:
     const result = await syncAndStart(config);
 
     expect(result.invalid.map(formatDiagnostic)).toEqual([
-      'workflows/check.yaml:6: field "steps[0].workflow": step "again" runs workflow "ship" in a cycle: check -> ship -> check',
-      'workflows/loop.yaml:6: field "steps[0].workflow": step "self" runs workflow "loop" in a cycle: loop -> loop',
-      'workflows/ship.yaml:6: field "steps[0].workflow": step "check" runs workflow "check" in a cycle: ship -> check -> ship',
+      `workflows/check.yaml:6: field "steps[0].workflow": step "again" runs workflow "${prefix}ship" in a cycle: check -> ship -> check`,
+      `workflows/loop.yaml:6: field "steps[0].workflow": step "self" runs workflow "${prefix}loop" in a cycle: loop -> loop`,
+      `workflows/ship.yaml:6: field "steps[0].workflow": step "check" runs workflow "${prefix}check" in a cycle: ship -> check -> ship`,
     ]);
     expect(result.cached).toEqual(['build']);
   });
