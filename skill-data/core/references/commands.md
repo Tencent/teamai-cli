@@ -523,8 +523,8 @@ Generated: do not edit by hand. Regenerate with
     - `--negative <docId>` — Record negative signal for a document
   - `teamai recall maintenance` — Automatic maintenance of team knowledge base
     - `--prune` — Remove low-confidence learnings
-    - `--threshold <n>` — Confidence threshold for pruning (default 0.15)
-    - `--archive` — Move to archive/ instead of deleting
+    - `--threshold <n>` — With --prune: the confidence below which a learning is pruned (default 0.15)
+    - `--archive` — With --prune: move the learning to archive/ instead of deleting it
     - `--confidence-writeback` — Update frontmatter confidence scores
     - `--update-quality` — Find stale docs/rules/skills and write a .draft.md update beside each: starts the default workflow teamai-draft-learning-updates on the driver workflows.driver names, else local, prints what it drafted, and exits 1 when an entry could not be drafted. --dry-run only lists the entries
     - `--json` — With --update-quality: print the run's JSON envelope instead of its text
