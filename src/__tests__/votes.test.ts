@@ -886,6 +886,26 @@ describe('recallFeedback', () => {
     }
   });
 
+  it.each(['positive', 'negative'] as const)('fails %s feedback when a live writer holds the votes lock', async (polarity) => {
+    const votesDir = path.join(tmpDir, '.teamai', 'user-votes');
+    fs.mkdirSync(votesDir, { recursive: true });
+    const votePath = path.join(votesDir, 'testuser.yaml');
+    await incrementRecalled(votePath, ['doc-a']);
+    const before = fs.readFileSync(votePath, 'utf8');
+    const { acquireLock, releaseLock } = await import('../update.js');
+    expect(await acquireLock(`${votePath}.lock`)).toBe(true);
+    const previousExitCode = process.exitCode;
+    try {
+      process.exitCode = 0;
+      await recallFeedback({ [polarity]: 'doc-a' });
+      expect(process.exitCode).toBe(1);
+      expect(fs.readFileSync(votePath, 'utf8')).toBe(before);
+    } finally {
+      process.exitCode = previousExitCode;
+      await releaseLock(`${votePath}.lock`);
+    }
+  });
+
   it('positive increments upvoted_count', async () => {
     const votesDir = path.join(tmpDir, '.teamai', 'user-votes');
     fs.mkdirSync(votesDir, { recursive: true });
