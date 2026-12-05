@@ -17,7 +17,10 @@ function runCLI(home: string, args: string[]): Promise<{ code: number | null; ou
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, 'mcp', ...args], {
       cwd: home,
-      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), FORCE_COLOR: '0' },
+      env: {
+        ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), FORCE_COLOR: '0',
+        LOCALAPPDATA: path.join(home, 'AppData', 'Local'), APPDATA: path.join(home, 'AppData', 'Roaming'),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
@@ -175,6 +178,27 @@ describe('Codex TOML table boundaries (real CLI)', () => {
     expect(result.output).toMatch(/skipped\s+codex\/team-mcp/);
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
     expect(parseToml(original)).toMatchObject({ mcp_servers: { 'team-mcp': { command: 'personal-server' } } });
+  });
+
+  it('reports the team server only while its recorded entry remains installed', async () => {
+    const { home, file } = fixture();
+    const injected = await runCLI(home, ['inject']);
+    expect(injected.code, injected.output).toBe(0);
+    const manifestPath = path.join(home, '.teamai', 'managed-mcp.json');
+    const manifest = fs.readFileSync(manifestPath);
+
+    const installed = await runCLI(home, ['list']);
+    expect(installed.code, installed.output).toBe(0);
+    expect(installed.output).toContain('installed: codex');
+
+    const personal = '[mcp_servers.team-mcp]\nurl = "https://example.com/personal"\n';
+    fs.writeFileSync(file, personal);
+    const replaced = await runCLI(home, ['list']);
+
+    expect(replaced.code, replaced.output).toBe(0);
+    expect(replaced.output).toContain('installed: (none)');
+    expect(fs.readFileSync(file, 'utf8')).toBe(personal);
+    expect(fs.readFileSync(manifestPath)).toEqual(manifest);
   });
 
   it.each([false, true])('rejects an edit that would extend an inline MCP table (dry run: %s)', async (dryRun) => {
