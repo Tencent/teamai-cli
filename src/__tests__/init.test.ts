@@ -772,6 +772,23 @@ describe('init', () => {
       }));
     });
 
+    it.each(['1junk,3', '1,garbage,3'])('rejects malformed role selection %s', async (answer) => {
+      let cloneDone = false;
+      pathExistsFn = (p: string) => p === localPath && cloneDone;
+      mockGfRepoClone.mockImplementation(() => { cloneDone = true; });
+      const mockedLoadTeamConfig = vi.mocked(await import('../config.js')).loadTeamConfig;
+      mockedLoadTeamConfig.mockResolvedValue({
+        team: 'my-team', repo: 'https://git.woa.com/HyperAI/teamai-test.git', provider: 'tgit',
+        reviewers: [], sharing: { skills: {}, rules: { enforced: [] }, docs: { localDir: '~/.teamai/docs' }, env: { injectShellProfile: true } }, toolPaths: {},
+      } as never);
+      questionAnswers = ['n', answer];
+      mockExit.mockImplementationOnce(() => { throw new Error('exit'); });
+
+      await expect(init({ repo: 'https://git.woa.com/HyperAI/teamai-test.git', scope: 'user' })).rejects.toThrow('exit');
+      expect(mockExit).toHaveBeenCalledWith(1);
+      expect(saveLocalConfig).not.toHaveBeenCalled();
+    });
+
     it('persists later selections as additional roles', async () => {
       let cloneDone = false;
       pathExistsFn = (p: string) => {
