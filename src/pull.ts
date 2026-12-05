@@ -4,7 +4,7 @@ import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { isDeepStrictEqual } from 'node:util';
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 import { z } from 'zod';
 import {
   buildRolePullContext, collectClaudemdFiles, describeDeliveryConflict, indexedRuleFiles,
@@ -3399,10 +3399,10 @@ async function pullForScope(
  * Returns null if the culture.md cannot be parsed or has no useful content.
  */
 export function compileCulture(raw: string): string | null {
-    let parsed: matter.GrayMatterFile<string>;
+    let parsed: ReturnType<typeof parseMatter>;
 
     try {
-        parsed = matter(raw);
+        parsed = parseMatter(raw);
     } catch {
         return null;
     }
