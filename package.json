@@ -43,6 +43,7 @@
     "verify:world": "node scripts/verify.mjs world",
     "dev": "tsup --watch",
     "test": "vitest run",
+    "test:windows": "vitest run --config vitest.windows.config.ts",
     "pretest:e2e": "npm run build",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "test:watch": "vitest",
