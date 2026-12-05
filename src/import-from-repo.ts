@@ -12,6 +12,7 @@ import { z } from 'zod';
 import type { TeamwikiTarget } from './utils/teamwiki-root.js';
 import type { ShortcutEnd } from './workflow-commands.js';
 import { RUN_DIR_ENV } from '@teamai/runtime-protocol';
+import { readRegularFile } from '@teamai/shared/regular-file';
 import { log } from '@teamai/shared/log';
 
 const WORKFLOW = 'teamai-import-from-repo';
@@ -176,6 +177,26 @@ export interface StagedItem {
  * `teamai import stage`: fetch a repository into its clone cache, or read a checkout, and extract it into a staging
  * teamwiki under the run's `$TEAMAI_RUN_DIR`. Nothing is asked of an AI tool and the teamwiki is not written.
  */
+/** The field of a published source manifest this command reads. */
+const PublishedManifestSchema = z.object({ headSha: z.string().optional().default('') });
+
+/**
+ * The commit the published teamwiki of `slug` was extracted at, when its manifest records one. The incremental
+ * extraction compares source contents, so a manifest from an older commit is the one signal that the comparison
+ * cannot see: the cache may hold a newer commit whose diff the content check still reads as unchanged.
+ */
+export async function publishedHeadSha(wikiRoot: string, slug: string): Promise<string | undefined> {
+  const manifestPath = path.join(wikiRoot, 'evidence', 'code', slug, 'source-manifest.json');
+
+  try {
+    const parsed = PublishedManifestSchema.safeParse(JSON.parse(await readRegularFile(manifestPath, 'utf-8')));
+
+    return parsed.success && parsed.data.headSha !== '' ? parsed.data.headSha : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function stage(flags: { item: string; settings: string; wikiRoot: string }): Promise<StagedItem> {
   const { item, settings } = itemFlags(flags);
   const runDir = process.env[RUN_DIR_ENV];
@@ -224,6 +245,15 @@ async function stage(flags: { item: string; settings: string; wikiRoot: string }
       stagingDir = await staged({ ...extract, sourceDir: cacheDir, slug, repoUrl: item.url, branch: fetched.branch === 'HEAD' ? undefined : fetched.branch, sourceMrUrl: item.mrUrls });
     } catch (err) {
       throw new Error(`Knowledge extraction failed: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+
+    if (!stagingDir && settings.incremental && fetched.sha) {
+      const published = await publishedHeadSha(wikiRoot, slug);
+
+      if (published !== undefined && published !== fetched.sha) {
+        log.warn(`[import] ${slug}: the clone cache is at ${fetched.sha.slice(0, 8)} but the teamwiki was extracted at ${published.slice(0, 8)}; extracting in full instead of trusting the content check`);
+        stagingDir = await staged({ ...extract, sourceDir: cacheDir, slug, repoUrl: item.url, branch: fetched.branch === 'HEAD' ? undefined : fetched.branch, sourceMrUrl: item.mrUrls, incremental: false });
+      }
     }
 
     if (!stagingDir) log.info(chalk.green(`✓ ${slug}: no source changes since the last import, teamwiki unchanged`));
