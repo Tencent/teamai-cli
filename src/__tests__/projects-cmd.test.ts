@@ -204,6 +204,21 @@ describe('projects add / update / remove (#756)', () => {
       expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
     });
 
+    it('rejects --remove-namespaces that names no namespace, so a revocation cannot pass unnoticed', async () => {
+      await projectsUpdate('alpha', { removeNamespaces: 'ghost' });
+
+      expect(errors()).toContain('Project "alpha" has no namespace "ghost"');
+      expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
+    });
+
+    it('removes a namespace named in another case, as a declaration matches its directory', async () => {
+      await projectsUpdate('alpha', { removeNamespaces: 'COMMON' });
+
+      const alpha = (await readManifest()).projects[0];
+      expect(alpha.resources.skills).toEqual(['alpha']);
+      expect(alpha.resources.knowledge).toEqual([]);
+    });
+
     it('rejects an unknown project', async () => {
       await projectsUpdate('gamma', { addNamespaces: 'x' });
 
