@@ -1136,7 +1136,7 @@ self 模式下，工作流 worktree 中的团队文件是已提交的版本。�
 
 ### 会话做什么
 
-agent 运行 `teamai workflow start --describe <name> --driver skill`。回复说明如何启动运行：直接启动、先问本人一个问题、在后台启动，或交给本地驱动。这个问题涵盖输入、同时运行几个步骤、谁回答可选审批，以及是否评审。
+agent 运行 `teamai workflow start --describe <name> --driver skill`。回复说明如何启动运行：直接启动、先问本人一个问题、在后台启动，或交给本地驱动。这个问题涵盖没有默认值的输入、同时运行几个步骤、谁回答可选审批，以及是否评审。要覆盖输入的默认值，通过 `--inputs` 显式传入该输入。
 
 在有人值守的会话中，如果运行的步骤都不需要 AI 工具（命令、关卡，以及步骤都不需要 AI 工具的工作流），它会在后台交给内置的 `host` 驱动：回复是 `ask.kind: background`，带有 `teamai workflow start <name> --driver host`，或者是通常的问题，其中的启动命令都用这个驱动。TeamAI 在本机运行每个步骤，所以 agent 不在任何步骤上花费回合。关卡以 `hitl_waiting` 返回，与[从 T3 线程启动](#从-t3-线程或-paseo-agent-启动)时一样：agent 会问你，用 `teamai workflow respond` 回答可选关卡，必需关卡则把命令交给你在自己的终端里运行。
 
