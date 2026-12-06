@@ -132,21 +132,17 @@ export async function listCachedSuites(config: LocalConfig): Promise<Suite[]> {
 /**
  * Which `benchmarks/<dir>/` are namespaces, and which of those this sync reads. A directory is a namespace only where a
  * role or project declares it under `resources.benchmarks`; any other holds a shared suite. With no role and no project
- * to filter by, or with `everyNamespace`, every declared namespace is read. Undefined when a manifest cannot be read.
+ * to filter by, or with `everyNamespace`, every declared namespace is read.
  */
-async function suiteNamespaces(config: LocalConfig, everyNamespace: boolean): Promise<{ declared: ReadonlySet<string>; active: string[] } | undefined> {
-  try {
-    const root = getKnowledgeDir(config);
-    const [roles, projects] = await Promise.all([loadRolesManifestIfPresent(root), loadProjectsManifest(root)]);
-    const declared = new Set([...roles?.roles ?? [], ...projects?.projects ?? []].flatMap((owner) => owner.resources.benchmarks ?? []));
+async function suiteNamespaces(config: LocalConfig, everyNamespace: boolean): Promise<{ declared: ReadonlySet<string>; active: string[] }> {
+  const root = getKnowledgeDir(config);
+  const [roles, projects] = await Promise.all([loadRolesManifestIfPresent(root), loadProjectsManifest(root)]);
+  const declared = new Set([...roles?.roles ?? [], ...projects?.projects ?? []].flatMap((owner) => owner.resources.benchmarks ?? []));
 
-    if (everyNamespace || declared.size === 0) return { declared, active: [...declared] };
-    const resolved = await resolveResourceNamespaces(config);
+  if (everyNamespace || declared.size === 0) return { declared, active: [...declared] };
+  const resolved = await resolveResourceNamespaces(config);
 
-    return { declared, active: resolved === null ? [...declared] : resolved.activeNamespaces.benchmarks ?? [] };
-  } catch {
-    return undefined;
-  }
+  return { declared, active: resolved === null ? [...declared] : resolved.activeNamespaces.benchmarks ?? [] };
 }
 
 /**
@@ -279,7 +275,19 @@ async function suiteSources(config: LocalConfig, everyNamespace: boolean): Promi
  * breaks, unless a diagnostic has a code. Suites this sync settled nothing for leave the cache.
  */
 async function syncSuites(config: LocalConfig, options: SyncScorerOptions, result: SyncTeamResult): Promise<void> {
-  const { sources, invalid } = await suiteSources(config, options.everyNamespace === true);
+  let scanned;
+
+  try {
+    scanned = await suiteSources(config, options.everyNamespace === true);
+  } catch (error) {
+    const diagnostic = { file: 'benchmarks', line: 1, column: 1, field: '(root)', message: error instanceof Error ? error.message : String(error) };
+    result.invalid.push(diagnostic);
+    log.warn(`[benchmarks] ${formatDiagnostic(diagnostic)}`);
+
+    return;
+  }
+
+  const { sources, invalid } = scanned;
   result.invalid.push(...invalid);
 
   for (const diagnostic of invalid) log.warn(`[benchmarks] ${formatDiagnostic(diagnostic)}`);
