@@ -87,6 +87,33 @@ describe('review-cmd', () => {
         expect(removePendingReview).not.toHaveBeenCalled();
     });
 
+    it('refuses the flags --all-apply and --reason would silently ignore', async () => {
+        const item = makeItem();
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([item]);
+        (patchManagedSection as ReturnType<typeof vi.fn>).mockReturnValue('# doc patched');
+
+        // The id is dropped: --all-apply applies the whole queue.
+        await expect(reviewCmd({ allApply: true, idArg: item.id })).rejects.toThrow('--all-apply');
+        // Rejecting is dropped: --all-apply applies instead.
+        await expect(reviewCmd({ allApply: true, reject: true })).rejects.toThrow('--all-apply');
+        // The reason is dropped: no mode records it without a rejection.
+        await expect(reviewCmd({ idArg: item.id, apply: true, reason: 'stale' })).rejects.toThrow('--reason');
+
+        expect(patchManagedSection).not.toHaveBeenCalled();
+        expect(removePendingReview).not.toHaveBeenCalled();
+    });
+
+    it('reports the reason with a rejection', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([makeItem()]);
+        (removePendingReview as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+        await reviewCmd({ idArg: 'abc123def456', reject: true, reason: 'content is wrong', json: true });
+
+        const output = consoleSpy.mock.calls[0][0] as string;
+
+        expect(JSON.parse(output)).toMatchObject({ ok: true, action: 'reject', id: 'abc123def456', reason: 'content is wrong' });
+    });
+
     // ── list 模式 ─────────────────────────────────────────
 
     it('无 args → list 调用 loadPendingReview', async () => {
