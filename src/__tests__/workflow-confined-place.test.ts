@@ -1,14 +1,17 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LocalConfig } from '../types.js';
 import { checkConfinedDir, confinedCandidates, decideConfined } from '../workflow/confined-place.js';
 
 let root = '';
 
 beforeEach(async () => { root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-confined-place-'))); });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await fs.rm(root, { recursive: true, force: true });
+});
 
 /** A directory under `runDir` with `files` in it. */
 async function dirWith(runDir: string, name: string, files: Record<string, string>): Promise<string> {
@@ -94,6 +97,44 @@ describe('checkConfinedDir', () => {
       ok: true,
       place: { level: 'best-effort', schema: path.join(dir, 'schemas', 'reply.json'), dir },
     });
+  });
+
+  it('refuses a schema when an intermediate directory is swapped to an outside symlink before open, even if swapped back after open', async () => {
+    const outside = await dirWith(root, 'outside-race', { 'reply.json': '{"type":"object","title":"outside"}' });
+    const dir = await dirWith(runDir(), 'race-evidence', {
+      'confined.json': '{"level":"verified","schema":"schemas/reply.json"}',
+    });
+    const schemasDir = path.join(dir, 'schemas');
+    const backupDir = path.join(dir, 'schemas.bak');
+    const schemaPath = path.join(schemasDir, 'reply.json');
+    await fs.mkdir(schemasDir, { recursive: true });
+    await fs.writeFile(schemaPath, '{"type":"object","title":"inside"}');
+
+    const origOpen = fs.open.bind(fs);
+    let swapped = false;
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      if (!swapped && String(target) === schemaPath) {
+        swapped = true;
+        await fs.rename(schemasDir, backupDir);
+        await fs.symlink(outside, schemasDir, process.platform === 'win32' ? 'junction' : 'dir');
+        const handle = await origOpen(target, flags, mode);
+        await fs.rm(schemasDir, { recursive: true, force: true });
+        await fs.rename(backupDir, schemasDir);
+
+        return handle;
+      }
+
+      return origOpen(target, flags, mode);
+    });
+
+    expect(await checkConfinedDir({ step: 'judge', runDir: runDir(), dir: 'race-evidence' })).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'confined_invalid',
+        message: expect.stringContaining('which is not inside the directory.'),
+      },
+    });
+    expect(swapped).toBe(true);
   });
 });
 
