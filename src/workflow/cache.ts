@@ -197,7 +197,7 @@ export async function startingAlias(config: LocalConfig, { name, alias }: { name
 export async function resolveStart(config: LocalConfig, name: string): Promise<{ config: LocalConfig; workflow: ResolvedWorkflow | null }> {
   const here = await loadCachedWorkflow(config, name);
 
-  if (here?.source === 'team' || config.scope !== 'project') return { config, workflow: here };
+  if (here?.source === 'team' || config.scope !== 'project' || await readConflict(config, name) !== undefined) return { config, workflow: here };
   const user = await loadLocalConfigForScope('user', undefined, { dryRun: true });
   const there = user ? await loadCachedWorkflow(user, name) : null;
 
