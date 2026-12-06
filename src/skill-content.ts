@@ -521,6 +521,16 @@ export async function skillGet(names: string[], options: SkillGetOptions = {}): 
     requested.push(name);
   }
 
+  // --all would print every skill and silently leave the names out, so say the
+  // call asks for two different things instead of guessing which one it meant.
+  if (options.all && requested.length > 0) {
+    diagnostic(`${chalk.red('✖')} --all prints every skill. Drop the name(s): ${requested.join(', ')}`);
+    diagnostic('  Usage: teamai skill get [<name>] [--full], or --all');
+    process.exitCode = 1;
+
+    return;
+  }
+
   const targets: PackagedSkill[] = [];
 
   if (options.all) {
