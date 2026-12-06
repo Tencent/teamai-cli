@@ -6,7 +6,7 @@ import { realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
-import { copyRegularTree, openRegularFileSync, readRegularFile } from '@teamai/shared/regular-file';
+import { copyRegularTree, openRegularFileSync, readRegularFile, writeRegularFile } from '@teamai/shared/regular-file';
 import { GitError, simpleGit, type SimpleGit, type SimpleGitOptions, type outputHandler } from 'simple-git';
 import { z } from 'zod';
 import { execCommand } from '@teamai/shared/exec';
@@ -741,6 +741,30 @@ export async function hasCommits(localPath: string): Promise<boolean> {
  * Returns true if a commit was created, false if there was nothing to commit.
  * Does NOT push — the user pushes their business repo on their own cadence.
  */
+/**
+ * Run `run` and put `$GIT_DIR/<name>` back as it was: its bytes, or no file. A command teamai runs in the member's
+ * repository writes files that are the member's, not its (`git commit` rewrites `COMMIT_EDITMSG`), so restoring them
+ * leaves the repository as it found it (#1880).
+ */
+async function withRestoredGitFile<T>(git: SimpleGit, repoPath: string, name: string, run: () => Promise<T>): Promise<T> {
+  const gitDir = path.resolve(repoPath, (await git.raw(['rev-parse', '--absolute-git-dir'])).trim());
+  const file = path.join(gitDir, name);
+  let before: Buffer | undefined;
+
+  try {
+    before = await readRegularFile(file);
+  } catch (error) {
+    if (errnoCode(error) !== 'ENOENT') throw error;
+  }
+
+  try {
+    return await run();
+  } finally {
+    if (before === undefined) await fs.promises.rm(file, { force: true }).catch(() => undefined);
+    else await writeRegularFile(file, before).catch(() => undefined);
+  }
+}
+
 export async function commitPaths(
   localPath: string,
   message: string,
@@ -774,7 +798,8 @@ export async function commitPaths(
   if (staged.length === 0) return false;
   // A path-limited commit leaves the rest of the user's index intact, including
   // partially staged files. Use literal, NUL-delimited names from the index.
-  await git.raw(['--literal-pathspecs', 'commit', '--only', '-m', message, '--', ...staged]);
+  await withRestoredGitFile(git, localPath, 'COMMIT_EDITMSG', () =>
+    git.raw(['--literal-pathspecs', 'commit', '--only', '-m', message, '--', ...staged]));
 
   return true;
 }

@@ -2141,6 +2141,30 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     expect([await fse.pathExists(path.join(projectRoot, '.codex', 'agents')), await fse.pathExists(path.join(projectRoot, '.claude', 'agents', 'mine.md'))]).toEqual([false, true]);
   });
 
+  // Self mode's init makes each tool's skills folder before a skill is in it (known-agents.ts), so a team with no skill leaves it empty.
+  it('removes the empty skills folder self mode seeds, and keeps one holding the member\'s skill', async () => {
+    const { homeDir, repoPath } = await setupFixture(tmpDir);
+    const projectRoot = path.join(tmpDir, 'business-repo');
+    vi.stubEnv('HOME', homeDir);
+    vi.stubEnv('SHELL', '/bin/zsh');
+    await fse.ensureDir(path.join(projectRoot, '.codex', 'skills'));
+    await fse.outputFile(path.join(projectRoot, '.claude', 'skills', 'mine', 'SKILL.md'), '# mine\n');
+    const dataHome = path.join(homeDir, '.teamai', 'projects', 'business-repo-0123456789abcdef');
+    await fse.ensureDir(dataHome);
+
+    const localConfig = makeLocalConfig(homeDir, repoPath, {
+      scope: 'project',
+      projectRoot,
+      dataHome,
+      repo: { localPath: projectRoot, remote: '', kind: 'self', businessRepoRoot: projectRoot },
+    });
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig: makeTeamConfig({ toolPaths: { codex: { skills: '.codex/skills', agents: '.codex/agents' }, claude: { skills: '.claude/skills', agents: '.claude/agents' } } }) });
+
+    await uninstall({ force: true });
+
+    expect([await fse.pathExists(path.join(projectRoot, '.codex', 'skills')), await fse.pathExists(path.join(projectRoot, '.claude', 'skills', 'mine', 'SKILL.md'))]).toEqual([false, true]);
+  });
+
   // Self mode's init makes each tool's rules folder before a rule is in it (known-agents.ts), so a team with no rule leaves it empty.
   it('removes the empty rules folder self mode seeds, and keeps one holding the member\'s rule', async () => {
     const { homeDir, repoPath } = await setupFixture(tmpDir);

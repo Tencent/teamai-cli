@@ -56,6 +56,28 @@ describe('commitPaths', () => {
     expect(tracked).toContain('.teamai/teamai.yaml');
   });
 
+  it('leaves .git/COMMIT_EDITMSG as it was, and creates none where there was none', async () => {
+    const messageFile = path.join(dir, '.git', 'COMMIT_EDITMSG');
+
+    // An unborn HEAD has no COMMIT_EDITMSG: a seed commit must not leave one.
+    fs.mkdirSync(path.join(dir, '.teamai', 'skills'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.teamai', 'skills', '.gitkeep'), '');
+    expect(fs.existsSync(messageFile)).toBe(false);
+    expect(await commitPaths(dir, 'init skeleton', ['.teamai/skills'])).toBe(true);
+    expect(fs.existsSync(messageFile)).toBe(false);
+
+    // A commit the member made keeps its message file: the seed commit must not rewrite it.
+    fs.writeFileSync(path.join(dir, 'seed.txt'), 'seed\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'member commit']);
+    const before = fs.readFileSync(messageFile, 'utf8');
+
+    fs.mkdirSync(path.join(dir, '.teamai', 'rules'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.teamai', 'rules', '.gitkeep'), '');
+    expect(await commitPaths(dir, 'init skeleton', ['.teamai/rules'])).toBe(true);
+    expect(fs.readFileSync(messageFile, 'utf8')).toBe(before);
+  });
+
   it('returns false when none of the paths exist', async () => {
     const committed = await commitPaths(dir, 'nothing', ['.teamai/does-not-exist']);
     expect(committed).toBe(false);
