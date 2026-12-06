@@ -2117,7 +2117,7 @@ async function promptForProjectBinding(
   const selection = await askViaTty(`Select a project number (1-${projects.length}, 0 to skip): `);
 
   if (selection === null || selection === '0') return null;
-  const index = selection ? Number.parseInt(selection, 10) : 0;
+  const index = /^\d+$/.test(selection.trim()) ? Number(selection) : NaN;
 
   if (Number.isNaN(index) || index < 1 || index > projects.length) return null;
 
