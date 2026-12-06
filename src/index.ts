@@ -1701,6 +1701,33 @@ const importCommand = program
     const globalOpts = program.opts<GlobalOptions>();
 
     if (cmdOpts.cacheStatus || cmdOpts.cacheGc) {
+      if (cmdOpts.cacheStatus && cmdOpts.cacheGc) {
+        log.error('invalid_arguments: --cache-status and --cache-gc are two modes; pass one of them.');
+        process.exitCode = 1;
+
+        return;
+      }
+
+      const candidates: Array<[string, unknown]> = [
+        ['--dir', cmdOpts.dir],
+        ['--from-repo', cmdOpts.fromRepo],
+        ['--from-repo-list', cmdOpts.fromRepoList],
+        ['--from-org', cmdOpts.fromOrg],
+        ['--from-tools', cmdOpts.fromTools],
+        ['--from-claude', cmdOpts.fromClaude],
+        ['--from-mr', cmdOpts.fromMr],
+        ['--from-iwiki', cmdOpts.fromIwiki],
+      ];
+
+      const sources = candidates.flatMap(([flag, given]) => given ? [flag] : []);
+
+      if (sources.length > 0) {
+        log.error(`invalid_arguments: ${cmdOpts.cacheGc ? '--cache-gc' : '--cache-status'} takes no import source. Drop ${sources.join(', ')}.`);
+        process.exitCode = 1;
+
+        return;
+      }
+
       const { cacheCmd } = await import('./cache-cmd.js');
       await cacheCmd({
         ...globalOpts,
