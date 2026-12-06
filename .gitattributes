@@ -19,6 +19,13 @@ hooks/** text eol=lf
 rules/** text eol=lf
 workflows/** text eol=lf
 
+# A guide page quotes each shipped driver definition word for word, and
+# scripts/doc-checks/workflow-docs-examples.ts compares the two after
+# normalising the page to LF. Git for Windows defaults to core.autocrlf=true,
+# which rewrites these to CRLF on checkout, so `npm run lint` failed on every
+# Windows checkout while CI (ubuntu) stayed green. Pin them to LF as above.
+drivers/** text eol=lf
+
 # The recall rule and blocks as teamai delivered them before rules/teamai-recall/
 # (#1787); src/__tests__/recall-golden.test.ts compares them byte for byte.
 src/__tests__/fixtures/recall-golden/* text eol=lf
