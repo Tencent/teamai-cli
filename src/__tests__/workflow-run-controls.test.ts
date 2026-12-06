@@ -509,6 +509,31 @@ describe('workflow retry', () => {
     expect(data(await f.next()).done.outcome).toBe('succeeded');
   });
 
+  it('assigns the next pass to a finally step when a retry reopens the run', async () => {
+    const f = await fixture(`  - id: work
+    command: echo work
+finally:
+  - id: cleanup
+    command: echo cleanup`);
+    await f.report(data(await f.next()).lease, 'failed');
+    const first = data(await f.next()).lease;
+    expect(first).toMatchObject({ step: 'cleanup', pass: 1 });
+    await f.report(first);
+    expect(data(await f.next()).done.outcome).toBe('failed');
+
+    expect(data(await retryStep(f.config, f.id, await knownSecrets(f.config), 'work')).reopened).toBe(true);
+    await f.report(data(await f.next()).lease);
+    const second = data(await f.next()).lease;
+    expect(second).toMatchObject({ step: 'cleanup', pass: 2 });
+    await f.report(second);
+    expect(data(await f.next()).done.outcome).toBe('succeeded');
+
+    expect(await f.state()).toMatchObject({
+      archive: [{ step: 'cleanup', pass: 1, attempt: first.attempt, outcome: 'success' }],
+      steps: expect.arrayContaining([expect.objectContaining({ id: 'cleanup', pass: 2, attempt: second.attempt, status: 'succeeded' })]),
+    });
+  });
+
   it('invalidates a stuck lease and keeps parallel leases reportable at their own revision', async () => {
     const f = await fixture('  - id: one\n    command: echo one\n  - id: two\n    needs: []\n    command: echo two');
     const one = data(await f.next()).lease;
