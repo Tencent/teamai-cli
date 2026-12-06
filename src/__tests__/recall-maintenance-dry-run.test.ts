@@ -52,6 +52,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  process.exitCode = undefined;
   vi.unstubAllEnvs();
   vi.resetModules();
   vi.clearAllMocks();
@@ -118,5 +119,62 @@ describe('recall maintenance and recall promote under --dry-run (#900)', () => {
     await run(['recall', 'maintenance', '--update-quality']);
     const m = await mocks();
     expect(m.runShortcut).toHaveBeenCalledWith({ workflow: 'teamai-draft-learning-updates', inputs: { knowledge_root: '/team-repo' }, command: 'teamai recall maintenance --update-quality', json: false });
+  });
+});
+
+describe('recall maintenance takes one mode and the flags that go with it', () => {
+  const mocksOf = async () => ({
+    ...(await import('../maintenance/index.js')),
+    ...(await import('@teamai/shared/log')),
+    ...(await import('../config.js')),
+    ...(await import('../workflow-commands.js')),
+  });
+
+  it('fails when no mode is given instead of printing usage and exiting 0', async () => {
+    await run(['recall', 'maintenance']);
+    const m = await mocksOf();
+    expect(m.log.error).toHaveBeenCalledWith(expect.stringContaining('Pass one of --prune, --confidence-writeback or --update-quality'));
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('refuses two modes instead of running the first and dropping the rest', async () => {
+    await run(['recall', 'maintenance', '--prune', '--confidence-writeback']);
+    const m = await mocksOf();
+    expect(m.log.error).toHaveBeenCalledWith(expect.stringContaining('--prune and --confidence-writeback'));
+    expect(m.executePrune).not.toHaveBeenCalled();
+    expect(m.writeBackConfidence).not.toHaveBeenCalled();
+    expect(m.autoDetectInit).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it.each([
+    ['--threshold', '0.2', '--prune'],
+    ['--archive', undefined, '--prune'],
+  ])('refuses %s without --prune', async (flag, value, mode) => {
+    const args = ['recall', 'maintenance', '--confidence-writeback', flag];
+
+    if (value !== undefined) args.push(value);
+    await run(args);
+    const m = await mocksOf();
+    expect(m.log.error).toHaveBeenCalledWith(expect.stringContaining(`${flag} belongs to ${mode}`));
+    expect(m.writeBackConfidence).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('refuses --json without --update-quality', async () => {
+    await run(['recall', 'maintenance', '--prune', '--json']);
+    const m = await mocksOf();
+    expect(m.log.error).toHaveBeenCalledWith(expect.stringContaining('--json belongs to --update-quality'));
+    expect(m.executePrune).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('runs the mode the flag belongs to', async () => {
+    await run(['recall', 'maintenance', '--prune', '--threshold', '0.2', '--archive', '--dry-run']);
+    const m = await mocksOf();
+
+    expect(m.log.error).not.toHaveBeenCalledWith(expect.stringContaining('belongs to'));
+    expect(m.executePrune).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBeUndefined();
   });
 });
