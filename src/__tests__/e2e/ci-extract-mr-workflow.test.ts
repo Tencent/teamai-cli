@@ -278,6 +278,17 @@ describe('teamai ci extract-mr (real CLI, no teamai init)', () => {
     expect(fs.existsSync(path.join(sb.app, 'out'))).toBe(false);
   });
 
+  it('refuses a --write-mode value that is not a strategy instead of running the extraction', async () => {
+    const sb = await ciMachine();
+
+    const ran = await sb.run(['--url', `${sb.api.origin}/group/app/-/merge_requests/7`, '--output', './out', '--write-mode', 'review']);
+
+    expect(ran.code).toBe(1);
+    expect(ran.stderr).toContain("option '--write-mode <mode>' argument 'review' is invalid");
+    expect(sb.api.requests).toEqual([]);
+    expect(fs.existsSync(path.join(sb.app, 'out'))).toBe(false);
+  });
+
   it('leaves the comment a custom --comment-marker anchors out of the review threads, and updates it by that marker', async () => {
     const sb = await ciMachine([
       { id: 'd1', notes: [{ body: comment('<!-- acme -->'), author: { username: 'bot' } }] },
