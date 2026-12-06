@@ -226,6 +226,15 @@ function collectAgents(values: string[]): ModelAgent[] {
   return [...new Set(values.flatMap(splitList).map(modelAgentOf))];
 }
 
+/** The agents `--agent` names: a given `--agent` that names none is refused rather than read as "the default agents". */
+function namedAgents(values: string[]): ModelAgent[] {
+  const agents = collectAgents(values);
+
+  if (values.length > 0 && agents.length === 0) throw new Error(`--agent names no agent. Leave it out, or pass one of ${ALL_MODEL_AGENTS.join(', ')}.`);
+
+  return agents;
+}
+
 function modelAgentOf(value: string): ModelAgent {
   const agent = ModelAgentSchema.safeParse(value);
 
@@ -682,7 +691,7 @@ export async function modelsSwitch(reference: string | undefined, options: Switc
   }
 
   const resolved = resolveProfile(ref, values, options.model);
-  const explicit = collectAgents(options.agent ?? []);
+  const explicit = namedAgents(options.agent ?? []);
   const agents = explicit.length > 0 ? explicit : profileAgents(ref.profile);
   printResults(await switchModelProfile(resolved, agents, { dryRun: options.dryRun }), explicit.length > 0);
 }
@@ -690,7 +699,7 @@ export async function modelsSwitch(reference: string | undefined, options: Switc
 export async function modelsRestore(options: SwitchOptions): Promise<void> {
   // A name no shipped agent has may be a tool instance, which only the team config, loaded here, defines.
   if ((options.agent ?? []).flatMap(splitList).some((value) => !ModelAgentSchema.safeParse(value).success)) await autoDetectInit(undefined, { dryRun: options.dryRun }).catch(() => undefined);
-  const explicit = collectAgents(options.agent ?? []);
+  const explicit = namedAgents(options.agent ?? []);
   const results = await restoreModelProfiles(explicit.length > 0 ? explicit : ALL_MODEL_AGENTS, { dryRun: options.dryRun });
   const shown = explicit.length > 0 ? results : results.filter((result) => result.status !== 'unchanged');
 

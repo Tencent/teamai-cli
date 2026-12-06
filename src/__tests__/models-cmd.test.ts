@@ -175,6 +175,16 @@ describe('models commands', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('refuses an --agent that names no agent instead of widening to every agent', async () => {
+    await fse.outputJson(path.join(home, '.claude', 'settings.json'), {});
+    await addMine();
+    const refusal = /--agent names no agent\. Leave it out, or pass one of claude, /;
+
+    await expect(modelsSwitch('mine', { agent: [''] })).rejects.toThrow(refusal);
+    await expect(modelsRestore({ agent: [' , '] })).rejects.toThrow(refusal);
+    expect(await fse.readJson(path.join(home, '.claude', 'settings.json'))).toEqual({});
+  });
+
   it('refuses a tool instance by name, leaving its home and the tool it extends untouched', async () => {
     // The instance comes from the team repo the member joined, as each command loads it.
     const repo = path.join(home, 'team');
