@@ -384,9 +384,15 @@ function recommendedPick(description: WorkflowDescription): StartPick {
   return pick;
 }
 
-/** The required inputs for describe's `{inputs}` slot, each with its proposal. */
+/** The inputs for describe's `{inputs}` slot, including optional inputs the workflow proposes. */
 function inputsOf(description: WorkflowDescription, proposed: Proposed): DescribedInput[] {
-  return requiredInputs(description).map(([input, type]) => ({ name: input, type, ...proposed[input] }));
+  const required = new Set(requiredInputs(description).map(([input]) => input));
+
+  if (required.size === 0) return [];
+
+  return Object.entries(description.inputs)
+    .filter(([input]) => required.has(input) || Object.hasOwn(proposed, input))
+    .map(([input, type]) => ({ name: input, type, ...proposed[input] }));
 }
 
 /** The value and why describe proposes, by input; an input it proposes nothing for is absent. */

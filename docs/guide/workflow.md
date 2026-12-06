@@ -1136,7 +1136,7 @@ In self mode, a workflow worktree holds the team files as committed. Commit a wo
 
 ### What the session does
 
-The agent runs `teamai workflow start --describe <name> --driver skill`. The reply says how to start the run: directly, after one question to the person, in the background, or with the local driver. The question covers inputs without defaults, how many steps run at once, who answers optional approvals, and whether to judge. Pass an input explicitly with `--inputs` to override its default.
+The agent runs `teamai workflow start --describe <name> --driver skill`. The reply says how to start the run: directly, after one question to the person, in the background, or with the local driver. The question covers required inputs, any optional input proposals, how many steps run at once, who answers optional approvals, and whether to judge. Pass an input explicitly with `--inputs` to override its default.
 
 In an attended session, a run none of whose steps needs an AI tool (commands, gates, and workflows whose steps need none) goes to the built-in `host` driver in the background: the reply is `ask.kind: background` with `teamai workflow start <name> --driver host`, or the usual question with its starts on that driver. TeamAI runs every step on this machine, so the agent spends no turn on a step. A gate comes back as `hitl_waiting`, as [from a T3 thread](#from-a-t3-thread-or-a-paseo-agent): the agent asks you, answers an optional one with `teamai workflow respond`, and gives you the command for a required one to run in your own terminal.
 
