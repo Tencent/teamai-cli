@@ -283,6 +283,33 @@ describe('rule folders (#1787)', () => {
     expect(await handler.scanLocalForPush(teamConfig, localConfig)).toEqual([]);
   });
 
+  it('records the team folder a kept rule folder copy is edited in, not a push target', async () => {
+    const first = openLedger({});
+    await new RulesHandler().pullAllRules(teamConfig, localConfig, undefined, [], first);
+    await fse.appendFile(home('.claude', 'rules', 'api-style.md'), 'An edit.\n');
+
+    const second = openLedger(first.hashes);
+    await new RulesHandler().pullAllRules(teamConfig, localConfig, undefined, [], second);
+
+    expect(second.kept).toEqual([
+      { dest: home('.claude', 'rules', 'api-style.md'), teamRelPath: 'rules/api-style/RULE.md', teamChanged: false, editAt: 'rules/api-style/' },
+    ]);
+  });
+
+  it('records the team folder for a kept rule folder copy the team also changed', async () => {
+    const first = openLedger({});
+    await new RulesHandler().pullAllRules(teamConfig, localConfig, undefined, [], first);
+    await fse.appendFile(home('.claude', 'rules', 'api-style.md'), 'An edit.\n');
+    await fse.appendFile(path.join(repoPath, 'rules', 'api-style', 'RULE.md'), 'A team change.\n');
+
+    const second = openLedger(first.hashes);
+    await new RulesHandler().pullAllRules(teamConfig, localConfig, undefined, [], second);
+
+    expect(second.kept).toEqual([
+      { dest: home('.claude', 'rules', 'api-style.md'), teamRelPath: 'rules/api-style/RULE.md', teamChanged: true, editAt: 'rules/api-style/' },
+    ]);
+  });
+
   it('keeps the folder of a rule the team removed while the block that inlines it cannot be rewritten', async () => {
     await fse.ensureDir(home('.codex'));
     localConfig = { ...localConfig, enabledAgents: ['codex'] };
