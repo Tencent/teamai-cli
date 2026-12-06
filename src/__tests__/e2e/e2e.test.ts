@@ -493,7 +493,7 @@ describe('remote commands', () => {
     'teamai source add + list + remove — roundtrip on a public repo',
     async () => {
       const PUBLIC_SOURCE = 'https://github.com/anthropics/skills.git';
-      const SOURCE_NAME = 'skills'; // deriveSourceName → repo name
+      const SOURCE_NAME = 'anthropics'; // source add derives the name from the owner.
 
       // Pre-clean: in case a previous failed run left it behind.
       await runCLI(['source', 'remove', SOURCE_NAME]);

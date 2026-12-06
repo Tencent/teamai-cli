@@ -76,6 +76,10 @@ describe('source', () => {
   });
 
   describe('deriveSourceName', () => {
+    it('uses the owner for the public GitHub source fixture', () => {
+      expect(deriveSourceName('https://github.com/anthropics/skills.git')).toBe('anthropics');
+    });
+
     it('handles HTTPS, scp-style SSH, and ssh:// URLs with a port', () => {
       expect(deriveSourceName('https://git.example.com/group/sub/repo.git')).toBe('group');
       expect(deriveSourceName('git@git.example.com:group/sub/repo.git')).toBe('group');
