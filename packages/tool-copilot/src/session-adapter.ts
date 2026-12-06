@@ -35,6 +35,7 @@ const Event = z.object({
     toolCallId: z.string().optional(),
     success: z.boolean().optional(),
     result: z.object({ content: ResultText.optional(), detailedContent: ResultText.optional() }).passthrough().optional(),
+    error: z.object({ message: z.string() }).optional().catch(undefined),
   }).passthrough().optional(),
 }).passthrough();
 
@@ -125,8 +126,10 @@ function parseCopilotFile(filePath: string): ParsedCopilot | undefined {
 
       if (data.model) model = data.model;
     } else if (event.type === 'tool.execution_complete' && data.toolCallId) {
+      const isError = data.success === false;
+      const errorMessage = isError ? data.error?.message : undefined;
       messages.push({ role: 'user', content: [{ type: 'tool_result', callId: data.toolCallId,
-        content: data.result?.content ?? data.result?.detailedContent ?? '', isError: data.success === false }], timestamp });
+        content: data.result?.content ?? data.result?.detailedContent ?? errorMessage ?? '', isError }], timestamp });
     }
   }
 
