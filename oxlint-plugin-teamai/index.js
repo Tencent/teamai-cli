@@ -2,6 +2,7 @@ import { register } from 'node:module';
 import { definePlugin } from '@oxlint/plugins';
 
 import homeEnv from './rules/home-env.js';
+import windowsHide from './rules/windows-hide.js';
 import removeDelivered from './rules/remove-delivered.js';
 import attemptResultWrites from './rules/attempt-result-writes.js';
 import learningsRoot from './rules/learnings-root.js';
@@ -68,6 +69,7 @@ export default definePlugin({
     'rules-locate': rulesLocate,
     'workflow-failure-codes': workflowFailureCodes,
     'home-env': homeEnv,
+    'windows-hide': windowsHide,
     'remove-delivered': removeDelivered,
     'attempt-result-writes': attemptResultWrites,
     'learnings-root': learningsRoot,
