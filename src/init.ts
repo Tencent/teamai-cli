@@ -457,14 +457,13 @@ function resolveRealPath(p: string): string {
 function parseRoleSelection(answer: string, max: number): number[] {
   if (!answer.trim()) return [];
 
-  const selections = answer
-    .split(',')
-    .map((item) => Number.parseInt(item.trim(), 10))
-    .filter((value) => !Number.isNaN(value));
+  const parts = answer.split(',').map((item) => item.trim());
 
-  if (selections.length === 0) {
+  if (parts.some((item) => !/^\d+$/.test(item))) {
     throw new Error('Please enter one or more role numbers, separated by commas.');
   }
+
+  const selections = parts.map(Number);
 
   for (const selection of selections) {
     if (selection < 1 || selection > max) {
