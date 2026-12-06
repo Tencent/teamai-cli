@@ -324,13 +324,13 @@ function beats(left: PassRate, right: PassRate): boolean {
 }
 
 /** An arm's identity across runs. The role joins it only when set, so an arm without one keeps the key it had before roles. */
-export function armKey({ name, tool, model, effort, team, workflow, role }: Pick<Arm, 'name' | 'tool' | 'model' | 'effort' | 'team' | 'workflow' | 'role'>): string {
-  return JSON.stringify([name, tool, model ?? null, effort ?? null, teamChoiceOf(team), workflow?.name ?? null, ...(role !== undefined ? [role] : [])]);
+export function armKey({ name, tool, model, effort, team, workflow, role, recall }: Pick<Arm, 'name' | 'tool' | 'model' | 'effort' | 'team' | 'workflow' | 'role' | 'recall'>): string {
+  return JSON.stringify([name, tool, model ?? null, effort ?? null, teamChoiceOf(team), workflow?.name ?? null, ...(role !== undefined ? [role] : []), ...(recall === true ? [true] : [])]);
 }
 
 /** A configuration whatever its team, for the team changes chart; the role joins it only when set, as in `armKey`. */
-function configKey({ tool, model, effort, workflow, role }: Pick<Arm, 'tool' | 'model' | 'effort' | 'workflow' | 'role'>): string {
-  return JSON.stringify([tool, model ?? null, effort ?? null, workflow?.name ?? null, ...(role !== undefined ? [role] : [])]);
+function configKey({ tool, model, effort, workflow, role, recall }: Pick<Arm, 'tool' | 'model' | 'effort' | 'workflow' | 'role' | 'recall'>): string {
+  return JSON.stringify([tool, model ?? null, effort ?? null, workflow?.name ?? null, ...(role !== undefined ? [role] : []), ...(recall === true ? [true] : [])]);
 }
 
 /** What the suite asked of an arm's team, without the commit start resolved it to. */
@@ -503,6 +503,8 @@ function requestedModel({ alias, model, effort }: Arm): [string] | [string | nul
 }
 
 function dimensionOf(left: Arm, right: Arm): ArmDimension | undefined {
+  if ((left.recall === true) !== (right.recall === true)) return undefined;
+
   const differs = {
     team: JSON.stringify(teamChoiceOf(left.team)) !== JSON.stringify(teamChoiceOf(right.team)),
     tool: left.tool !== right.tool,
