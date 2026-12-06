@@ -676,7 +676,7 @@ Generated: do not edit by hand. Regenerate with
   - `--deep-enrich` — Generate deep knowledge docs from extracted evidence. In the team repo it starts the default workflow teamai-codebase-deep-enrich on the driver workflows.driver names, else local, which publishes the docs; an --output teamwiki is written by this process
   - `--fix` (hidden) — Deprecated: teamwiki lint has no autofix; runs lint in report-only mode
   - `--status` — Show knowledge-base git baseline (headSha / repoUrl / branch)
-  - `--severity <level>` (hidden) — Minimum severity to report: high|medium|low|info
+  - `--severity <level>` (hidden) — Minimum severity to report: high|medium|low|info (default: info)
   - `--json` — Output report as JSON (suitable for CI)
   - `--output <path>` (hidden) — Use <path>/teamwiki, as written by `teamai import --output <path>`, instead of the team repo's
   - `teamai codebase deep-enrich-plan` — A step of a teamai-codebase-deep-enrich run: refuse a symbolic link on the way to the docs, drop the AI docs a newer extract made stale, and list what is still missing. Prints {"components":[{"slug","responsibilities","facts","call_chains","deps"}],"architecture":{"needed","modules","edges","interfaces"}}. Exits 65 when _manifest.json has no component.

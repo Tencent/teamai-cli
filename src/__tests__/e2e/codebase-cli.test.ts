@@ -75,6 +75,17 @@ describe('teamai codebase: teamai import extracts, codebase maintains', () => {
     expect(result.output).toContain("option '--severity <level>' argument 'urgent' is invalid");
   });
 
+  it('refuses --json and --severity when no mode says what to report', async () => {
+    const json = await runCLI(['codebase', '--json']);
+    expect(json.code).toBe(1);
+    expect(json.stderr).toContain('invalid_arguments: --json needs a mode: --lint, --reconcile, --deep-enrich or --status.');
+    expect(json.stdout).toBe('');
+
+    const severity = await runCLI(['codebase', '--severity', 'high']);
+    expect(severity.code).toBe(1);
+    expect(severity.stderr).toContain('invalid_arguments: --severity needs a mode');
+  });
+
   it('import --dir --output writes <output>/teamwiki and nothing into the source', async () => {
     const { parent, dir } = makeSource('slice360');
     const output = path.join(parent, 'out');
