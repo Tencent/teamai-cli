@@ -50,9 +50,45 @@ export function namespacesNamingNothing(namespaces: readonly string[], requested
 }
 
 /**
+ * The declared spellings `requested` names among `namespaces`, decided once for
+ * the whole list.
+ *
+ * An exact spelling wins over a case-folded one, at this level rather than per
+ * caller list: a project that declares `common` under `skills` and `COMMON`
+ * under `knowledge` loses only `common` when asked for `common`. Folding each
+ * resource type's own list would drop both spellings, which is a revocation
+ * nobody asked for. A name with no exact spelling takes every folded match, as
+ * `withoutNamespaces` does. Callers report names that match nothing with
+ * `namespacesNamingNothing` first.
+ */
+export function namespacesNamedBy(namespaces: readonly string[], requested: readonly string[]): string[] {
+  const named = new Set<string>();
+
+  for (const name of requested) {
+    if (namespaces.includes(name)) {
+      named.add(name);
+
+      continue;
+    }
+
+    const folded = caseFoldKey(name);
+
+    for (const namespace of namespaces) {
+      if (caseFoldKey(namespace) === folded) named.add(namespace);
+    }
+  }
+
+  return [...named];
+}
+
+/**
  * `namespaces` without the entries `remove` names. An exact name removes only
  * that spelling; otherwise the case-folded match is removed, as
  * `isActiveNamespace` matches namespaces to their directory case-folded.
+ *
+ * A list that spans several resource types should resolve its names with
+ * `namespacesNamedBy` first and remove those spellings exactly, so the exact
+ * match is decided for the whole set rather than one list at a time.
  */
 export function withoutNamespaces(namespaces: readonly string[], remove: readonly string[]): string[] {
     const exact = new Set(remove);

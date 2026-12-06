@@ -219,6 +219,20 @@ describe('projects add / update / remove (#756)', () => {
       expect(alpha.resources.knowledge).toEqual([]);
     });
 
+    it('keeps the other case when both spellings are declared across resource types', async () => {
+      // `common` in skills and `COMMON` in knowledge: the request names the
+      // exact spelling, decided for the whole project, so the folded one stays.
+      await writeManifest([
+        { id: 'alpha', resources: { knowledge: ['COMMON'], skills: ['common'], learnings: ['alpha'] } },
+      ]);
+
+      await projectsUpdate('alpha', { removeNamespaces: 'common' });
+
+      const alpha = (await readManifest()).projects[0];
+      expect(alpha.resources.skills).toEqual([]);
+      expect(alpha.resources.knowledge).toEqual(['COMMON']);
+    });
+
     it('rejects an unknown project', async () => {
       await projectsUpdate('gamma', { addNamespaces: 'x' });
 
