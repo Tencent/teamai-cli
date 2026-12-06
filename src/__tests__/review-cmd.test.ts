@@ -87,6 +87,15 @@ describe('review-cmd', () => {
         expect(removePendingReview).not.toHaveBeenCalled();
     });
 
+    it('refuses --apply together with --reject instead of rejecting the item', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([makeItem()]);
+        (removePendingReview as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+        await expect(reviewCmd({ idArg: 'abc123def456', apply: true, reject: true })).rejects.toThrow('--apply and --reject cannot be combined');
+        expect(removePendingReview).not.toHaveBeenCalled();
+        expect(patchManagedSection).not.toHaveBeenCalled();
+    });
+
     // ── list 模式 ─────────────────────────────────────────
 
     it('无 args → list 调用 loadPendingReview', async () => {
