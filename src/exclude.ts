@@ -35,15 +35,15 @@ async function saveExcludeScopeConfig(localConfig: LocalConfig): Promise<void> {
 
 /**
  * The stored exclusions as they should be written: trimmed, blank entries
- * dropped, duplicates removed. `changed` says whether the stored list held a
- * padded or blank entry, so a command that adds nothing can still persist the
- * cleanup.
+ * dropped, duplicates removed, sorted. `changed` says whether the stored list
+ * differed from that, so a command that adds nothing can still persist the
+ * cleanup: a padded or blank entry, but also a duplicate, which the sorted
+ * write collapses.
  */
 function normalizeExclusions(skills: string[] | undefined) {
   const stored = skills ?? [];
-  const trimmed = stored.map((skill) => skill.trim()).filter(Boolean);
-  const changed = trimmed.length !== stored.length || trimmed.some((skill, index) => skill !== stored[index]);
-  const values = [...new Set(trimmed)].sort();
+  const values = [...new Set(stored.map((skill) => skill.trim()).filter(Boolean))].sort();
+  const changed = values.length !== stored.length || values.some((skill, index) => skill !== stored[index]);
 
   return { values, changed };
 }

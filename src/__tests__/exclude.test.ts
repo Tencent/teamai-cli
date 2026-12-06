@@ -170,6 +170,19 @@ describe('skill exclude commands', () => {
     }));
   });
 
+  it('persists the cleanup of a list that only carries duplicates', async () => {
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, excludedSkills: ['a-skill', 'a-skill'] },
+      teamConfig: {} as never,
+    });
+
+    await excludeAdd(['a-skill'], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({
+      excludedSkills: ['a-skill'],
+    }));
+  });
+
   it('removes a padded legacy entry by its trimmed name and keeps the rest', async () => {
     vi.mocked(requireInit).mockResolvedValue({
       localConfig: { ...userConfig, excludedSkills: [' a-skill ', 'b-skill'] },
