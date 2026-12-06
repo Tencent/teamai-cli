@@ -797,6 +797,23 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
     .option('--sizes <spec>', 'With --suite: the largest S, M and L changes as lines,files, such as "S=40,3 M=200,10 L=800,30"; adds size, the smallest whose limits both fit the change, else XL')
     .option('--json', 'With --finished: print {"list":[{"session","source","publish","scorers","demand"}]}; with --all, {"list":[{"session","source","ended","prompt"}]}; with --suite, {"list":[{...,"start","solution","files","lines","size"}],"leftOut":[{"reason","sessions"}]}, a pushed session\'s entry naming its teamSession and author')
     .action(async (opts) => {
+      if (!opts.finished) {
+        const finishedOnly = [
+          ['--publish', opts.publish],
+          ['--idle', opts.idle],
+          ['--within', opts.within],
+          ['--scorers', opts.scorers],
+        ].flatMap(([flag, given]) => given === undefined ? [] : [String(flag)]);
+
+        if (finishedOnly.length > 0) {
+          return refuseCommand({ code: 'invalid_arguments', message: `${finishedOnly.join(', ')} ${finishedOnly.length === 1 ? 'needs' : 'need'} --finished: ${finishedOnly.length === 1 ? 'it lists' : 'they list'} the finished sessions of this machine.` }, opts.json);
+        }
+
+        if (opts.json === true && opts.suite === undefined && opts.sizes === undefined) {
+          return refuseCommand({ code: 'invalid_arguments', message: '--json needs --finished or --suite: the listing without one prints team sessions as text.' }, opts.json);
+        }
+      }
+
       if (opts.finished) {
         await listFinished(opts);
 
