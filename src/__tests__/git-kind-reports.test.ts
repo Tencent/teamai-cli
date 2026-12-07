@@ -688,6 +688,33 @@ describe('git-kind reports: refresh before reading (#557)', () => {
     expect(await originReportsFile(origin, 'members/alice.yaml')).toBe('username: alice\n');
   });
 
+  it('drops a conflicting unpushed commit even when uncommitted report files ride along, keeping those files (#2357)', async () => {
+    const { origin, clone } = await seedBareOrigin();
+    const machineA = gitConfig(clone, origin);
+    const machineB = await cloneCheckout(origin, 'machine-b');
+
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 1\n')).toBe(true);
+    const wtB = await ensureReportsWorktree(machineB);
+
+    // Machine B commits stale stats it never pushes, then writes them again without committing...
+    fs.writeFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'n: 100\n');
+    const wtGit = simpleGit(wtB);
+    await wtGit.add(['stats/alice.yaml']);
+    await wtGit.commit('stale stats');
+    fs.writeFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'n: 101\n');
+    // ...while machine A publishes a newer copy of the same file.
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 2\n')).toBe(true);
+
+    await refreshReportsWorktree(machineB, READ_ONLY);
+    const ahead = await wtGit.raw(['rev-list', '--count', 'origin/teamai-reports..HEAD']);
+    expect(ahead.trim()).toBe('0');
+    expect(fs.readFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'utf-8')).toBe('n: 101\n');
+    expect((await wtGit.status()).conflicted).toEqual([]);
+
+    expect(await publish(machineB, 'members/alice.yaml', 'username: alice\n')).toBe(true);
+    expect(await originReportsFile(origin, 'members/alice.yaml')).toBe('username: alice\n');
+  });
+
   it('merges a stale checkout of the same member onto origin instead of diverging', async () => {
     const { origin, clone } = await seedBareOrigin();
     const machineA = gitConfig(clone, origin);

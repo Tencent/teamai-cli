@@ -1355,7 +1355,8 @@ const FETCHED: OriginSync = { origin: 'fetched' };
  *    are carried along, never discarded; if they block the update, keep the
  *    local copy.
  *  - unpushed commits that conflict with origin (the same member wrote from
- *    another checkout) → dropped, so the worktree is not left diverged forever.
+ *    another checkout) → dropped, so the worktree is not left diverged forever;
+ *    uncommitted files carried along are applied again on origin's commit.
  *  - dirty + ahead: snapshot with `git stash create` (not `--autostash`), rebase,
  *    then re-apply. That object is never stored in `refs/stash`, so a concurrent
  *    `git stash` in another worktree of this repo is left alone. Stash-apply
@@ -1429,21 +1430,19 @@ async function syncWorktree(spec: BranchWorktreeSpec, wt: string): Promise<Origi
       }
     }
 
-    if (carried) {
-      await applyDirtySnapshot(spec, git, carried);
-      log.debug(`[${spec.logTag}] uncommitted files block the refresh; using the local copy: ${e instanceof Error ? e.message : String(e)}`);
-
-      return FETCHED;
-    }
-
-    if (dirty) {
+    if (dirty && !carried) {
       log.debug(`[${spec.logTag}] uncommitted files block the refresh; using the local copy: ${e instanceof Error ? e.message : String(e)}`);
 
       return FETCHED;
     }
 
     log.debug(`[${spec.logTag}] dropping ${ahead} unpushed commit(s) that conflict with ${upstream}: ${e instanceof Error ? e.message : String(e)}`);
-    await git.raw(['reset', '--hard', upstream]);
+
+    try {
+      await git.raw(['reset', '--hard', upstream]);
+    } finally {
+      if (carried) await applyDirtySnapshot(spec, git, carried);
+    }
 
     return FETCHED;
   }
