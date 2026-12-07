@@ -103,7 +103,9 @@ import {
   resolveGitExclude,
   resolveToolRootDir,
   CLAUDE_TOOL_ID,
+  CODEX_TOOL_ID,
   DEFAULT_CLAUDE_ROOT,
+  RELOCATABLE_TOOLS,
   getTokenPath,
   TEAMAI_CLAUDEMD_START,
   TEAMAI_CLAUDEMD_END,
@@ -145,6 +147,18 @@ import { parseYaml } from '@teamai/shared/yaml';
 import { getHermesConfigPath } from './hermes-config.js';
 import { resolveOpenclawConfigPath } from './openclaw-home.js';
 import { realHost, toolHome } from './tool-home.js';
+import {
+  codexContainerHash,
+  codexManagedContainer,
+  codexProviderBaseUrl,
+  codexString,
+  hasInlineModelProviders,
+  parseCodex,
+  renderTeamaiProviderBlock,
+  setCodexProviderBlock,
+  setTopLevelString,
+  teamaiProviderTable,
+} from './models/codex-config.js';
 import YAML from 'yaml';
 import { signalChild } from '@teamai/shared/process-group';
 
@@ -368,6 +382,18 @@ const ModelDeliveryEntryRecordSchema = z.object({
   hash: z.string().min(1),
 }).catchall(JsonValueSchema);
 
+const CodexTopLevelBackupSchema = z.object({
+  model: z.string().nullable(),
+  model_provider: z.string().nullable(),
+  model_catalog_json: z.string().nullable(),
+});
+
+const CodexTopLevelRecordSchema = z.object({
+  owned: z.boolean(),
+  previous: CodexTopLevelBackupSchema.optional(),
+  writtenHashes: z.record(z.string(), z.string()).optional(),
+});
+
 const ModelDeliveryFileRecordSchema = z.object({
   agent: ModelConfigToolSchema,
   provider: z.string().min(1),
@@ -380,6 +406,10 @@ const ModelDeliveryFileRecordSchema = z.object({
   rowHadConfig: z.boolean().optional(),
   /** Grok: the `[models] default` teamai set; any other value there is the member's choice. */
   defaultModel: z.string().min(1).optional(),
+  /** Codex candidate file named by `model_catalog_json`. */
+  catalogFile: z.string().optional(),
+  /** Whether teamai owns Codex's top-level model selection, and what it replaced. */
+  codexTopLevel: CodexTopLevelRecordSchema.optional(),
 }).catchall(JsonValueSchema);
 
 const ModelDeliveryCredentialRecordSchema = z.object({
@@ -471,6 +501,12 @@ function messageOf(cause: unknown): string {
 }
 
 function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
+  // codex-internal and tcodex normalize to codex, but this phase only writes the
+  // real Codex home. Reject them before that fold so their config stays untouched.
+  if (tool === 'codex-internal' || tool === 'tcodex') return undefined;
+
+  if (tool === 'codex') return 'codex';
+
   const normalized = normalizeAgentType(tool ?? '');
 
   if (normalized === 'codebuddy' || normalized === 'codebuddy-internal') return 'codebuddy';
@@ -764,6 +800,16 @@ async function memberToolRoots(workspacePath?: string): Promise<Record<string, s
 /** Claude Code's user root on this machine, honoring a relocated CLAUDE_CONFIG_DIR. */
 async function claudeUserRoot(): Promise<string> {
   return resolveToolRootDir(CLAUDE_TOOL_ID, DEFAULT_CLAUDE_ROOT, await memberToolRoots());
+}
+
+/** Codex's user root: CODEX_HOME, else the root `teamai init` recorded, else ~/.codex. */
+async function codexUserRoot(): Promise<string> {
+  const { envVar, defaultRoot } = RELOCATABLE_TOOLS[CODEX_TOOL_ID];
+  const fromEnv = envVar ? process.env[envVar]?.trim() : undefined;
+
+  if (fromEnv) return fromEnv;
+
+  return resolveToolRootDir(CODEX_TOOL_ID, defaultRoot, await memberToolRoots());
 }
 
 /**
@@ -2855,7 +2901,7 @@ async function scanModelsFromDisk(tool: string, workspacePath?: string): Promise
   const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
   const agentKind = modelAgentKind(tool);
 
-  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok')) {
+  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok' || agentKind === 'codex')) {
     if (workspacePath) return [];
     const record = manifest.deliveredModels?.[agentKind];
 
@@ -5093,6 +5139,22 @@ async function removeWorkspaceModels(): Promise<string[]> {
     }
   }
 
+  const deliveredCodex = manifest.deliveredModels?.codex;
+
+  if (deliveredCodex && Object.keys(deliveredCodex.files).length > 0) {
+    try {
+      await reconcileCodexModels([], true, deliveredCodex, await codexUserRoot(), async (record) => {
+        await writeJsonAtomic(getModelManifestPath(), {
+          ...manifest,
+          deliveredModels: { ...manifest.deliveredModels, codex: record },
+        });
+      });
+    } catch (e) {
+      left.push(...Object.keys(deliveredCodex.files));
+      log.warn(`Could not remove teamai's Codex models from ${Object.keys(deliveredCodex.files).join(', ')}: ${messageOf(e)}`);
+    }
+  }
+
   return left;
 }
 
@@ -5247,6 +5309,26 @@ function claudeEnvForModel(model: DeliveredModel): ClaudeGatewayEnv {
 }
 
 /**
+ * Drop the Codex provider and candidate catalog the agent delivered into `codexRoot`.
+ * For `teamai init` moving the Codex root: a leftover `model_provider = "teamai"`
+ * or catalog path would stop Codex from starting. No-op when nothing was delivered.
+ */
+export async function releaseCodexModelConfig(codexRoot: string): Promise<void> {
+  const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
+  const previous = manifest.deliveredModels?.codex;
+
+  if (!previous || Object.keys(previous.files).length === 0) return;
+
+  await reconcileCodexModels([], true, previous, codexRoot, async (record) => {
+    await writeJsonAtomic(getModelManifestPath(), {
+      ...manifest,
+      deliveredModels: { ...manifest.deliveredModels, codex: record },
+    });
+  });
+  log.info(`Removed the delivered Codex model config from ${codexRoot}`);
+}
+
+/**
  * Drop the gateway env and model profile the agent delivered into `claudeRoot`,
  * and forget them in the manifest. For `teamai init` moving the Claude root:
  * the credentials would otherwise stay in a profile nothing syncs any more.
@@ -5394,7 +5476,7 @@ async function applyModelConfig(
   // OpenClaw, Hermes and DSH read delivered models only in their home config,
   // so a workspace command writes that file, as their skills already land where
   // the tool reads them. No project scope to honour, nothing to refuse.
-  const scope = agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh'
+  const scope = agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'codex'
     ? 'user' : normalizeScope(command.scope);
 
   const workspacePath = scope === 'project'
@@ -5417,7 +5499,7 @@ async function applyModelConfig(
 
   // The record is saved through `commit`, after the writes land: a failed record write rolls the files back instead
   // of leaving the member with models the manifest does not know teamai delivered.
-  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok') => async (record: ModelDeliveryRecord): Promise<void> => {
+  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok' | 'codex') => async (record: ModelDeliveryRecord): Promise<void> => {
     await writeJsonAtomic(getModelManifestPath(), {
       ...manifest,
       deliveredModels: { ...manifest.deliveredModels, [kind]: record },
@@ -5452,6 +5534,18 @@ async function applyModelConfig(
       : path.join(toolHome('grok'), 'config.toml');
 
     await reconcileGrokModels(models, fullSnapshot, manifest.deliveredModels?.grok, file, saveDelivered('grok'), workspacePath !== undefined);
+
+    return;
+  }
+
+  if (agentKind === 'codex') {
+    // An explicit profile switch takes precedence over server delivery. Keep
+    // both the Agent config and delivery manifest intact for a later restore.
+    const { isModelProfileManaged } = await import('./models/switch.js');
+
+    if (await isModelProfileManaged('codex')) return;
+
+    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.codex, await codexUserRoot(), saveDelivered('codex'));
 
     return;
   }
@@ -9287,6 +9381,364 @@ export async function reconcileDshModels(
   return record;
 }
 
+// ─── Codex: config.toml [model_providers.teamai] + teamai-model-catalog.json ──
+
+const CODEX_BASE_INSTRUCTIONS = 'You are Codex, a coding agent. You and the user share the same workspace and collaborate to achieve the user\'s goals.';
+
+const CodexCatalogModelSchema = z.object({
+  slug: z.string().min(1),
+  display_name: z.string().optional(),
+}).catchall(JsonValueSchema);
+
+function codexCatalogEntry(model: DeliveredModel, priority: number): JsonObject {
+  const entry: JsonObject = {
+    slug: model.model_id,
+    display_name: model.name,
+    supported_reasoning_levels: [
+      { effort: 'low', description: 'Low' },
+      { effort: 'medium', description: 'Medium' },
+      { effort: 'high', description: 'High' },
+    ],
+    default_reasoning_level: 'medium',
+    shell_type: 'shell_command',
+    visibility: 'list',
+    supported_in_api: true,
+    priority,
+    base_instructions: CODEX_BASE_INSTRUCTIONS,
+    support_verbosity: false,
+    truncation_policy: { mode: 'tokens', limit: 10_000 },
+    experimental_supported_tools: [],
+  };
+
+  if (model.context_window !== undefined) entry.context_window = model.context_window;
+  const input = declaredInput(model);
+
+  if (input !== undefined) entry.input_modalities = input;
+
+  return entry;
+}
+
+function withoutCatalogPriority(entry: JsonObject): JsonObject {
+  const copy: JsonObject = { ...entry };
+
+  delete copy.priority;
+
+  return copy;
+}
+
+function catalogEntryHash(entry: JsonObject): string {
+  return modelHash(withoutCatalogPriority(entry));
+}
+
+function readCodexCatalog(file: string, raw: string | null): JsonObject[] {
+  if (raw === null || raw.trim() === '') return [];
+
+  let parsed: JsonValue;
+
+  try {
+    parsed = parseJson(raw);
+  } catch (error) {
+    throw failModelFile(file, `it does not parse as JSON (${messageOf(error)})`);
+  }
+
+  const document = z.object({ models: z.array(CodexCatalogModelSchema) }).safeParse(parsed);
+
+  if (!document.success) throw failModelFile(file, 'its model catalog must be an object with a models array');
+  const bySlug = new Set<string>();
+
+  return document.data.models.map((entry) => {
+    if (bySlug.has(entry.slug)) throw failModelFile(file, `model "${entry.slug}" appears more than once`);
+    bySlug.add(entry.slug);
+
+    return JsonObjectSchema.parse(entry);
+  });
+}
+
+function codexTopLevelStillOurs(parsed: ReturnType<typeof parseCodex>, record: FileRecord | undefined, catalogPath: string): boolean {
+  const top = record?.codexTopLevel;
+
+  if (!top?.owned) return false;
+  const provider = codexString(parsed, 'model_provider');
+  const catalog = codexString(parsed, 'model_catalog_json');
+
+  if (provider !== 'teamai') return false;
+  const hashes = top.writtenHashes ?? {};
+
+  if (hashes.model_provider !== undefined && contentHash(provider) !== hashes.model_provider) return false;
+
+  if (hashes.model_catalog_json !== undefined) return catalog !== undefined && contentHash(catalog) === hashes.model_catalog_json;
+
+  return catalog === undefined || catalog === catalogPath;
+}
+
+function codexCanTakeTopLevel(parsed: ReturnType<typeof parseCodex>, record: FileRecord | undefined, catalogPath: string): boolean {
+  if (codexTopLevelStillOurs(parsed, record, catalogPath)) return true;
+  const provider = codexString(parsed, 'model_provider');
+  const catalog = codexString(parsed, 'model_catalog_json');
+
+  return provider === undefined && (catalog === undefined || catalog === catalogPath);
+}
+
+interface CodexPlan {
+  writes: PlannedWrite[];
+  record?: FileRecord;
+}
+
+async function planCodex(context: ReconcileContext & { catalogFile: string }): Promise<CodexPlan> {
+  const { file, catalogFile } = context;
+  const raw = await readFileSafe(file);
+  const bom = raw?.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const source = raw === null ? '' : raw.slice(bom.length);
+
+  if (source.trim() !== '' && hasInlineModelProviders(source)) {
+    throw failModelFile(file, 'model_providers is an inline table, which cannot gain a teamai provider');
+  }
+
+  let parsed: ReturnType<typeof parseCodex>;
+
+  try {
+    parsed = source.trim() === '' ? {} : parseCodex(source);
+  } catch (error) {
+    throw failModelFile(file, `it does not parse as TOML (${messageOf(error)})`);
+  }
+
+  const provider = teamaiProviderTable(parsed);
+  const previousContainerHash = context.previousRecord?.containerHash;
+
+  const ownedProvider = provider !== undefined
+    && previousContainerHash !== undefined
+    && codexContainerHash(provider) === previousContainerHash;
+
+  const desired = context.cleanupOnly ? [] : context.models;
+  const desiredIds = new Set(desired.map((model) => model.model_id));
+  const baseUrl = desired[0] ? codexProviderBaseUrl(desired[0].base_url) : undefined;
+  const apiKey = desired[0]?.api_key;
+
+  if (provider && desired.length > 0 && !ownedProvider) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'settings teamai did not write');
+  }
+
+  if (provider && desired.length === 0 && !ownedProvider) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'settings changed after teamai wrote them');
+  }
+
+  if (
+    desired.length === 0
+    && context.previousRecord?.codexTopLevel?.owned
+    && codexString(parsed, 'model_provider') === 'teamai'
+    && !codexTopLevelStillOurs(parsed, context.previousRecord, catalogFile)
+  ) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'top-level model settings changed after teamai wrote them');
+  }
+
+  const existing = readCodexCatalog(catalogFile, await readFileSafe(catalogFile));
+  const delivered: JsonObject[] = [];
+  const keptUser: JsonObject[] = [];
+  const nextEntries: EntryRecord = {};
+
+  for (const entry of existing) {
+    const slug = String(entry.slug);
+    const prior = context.previousEntries[slug];
+    const managed = prior !== undefined && catalogEntryHash(entry) === prior.hash;
+
+    if (managed) {
+      if (desired.length === 0 || (context.fullSnapshot && !desiredIds.has(slug))) continue;
+
+      if (!desiredIds.has(slug)) {
+        delivered.push(entry);
+        nextEntries[slug] = prior;
+      }
+
+      continue;
+    }
+
+    if (desiredIds.has(slug)) {
+      const wanted = desired.find((model) => model.model_id === slug);
+      const fresh = wanted ? codexCatalogEntry(wanted, 0) : undefined;
+
+      if (!wanted || !fresh || !isDeepStrictEqual(withoutCatalogPriority(entry), withoutCatalogPriority(fresh))) {
+        throw conflictModelFile(catalogFile, MANAGED_PROVIDER, `a model "${slug}" this delivery does not manage`);
+      }
+
+      continue;
+    }
+
+    keptUser.push(entry);
+  }
+
+  for (const model of desired) {
+    const fresh = codexCatalogEntry(model, 0);
+
+    delivered.push(fresh);
+    nextEntries[model.model_id] = { provider: model.provider, name: model.name, hash: catalogEntryHash(fresh) };
+  }
+
+  const nextModels = [...delivered, ...keptUser].map((entry, priority) => ({ ...entry, priority }));
+  const catalogNext = nextModels.length === 0 ? null : `${JSON.stringify({ models: nextModels }, null, 2)}\n`;
+  const takeTop = desired.length > 0 && codexCanTakeTopLevel(parsed, context.previousRecord, catalogFile);
+  const restoreTop = desired.length === 0 && codexTopLevelStillOurs(parsed, context.previousRecord, catalogFile);
+  const keepCatalogPointer = restoreTop && keptUser.length > 0;
+  let next = source;
+
+  if (desired.length > 0 && baseUrl !== undefined && apiKey !== undefined) {
+    if (takeTop) {
+      const currentModel = codexString(parsed, 'model');
+      const chosen = currentModel !== undefined && desiredIds.has(currentModel) ? currentModel : desired[0]?.model_id;
+
+      next = setTopLevelString(next, 'model', chosen);
+      next = setTopLevelString(next, 'model_provider', 'teamai');
+      next = setTopLevelString(next, 'model_catalog_json', catalogFile);
+    }
+
+    next = setCodexProviderBlock(next, renderTeamaiProviderBlock(baseUrl, apiKey));
+  } else if (ownedProvider || provider === undefined) {
+    next = setCodexProviderBlock(next, undefined);
+    const previous = context.previousRecord?.codexTopLevel?.previous;
+
+    if (restoreTop && previous) {
+      next = setTopLevelString(next, 'model', previous.model ?? undefined);
+      next = setTopLevelString(next, 'model_provider', previous.model_provider ?? undefined);
+      next = setTopLevelString(next, 'model_catalog_json', keepCatalogPointer ? catalogFile : previous.model_catalog_json ?? undefined);
+    }
+  }
+
+  let checked: ReturnType<typeof parseCodex>;
+
+  try {
+    checked = next.trim() === '' ? {} : parseCodex(next);
+  } catch (error) {
+    throw failModelFile(file, `the edited config does not parse (${messageOf(error)})`);
+  }
+
+  if (desired.length > 0 && baseUrl !== undefined && apiKey !== undefined) {
+    const written = teamaiProviderTable(checked);
+
+    if (codexContainerHash(codexManagedContainer(baseUrl, apiKey)) !== (written ? codexContainerHash(written) : undefined)) {
+      throw failModelFile(file, 'the edited provider does not match the delivered gateway');
+    }
+
+    if (takeTop) {
+      const currentModel = codexString(parsed, 'model');
+      const chosen = currentModel !== undefined && desiredIds.has(currentModel) ? currentModel : desired[0]?.model_id;
+
+      if (codexString(checked, 'model') !== chosen || codexString(checked, 'model_provider') !== 'teamai' || codexString(checked, 'model_catalog_json') !== catalogFile) {
+        throw failModelFile(file, 'the edited top-level model settings do not match the delivery');
+      }
+    }
+  }
+
+  const pointsAtCatalog = codexString(checked, 'model_catalog_json') === catalogFile;
+  const deleteCatalog = catalogNext === null && !pointsAtCatalog;
+  const tomlChanged = next !== source;
+  const previousCatalog = await readFileSafe(catalogFile);
+  const catalogChanged = catalogNext !== previousCatalog;
+  const writes: PlannedWrite[] = [];
+
+  if (deleteCatalog) {
+    if (tomlChanged) writes.push(await planWrite(file, next.trim() === '' ? null : bom + next, true));
+
+    if (previousCatalog !== null) writes.push(await planWrite(catalogFile, null, true));
+  } else {
+    if (catalogChanged) writes.push(await planWrite(catalogFile, catalogNext, true));
+
+    if (tomlChanged) writes.push(await planWrite(file, next.trim() === '' ? null : bom + next, true));
+  }
+
+  if (Object.keys(nextEntries).length === 0 || baseUrl === undefined || apiKey === undefined) {
+    return { writes };
+  }
+
+  const currentModel = takeTop ? codexString(checked, 'model') : undefined;
+  const previousTop = context.previousRecord?.codexTopLevel;
+  const containerHash = codexContainerHash(codexManagedContainer(baseUrl, apiKey));
+
+  if (containerHash === undefined) throw failModelFile(file, 'the delivered provider could not be recorded');
+
+  const top: NonNullable<FileRecord['codexTopLevel']> = takeTop
+    ? (() => {
+      const previous = previousTop?.owned ? previousTop.previous : {
+        model: codexString(parsed, 'model') ?? null,
+        model_provider: codexString(parsed, 'model_provider') ?? null,
+        model_catalog_json: codexString(parsed, 'model_catalog_json') ?? null,
+      };
+
+      const owned: NonNullable<FileRecord['codexTopLevel']> = {
+        owned: true,
+        writtenHashes: {
+          model_provider: contentHash('teamai'),
+          model_catalog_json: contentHash(catalogFile),
+        },
+      };
+
+      if (previous !== undefined) owned.previous = previous;
+
+      if (currentModel !== undefined && owned.writtenHashes) owned.writtenHashes.model = contentHash(currentModel);
+
+      return owned;
+    })()
+    : { owned: false };
+
+  return {
+    writes,
+    record: {
+      agent: 'codex',
+      provider: MANAGED_PROVIDER,
+      entries: nextEntries,
+      containerHash,
+      catalogFile,
+      codexTopLevel: top,
+    },
+  };
+}
+
+/** Codex reads delivered models from its user config, wherever CODEX_HOME or toolRoots points. */
+export async function reconcileCodexModels(
+  models: readonly DeliveredModel[],
+  fullSnapshot: boolean,
+  previous: ModelDeliveryRecord | undefined,
+  root: string,
+  commit?: ModelDeliveryCommit,
+): Promise<ModelDeliveryRecord> {
+  checkModels(models);
+  const cleanupOnly = models.length === 0;
+
+  if (cleanupOnly && !fullSnapshot) return previous ?? { version: 1, files: {} };
+
+  const current = path.join(root, 'config.toml');
+  const targets = new Map<string, boolean>();
+
+  for (const [file, record] of Object.entries(previous?.files ?? {})) {
+    if (record.agent === 'codex') targets.set(file, true);
+  }
+
+  if (!cleanupOnly) targets.set(current, false);
+
+  const writes: PlannedWrite[] = [];
+  const files: ModelDeliveryRecord['files'] = {};
+
+  for (const [file, wasManaged] of targets) {
+    const plan = await planCodex({
+      file,
+      catalogFile: path.join(path.dirname(file), 'teamai-model-catalog.json'),
+      models,
+      cleanupOnly: wasManaged || cleanupOnly,
+      fullSnapshot,
+      previousEntries: previous?.files[file]?.entries ?? {},
+      previousRecord: previous?.files[file],
+    });
+
+    writes.push(...plan.writes);
+
+    if (plan.record) files[file] = plan.record;
+  }
+
+  const record: ModelDeliveryRecord = { version: 1, files };
+
+  await commitWrites(writes, record, commit);
+
+  return record;
+}
+
 interface ModelFileEntry { name?: string; value: ModelDeliveryValue }
 
 /** Read back the managed candidates still present in the files. */
@@ -9315,7 +9767,9 @@ export async function scanDeliveredModels(
     let entries: Map<string, ModelFileEntry>;
 
     try {
-      entries = agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : agent === 'grok' ? grokFileEntries(file, raw) : dshFileEntries(file, raw);
+      entries = agent === 'codex'
+        ? await codexFileEntries(file, raw, fileRecord)
+        : agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : agent === 'grok' ? grokFileEntries(file, raw) : dshFileEntries(file, raw);
     } catch {
       continue;
     }
@@ -9343,6 +9797,41 @@ export async function scanDeliveredModels(
   }
 
   return found.sort((left, right) => left.model_id.localeCompare(right.model_id));
+}
+
+async function codexFileEntries(file: string, raw: string, record: FileRecord): Promise<Map<string, ModelFileEntry>> {
+  const entries = new Map<string, ModelFileEntry>();
+  let parsed: ReturnType<typeof parseCodex>;
+
+  try {
+    parsed = parseCodex(raw);
+  } catch {
+    return entries;
+  }
+
+  const provider = teamaiProviderTable(parsed);
+
+  if (!provider || record.containerHash === undefined || codexContainerHash(provider) !== record.containerHash || !record.catalogFile) {
+    return entries;
+  }
+
+  let models: JsonObject[];
+
+  try {
+    models = readCodexCatalog(record.catalogFile, await readFileSafe(record.catalogFile));
+  } catch {
+    return entries;
+  }
+
+  for (const model of models) {
+    const name = z.string().safeParse(model.display_name).data;
+    const found: ModelFileEntry = { value: withoutCatalogPriority(model) };
+
+    if (name !== undefined) found.name = name;
+    entries.set(String(model.slug), found);
+  }
+
+  return entries;
 }
 
 function openclawFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {

@@ -213,6 +213,7 @@ function settingsReinitKeeps(file: LocalConfig | null, remote: string) {
 import { log, spinner } from '@teamai/shared/log';
 import {
   CLAUDE_TOOL_ID,
+  CODEX_TOOL_ID,
   detectToolRoot,
   isAgentExcluded,
   RELOCATABLE_TOOLS,
@@ -406,6 +407,11 @@ async function releasePreviousToolRoots(
       if (tool === CLAUDE_TOOL_ID) {
         const { releaseClaudeModelConfig } = await import('./local-agent.js');
         await releaseClaudeModelConfig(path.dirname(oldSettings));
+      }
+
+      if (tool === CODEX_TOOL_ID) {
+        const { releaseCodexModelConfig } = await import('./local-agent.js');
+        await releaseCodexModelConfig(path.dirname(oldSettings));
       }
     }
 
