@@ -209,9 +209,9 @@ export function findGitBashWindows(
   return null;
 }
 
-/** PortableGit has no registry entry. Use the git.exe on the CLI's PATH to
+/** PortableGit has no registry entry. Use the git.exe on the command's PATH to
  * find Bash in the same install, without selecting WSL's bare bash.exe. */
-export function findPortableGitBashWindows(env: NodeJS.ProcessEnv = process.env): string | null {
+export function findPortableGitBashWindows(env: NodeJS.ProcessEnv): string | null {
   const git = findOnPath('git.exe', { platform: 'win32', delimiter: ';', pathEnv: env.PATH ?? env.Path ?? '' });
 
   if (!git || !path.isAbsolute(git)) return null;
