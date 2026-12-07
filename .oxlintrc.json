@@ -98,6 +98,7 @@
     "teamai/git-exit-code": "error",
     "teamai/piped-git": "error",
     "teamai/spawn-command": "error",
+    "teamai/windows-hide": "error",
     // readline re-emits a socket's or stream's errors on its interface, and throws them when nothing listens there.
     "teamai/readline-error": "error",
     "teamai/attempt-abort": "error",

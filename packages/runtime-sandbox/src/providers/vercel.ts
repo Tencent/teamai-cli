@@ -198,7 +198,7 @@ export function vercelProvider({ options, owner, state, env, home }: { options: 
 
   /** A tar archive of `paths` on this machine, as `tar -C /` names them, or why it could not be made. */
   const archive = (paths: string[]): Promise<{ ok: true; data: Buffer } | { ok: false; message: string }> => new Promise((resolve) => {
-    const child = spawn('tar', ['-cf', '-', '--no-xattrs', '-C', '/', ...paths.map(relative)], { env: { ...env, COPYFILE_DISABLE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('tar', ['-cf', '-', '--no-xattrs', '-C', '/', ...paths.map(relative)], { env: { ...env, COPYFILE_DISABLE: '1' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     const chunks: Buffer[] = [];
     const stderr = boundedTail(STDERR_CHARS);
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
