@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -306,6 +307,17 @@ describe('the shipped skill-data content', () => {
     const paths = (table: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>>) =>
       Object.fromEntries([...table].map(([skill, files]) => [skill, [...files.keys()].sort()]));
     expect(paths(shippedSkillDigestsMock().PACKAGED_SKILL_DIGESTS)).toEqual(paths(PACKAGED_SKILL_DIGESTS));
+  });
+
+  it('records the digest of the stub it ships and of the one v0.28.0 to v0.30.0 shipped', async () => {
+    // The packaged stub counts as ours at run time only while it is the current
+    // one; the next change to it needs this entry for upgrades to replace it.
+    const { PACKAGED_SKILL_DIGESTS } = await import('../packaged-skill-digests.js');
+    const stub = await fs.promises.readFile(path.join(packagedSkillRoots().deployRoot, 'teamai', 'SKILL.md'));
+    const recorded = PACKAGED_SKILL_DIGESTS.get('teamai')?.get('SKILL.md');
+
+    expect(recorded).toContain(createHash('sha256').update(stub).digest('hex'));
+    expect(recorded).toContain('917433bc40d9b59cd5f209c1a5dd7c130f55ee0ff8d65a5fd685e2a5d0e1f490');
   });
 
 
