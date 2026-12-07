@@ -144,7 +144,7 @@ describe('import --from-repo --dry-run (#900 C3)', () => {
   function seedCache(sha: string): void {
     fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
     git(['clone', '-q', remote, cacheDir], sandbox);
-    fs.writeFileSync(path.join(cacheDir, 'LAST_SYNC'), `${sha}\n2026-01-01T00:00:00.000Z\n`);
+    fs.writeFileSync(path.join(cacheDir, '.git', 'LAST_SYNC'), `${sha}\n2026-01-01T00:00:00.000Z\n`);
     const evidence = path.join(teamRepo, 'teamwiki', 'evidence', 'code', 'git__acme__widget');
     fs.mkdirSync(evidence, { recursive: true });
     fs.writeFileSync(path.join(evidence, 'source-manifest.json'), JSON.stringify({ project: 'git__acme__widget', headSha: sha, files: [] }));
@@ -240,7 +240,7 @@ describe('import --from-repo --dry-run (#900 C3)', () => {
   it.each(['cache', 'LAST_SYNC'])('incremental preview follows remote HEAD without %s', async (missing) => {
     const main = changeDefaultAfterCachingMaster();
     if (missing === 'cache') fs.rmSync(cacheDir, { recursive: true });
-    else fs.rmSync(path.join(cacheDir, 'LAST_SYNC'));
+    else fs.rmSync(path.join(cacheDir, '.git', 'LAST_SYNC'));
     const result = await dryRun(['import', '--from-repo', URL, '--incremental']);
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(`Would import acme/widget at ${main.slice(0, 8)}`);
