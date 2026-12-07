@@ -59,6 +59,7 @@ import { detectHomeInstalledAgents } from '../known-agents.js';
 import { log } from '@teamai/shared/log';
 import { hooksInject, hooksRemove, hooksList } from '../hooks-cmd.js';
 import { resetWarnOnce } from '../utils/warn-once.js';
+import { entryLayout } from '../namespaced-entries.js';
 import { TeamaiConfigSchema } from '../types.js';
 
 const mockedAutoDetectInit = autoDetectInit as Mock;
@@ -445,6 +446,41 @@ describe('hooksList', () => {
         const text = out.join('\n');
         expect(text).toContain('[good-hook] SessionStart');
         expect(text).not.toContain('scoped-hook]');
+    });
+
+    it('sets exit code 1 while keeping built-in hooks and diagnostic when team hook resolution fails', async () => {
+        mockedParseTeamHooks.mockResolvedValue({
+            resolution: {
+                kind: 'failed',
+                failure: {
+                    kind: 'broken-file',
+                    type: 'hooks',
+                    source: 'hooks/hooks.yaml',
+                    reason: 'hooks/hooks.yaml does not parse',
+                    layout: entryLayout('hooks'),
+                },
+                notices: [],
+            },
+            builtin: { known: false },
+        });
+        const out: string[] = [];
+        const spy = vi.spyOn(console, 'log').mockImplementation((m?: unknown) => { out.push(String(m)); });
+        const previousExitCode = process.exitCode;
+        process.exitCode = undefined;
+
+        try {
+            await hooksList({});
+
+            expect(process.exitCode).toBe(1);
+            const text = out.join('\n');
+            expect(text).toContain('Built-in hooks (A)');
+            expect(text).toContain('Team hooks (B) — hooks/:');
+            expect(text).toContain('hooks/hooks.yaml does not parse');
+            expect(text).toContain('Fix the file in the team repo and push.');
+        } finally {
+            spy.mockRestore();
+            process.exitCode = previousExitCode;
+        }
     });
 });
 

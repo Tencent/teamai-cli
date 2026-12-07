@@ -360,6 +360,7 @@ export async function hooksList(_options: GlobalOptions): Promise<void> {
     if (teamHooks.kind === 'failed') {
         console.log('Team hooks (B) — hooks/:');
         console.log(`  ${describeEntryFailure(teamHooks.failure)}`);
+        process.exitCode = 1;
     } else {
         console.log(`Team hooks (B) — hooks/ (${teamHooks.entries.length}):`);
         // The tools listed above with a hook surface.
