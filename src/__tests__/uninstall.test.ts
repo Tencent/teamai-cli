@@ -1851,6 +1851,11 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
       }
       case 'dsh-hooks': {
         const { reconcileDshHooks, resolveDshHookConfigPath, resolveDshHomePatchPath } = await import('../dsh-hooks.js');
+        // The mount refuses a dangling plugin reference (#2262), so the profile
+        // gets the package dsh would resolve the row against.
+        const pluginDir = path.join(homeDir, '.dsh', 'node_modules', '@deepseek-ai', 'dsh-hooks-claude-code');
+        await fse.outputJson(path.join(pluginDir, 'package.json'), { name: '@deepseek-ai/dsh-hooks-claude-code', main: 'index.js' });
+        await fse.outputFile(path.join(pluginDir, 'index.js'), 'module.exports = {};\n');
         await reconcileDshHooks([], { manifestPath: path.join(homeDir, '.teamai', 'managed-hooks.json') });
         return { kept: resolveDshHomePatchPath(), holdsTeamai: () => actualHooks.hasTeamaiHooks(resolveDshHookConfigPath(), 'dsh') };
       }

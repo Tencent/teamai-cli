@@ -9,7 +9,7 @@ teamai dashboard
 teamai dashboard --port 8080
 ```
 
-浏览器打开 `http://localhost:3721`。侧栏是总览，下面分三组：执行（会话、Token 与费用、工作流运行、评分器、基准测试、分发）、上下文（知识库、资源）、改进（改进中心、自我改进）。会话和趋势是这台机器上的；知识库和改进中心读团队仓库。
+浏览器打开 `http://localhost:3721`。侧栏是总览，下面分三组：执行（会话、Token 与费用、工作流运行、评分器、基准测试、分发）、上下文（知识库、资源）、改进（改进中心、自我改进）。会话和趋势是这台机器上的；知识库和改进中心读团队仓库；Token 与费用可以看本机或团队。
 
 ## 改进中心
 
@@ -348,7 +348,7 @@ sharing:
 
 ## Token 与费用（Tokens & Cost）
 
-**Token 与费用**页面回答"这周我的 AI 工具花了多少钱、花在哪里"，范围是所选工作区的最近 7、30 或 90 天（UTC）：
+**Token 与费用**页面回答"这周我的 AI 工具花了多少钱、花在哪里"，范围是所选工作区的最近 7、30 或 90 天（UTC）。默认打开的**本机**视图只统计这台机器的请求，所以同一团队的两位成员看到的数字不同；**团队**视图显示[团队汇总](#团队汇总)：
 
 ```text
 Tokens & Cost · 7 days
@@ -396,6 +396,25 @@ modelAliases:
 ```bash
 curl -s 'http://localhost:3721/api/tokens?days=30' | jq -r '.byModel[] | select(.pricedRequests == 0) | .model'
 ```
+
+### 团队汇总
+
+**团队**视图汇总每位成员的 `teamai pull` 上报到 `teamai-reports` 分支的用量（`stats/<成员>.yaml`），以你上次 pull 时本地 reports 检出的内容为准：
+
+```text
+Tokens & Cost · Team · 7 days
+Estimated cost     $412.80   Prior: $388.10 · +6%
+Prompt tokens      301.2M    Cache reads: 91% of the prompt
+All-time tokens    2.4B      Input 41.3M · Output 18.9M · Cache 2.3B · 11 members
+Members reported   83%       10 / 12
+Not in this total: dana, li · A member who turned usage reporting off or has not reported in this window is left out, not counted as 0.
+```
+
+- 成员在时间窗口内上报过，才计入这个窗口。设置了 `usageReportEnabled: false` 的成员，或窗口开始后没有运行过 `teamai pull` 的成员，会列在**未计入此汇总**下；汇总因此少了他们的部分，但不会把他们按 0 计算。
+- 上报数据只按天记录提示词 token（输入、缓存读取和缓存写入），所以时间窗口显示**提示词 token**。**累计 token** 是每位成员开始上报以来的全部 token，包含输出。
+- HTTP 团队仓库没有 reports 分支，「未归类会话」工作区没有团队，所以两者都没有团队汇总。
+
+脚本可以读取 `/api/tokens/team?days=7`，加上从 `/api/workspaces` 取得的 `&workspace=<id>`。
 
 ## 会话产出（Session Outcomes）
 

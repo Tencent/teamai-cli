@@ -40,6 +40,7 @@ Rule and agent folder files: how the tool reads the files a user-scope rule or a
 | OpenCode | `~/.config/opencode` `$OPENCODE_CONFIG_DIR` `$XDG_CONFIG_HOME/opencode` | `~/.config/opencode/skills` v<br>`~/.claude/skills` v | `~/.config/opencode/rules` v | copy | `~/.config/opencode/teamai-context.md` v | `~/.config/opencode/agents` v | opencode-plugin s | `~/.config/opencode/opencode.json` v | opencode |
 | Muse Code | `~/.config/muse` `$XDG_CONFIG_HOME/muse` | `~/.config/muse/skills` v<br>`~/.agents/skills` v<br>`~/.claude/skills` v | in the blocks file (Muse Code AGENTS.md) | copy | `~/.config/muse/AGENTS.md` v | `~/.config/muse/agents` s | `~/.config/muse/settings.json` v | `~/.config/muse/settings.json` s | muse |
 | Antigravity | `~/.gemini/config` | `~/.gemini/config/skills` v<br>`~/.agents/skills` v | `~/.gemini/config/rules` v | copy | `~/.gemini/config/rules` v | `~/.gemini/config/agents` v | agy-hooks v | `~/.gemini/config/mcp_config.json` v | agy |
+| Grok | `~/.grok` `$GROK_HOME` | `~/.grok/skills` d<br>`~/.agents/skills` d | `~/.grok/rules` d | copy | `~/.grok/rules` d | `~/.grok/agents` d | `~/.grok/hooks/teamai.json` d | `~/.grok/config.toml` d | grok |
 
 ## Project scope
 
@@ -73,6 +74,7 @@ Paths are relative to the project root. `cwd only`: the tool reads it only from 
 | OpenCode | `.opencode/skills` v<br>`.claude/skills` v | `.opencode/rules` v | `.opencode/teamai-context.md` v | `.opencode/agents` v | user hooks | `opencode.json` v<br>`.opencode/teamai-mcp.json` v |
 | Muse Code | `.agents/skills` v | session hook v | session hook v | written; reads ? | `.muse/hooks.json` v | `.mcp.json` s |
 | Antigravity | `.agents/skills` v | `.agents/rules` v | `.agents/rules` v | `.agents/agents` v | user hooks | `.agents/plugins/teamai/mcp_config.json` v |
+| Grok | `.grok/skills` d<br>`.agents/skills` d | `.grok/rules` d | `.grok/rules` d | `.grok/agents` d | `.grok/hooks/teamai.json` d | `.grok/config.toml` d |
 
 ## Run time and teamai's own AI
 
@@ -106,6 +108,7 @@ User scope, from #1221's matrix; a fix merged since is marked `t`, with a note. 
 | OpenCode | ? | ✓t | ✓d | ✓v | ✓t<sup>2</sup> | ✓v | ✓v | ✓t<sup>1</sup> | ✓v<sup>30</sup> |
 | Muse Code | ✓t | +v | ? | ✓t | ✓v | ✓t | ✓v | ✓t<sup>1</sup> | ✓t<sup>31</sup> |
 | Antigravity | ✓v<sup>32</sup> | ✓v | ✓d | ✓v | ✓v | ◐v<sup>33</sup> | ✓v | ✓t<sup>34</sup> | ✓t<sup>35</sup> |
+| Grok | ? | ✓s | ✓d<sup>36</sup> | ? | ? | +s<sup>37</sup> | ✓s | ? | +s<sup>38</sup> |
 
 Notes:
 
@@ -144,6 +147,9 @@ Notes:
 33. agy 1.4.10 session read 2026-10-31; it names no model, so its tokens show unpriced
 34. invoke_subagent starts a fresh conversation that gets only its prompt (agy 1.4.8); no session variable, so the session names its tool with --tools; not run
 35. runs from teamai's team-hook bridge, which can block a tool call; the dispatcher hands it a Claude payload
+36. headless --always-approve
+37. usage.json session totals
+38. Claude-shaped ~/.grok/hooks/teamai.json
 
 ## Tool instances
 
@@ -151,6 +157,7 @@ A team or a member adds an [instance](./reference.md#team-tools-tools) of these 
 
 - Claude Code (`claude`)
 - Codex CLI (`codex`)
+- Grok (`grok`)
 
 ## Workflow steps at a moved home
 
@@ -160,3 +167,4 @@ A workflow step on one of these tools starts it with the variable after it set t
 - Codex CLI (`codex`): `CODEX_HOME`
 - Pi Coding Agent (`pi`): `PI_CODING_AGENT_DIR`
 - CodeBuddy (`codebuddy`): `CODEBUDDY_CONFIG_DIR`
+- Grok (`grok`): `GROK_HOME`
