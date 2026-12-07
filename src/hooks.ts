@@ -5508,6 +5508,49 @@ export async function reconcileTeamHooksForConfig(
 }
 
 /**
+ * Gate the team hooks of every workspace this checkout sits in, so the workspace's gate leaves
+ * this nested checkout out (#15): a `git worktree` of a workspace's repo has no config of its own,
+ * registers as a scope of its own, and would otherwise run the workspace's team hooks as well as
+ * its own. The workspace is reconciled again on its own config, whose children now name this
+ * checkout (`readWorkspaceChildren`), which re-renders its gate with this checkout excluded.
+ * Returns the workspaces regated; one that cannot be read or resolved is skipped, as its next pull
+ * regates it again. Nothing runs in the user scope, in self mode, or outside a workspace's root.
+ */
+export async function regateEnclosingWorkspaceHooks(
+  teamConfig: TeamaiConfig,
+  localConfig: LocalConfig,
+  opts: { silent?: boolean } = {},
+): Promise<string[]> {
+  if (localConfig.scope !== 'project' || !localConfig.projectRoot || isSelfMode(localConfig)) return [];
+  const { detectProjectConfig } = await import('./config.js');
+  const { readWorkspaceChildren } = await import('./workspace-children.js');
+  const { registeredWorkspaceRoots } = await import('./utils/partition.js');
+  const root = path.resolve(localConfig.projectRoot);
+  const regated: string[] = [];
+
+  const enclosingRoots = (await registeredWorkspaceRoots(getDataHome(localConfig)))
+    .filter((enclosing) => path.resolve(enclosing) !== root)
+    .filter((enclosing) => isWithin(root, enclosing) || isWithin(enclosing, root));
+
+  for (const enclosing of enclosingRoots) {
+    try {
+      const workspace = await detectProjectConfig(enclosing, undefined, { dryRun: true, selfHeal: false });
+
+      if (!workspace || workspace.scope !== 'project' || !workspace.projectRoot) continue;
+      const children = await readWorkspaceChildren(workspace);
+
+      if (!children.children?.roots.some((child) => path.resolve(child) === root)) continue;
+      await reconcileTeamHooksForConfig(teamConfig, children, { auto: true, silent: opts.silent ?? true });
+      regated.push(enclosing);
+    } catch (e) {
+      log.debug(`[workspace] Could not keep the team hooks of ${enclosing} out of ${root}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  return regated;
+}
+
+/**
  * The commands of the team hooks installed after a reconcile: every record of the manifests `localConfig`'s tools keep
  * their team hooks in, `manifestPath` and the main checkout's (`mainCheckout`, as the reconcile resolved it) among them.
  * A tool the member excluded, or one whose file could not be written, keeps its records with its entries.

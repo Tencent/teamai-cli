@@ -327,6 +327,50 @@ hooks:
     expect(runIn(other)).toBe('');
   });
 
+  it('gates the enclosing workspace\'s team hooks out of a nested checkout registered on its own (#15)', async () => {
+    await writeYaml(`
+hooks:
+  - id: ws-hook
+    description: workspace hook
+    event: Stop
+    command: echo ws-hook-ran
+`);
+    const root = await fse.realpath(project);
+    const nested = path.join(root, 'worktree', 'demo');
+    await fse.ensureDir(nested);
+    const dataHome = path.join(root, '.teamai');
+    await fse.outputFile(path.join(dataHome, 'config.yaml'), `scope: project\nusername: u\nrepo:\n  remote: x\n  localPath: ${repo}\n`);
+    const { writeWorkspaceRoot } = await import('../utils/partition.js');
+    await writeWorkspaceRoot(dataHome, root);
+    // The nested checkout is set up as a scope of its own when its pull runs; it reads the same data home.
+    await writeWorkspaceRoot(dataHome, nested);
+    const nestedConfig = { ...localConfig(), projectRoot: nested, dataHome };
+    const commands = async (): Promise<string[]> =>
+      (await cursorSettings()).hooks.stop.map((entry) => entry.command).filter((c) => c.includes('ws-hook-ran'));
+    const runIn = (cwd: string): string => execFileSync('sh', ['-c', command!], { cwd, encoding: 'utf8', env: { ...process.env, PWD: cwd } });
+    let command: string | undefined;
+
+    await reconcileTeamHooksForConfig(teamConfig, { ...localConfig(), dataHome });
+    await reconcileTeamHooksForConfig(teamConfig, nestedConfig);
+    expect(await commands()).toHaveLength(2);
+    command = (await commands()).find((c) => c.includes(nested))!;
+    expect(runIn(nested)).toBe('ws-hook-ran\n');
+
+    const { regateEnclosingWorkspaceHooks } = await import('../hooks.js');
+    expect(await regateEnclosingWorkspaceHooks(teamConfig, nestedConfig)).toEqual([root]);
+
+    // Exactly one copy runs in the nested checkout, its own; the workspace's gate no longer reaches it.
+    const runs = async (cwd: string): Promise<string[]> => (await commands())
+      .filter((c) => execFileSync('sh', ['-c', c], { cwd, encoding: 'utf8', env: { ...process.env, PWD: cwd } }) === 'ws-hook-ran\n');
+
+    // Exactly one copy runs in the nested checkout, its own; the workspace's gate no longer reaches it.
+    const inNested = await runs(nested);
+    expect(inNested).toHaveLength(1);
+    expect(inNested[0]).toContain(nested);
+    // And the workspace keeps running its own hook in its own folders.
+    expect(await runs(root)).toHaveLength(1);
+  });
+
   it('applies hooks.yaml edits on the next reconcile (add/remove), built-in untouched', async () => {
     await writeYaml(`
 hooks:
