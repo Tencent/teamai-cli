@@ -4915,6 +4915,21 @@ async function reconcileHooksAllScopes(
     }
   }
 
+  // A checkout nested in a workspace of the same repo registered on its own (#15): the
+  // workspace's team hooks are gated again with this checkout left out, before this
+  // checkout's own gate, so each matches only the deepest scope. A failure here leaves
+  // the workspace's gate as it was; its own next pull regates it.
+  if (projectConfig && !options.dryRun) {
+    try {
+      const { regateEnclosingWorkspaceHooks } = await import('./hooks.js');
+      const teamConfig = await loadTeamConfig(projectConfig.repo.localPath, projectConfig);
+
+      if (teamConfig) await regateEnclosingWorkspaceHooks(teamConfig, projectConfig, { silent: options.silent });
+    } catch (e) {
+      log.debug(`[${installScopeName(projectConfig.scope)}] Enclosing workspace hooks skipped: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   return { errors, unwritten };
 }
 
