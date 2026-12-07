@@ -2,7 +2,7 @@ import fse from 'fs-extra';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelProfileSchema, profileAgents, resolveProfile } from '../models/profile.js';
 import { activeModelProfiles, refusedLegacyValueKeys, refuseLegacyValue, restoreModelProfiles, switchModelProfile } from '../models/switch.js';
 import { entryHash } from '../resources/mcp-format.js';
@@ -65,6 +65,7 @@ const claudeFile = () => path.join(home, '.claude', 'settings.json');
 const codexFile = () => path.join(home, '.codex', 'config.toml');
 const openCodeFile = () => path.join(home, '.config', 'opencode', 'opencode.json');
 const piFile = () => path.join(home, '.pi', 'agent', 'models.json');
+const manifestFile = () => path.join(home, '.teamai', 'models', 'managed.json');
 const museFile = () => path.join(home, '.config', 'muse', 'settings.json');
 const museKeyFile = () => path.join(home, '.teamai', 'models', 'env.sh');
 const agyFile = () => path.join(home, '.gemini', 'antigravity-cli', 'settings.json');
@@ -782,6 +783,107 @@ describe('Pi model switching', () => {
     expect((await fse.readJson(path.join(recorded, 'models.json'))).providers['team:tokenhub']).toBeDefined();
     expect(await fse.pathExists(path.join(home, '.pi', 'agent', 'models.json'))).toBe(false);
   });
+
+  it.each(['pi', 'omp'] as const)('is idempotent when switching %s to the same profile twice', async (agent) => {
+    const file = agent === 'pi' ? piFile() : path.join(home, '.omp', 'agent', 'models.yml');
+    await fse.ensureDir(path.dirname(file));
+    const profile = routed({ 'openai-chat-completions': ['glm-5.3'] });
+
+    expect((await switchModelProfile(profile, [agent]))[0].status).toBe('switched');
+    const second = (await switchModelProfile(profile, [agent]))[0];
+    expect(second.status).toBe('unchanged');
+  });
+
+  it.each(['pi', 'omp'] as const)('refuses to overwrite a user-owned provider when switching %s to a different profile ref', async (agent) => {
+    const file = agent === 'pi' ? piFile() : path.join(home, '.omp', 'agent', 'models.yml');
+    if (agent === 'pi') {
+      await fse.outputJson(file, {
+        providers: { 'local:mine': { baseUrl: 'https://mine.example/v1', api: 'openai-completions', apiKey: 'sk-mine' } },
+      });
+    } else {
+      await fse.outputFile(file, 'providers:\n  local:mine:\n    baseUrl: https://mine.example/v1\n    api: openai-completions\n    apiKey: sk-mine\n');
+    }
+
+    const first = routed({ 'openai-chat-completions': ['glm-5.3'] });
+    expect((await switchModelProfile(first, [agent]))[0].status).toBe('switched');
+
+    const colliding = {
+      ...routed({ 'openai-chat-completions': ['deepseek-v4-flash'] }, { id: 'mine' }),
+      ref: 'local:mine',
+      source: 'local' as const,
+    };
+    const second = (await switchModelProfile(colliding, [agent]))[0];
+    expect(second.status).toBe('skipped');
+    expect(second.message).toContain('user-owned provider named local:mine');
+
+    expect((await restoreModelProfiles([agent]))[0].status).toBe('restored');
+    const afterRestore = await fse.readFile(file, 'utf8');
+    expect(afterRestore).toContain('https://mine.example/v1');
+    expect(afterRestore).not.toContain('team:tokenhub');
+  });
+
+  it('recovers an interrupted second Pi switch before models.json was written', async () => {
+    const first = routed({ 'openai-chat-completions': ['glm-5.3'] });
+    const second = { ...routed({ 'openai-chat-completions': ['deepseek-v4-flash'] }, { id: 'second' }), ref: 'team:second' };
+
+    expect((await switchModelProfile(first, ['pi']))[0].status).toBe('switched');
+    const firstDisk = await fse.readJson(piFile());
+    const prior = await fse.readJson(manifestFile());
+
+    // Capture the real write-ahead entry recorded before the second write completes.
+    let capturedPending: unknown;
+    const origRename = fse.rename.bind(fse);
+    const spy = vi.spyOn(fse, 'rename').mockImplementation(async (oldPath: fse.PathLike, newPath: fse.PathLike) => {
+      if (String(newPath) === manifestFile()) {
+        const parsed = JSON.parse(await fse.readFile(String(oldPath), 'utf8'));
+        if (parsed.agents?.pi?.pending?.kind === 'switch') {
+          capturedPending = structuredClone(parsed);
+        }
+      }
+      return origRename(oldPath, newPath);
+    });
+    try {
+      expect((await switchModelProfile(second, ['pi']))[0].status).toBe('switched');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(capturedPending).toBeDefined();
+    // Simulate a crash between saving managed.json and replacing models.json.
+    await fse.writeJson(manifestFile(), capturedPending);
+    await fse.writeJson(piFile(), firstDisk);
+
+    expect((await restoreModelProfiles(['pi']))[0].status).toBe('restored');
+    expect(await fse.readJson(piFile())).toEqual({});
+
+    // Also recover a legacy pending.before recorded without `id`.
+    expect((await switchModelProfile(first, ['pi']))[0].status).toBe('switched');
+    const { id: _omitted, ...beforeWithoutId } = prior.agents.pi.lastWritten;
+    const legacyPending = structuredClone(capturedPending) as { agents: { pi: { pending: { before: Record<string, unknown> } } } };
+    legacyPending.agents.pi.pending.before = beforeWithoutId;
+    await fse.writeJson(manifestFile(), legacyPending);
+    await fse.writeJson(piFile(), firstDisk);
+
+    expect((await restoreModelProfiles(['pi']))[0].status).toBe('restored');
+    expect(await fse.readJson(piFile())).toEqual({});
+  });
+
+  it('does not drop ownership during an interrupted Pi restore when the user edited the provider', async () => {
+    expect((await switchModelProfile(routed({ 'openai-chat-completions': ['glm-5.3'] }), ['pi']))[0].status).toBe('switched');
+    const manifest = await fse.readJson(manifestFile());
+    manifest.agents.pi.pending = { kind: 'restore', before: manifest.agents.pi.lastWritten };
+    await fse.writeJson(manifestFile(), manifest);
+
+    const edited = await fse.readJson(piFile());
+    edited.providers['team:tokenhub'].baseUrl = 'https://user-edited.example/v1';
+    await fse.writeJson(piFile(), edited);
+
+    const result = (await restoreModelProfiles(['pi']))[0];
+    expect(result.status).toBe('skipped');
+    expect(result.message).toContain('interrupted TeamAI update');
+    expect((await fse.readJson(manifestFile())).agents.pi.pending.kind).toBe('restore');
+    expect((await fse.readJson(piFile())).providers['team:tokenhub'].baseUrl).toBe('https://user-edited.example/v1');
+  });
 });
 
 describe.each(['codebuddy', 'workbuddy'] as const)('%s model switching', (agent) => {
@@ -971,8 +1073,6 @@ describe('model switch bookkeeping', () => {
     expect((await switchModelProfile(routed({ anthropic: ['claude-model'] }), ['claude'], { dryRun: true }))[0].status).toBe('switched');
     expect(await fse.pathExists(path.join(home, '.teamai'))).toBe(false);
   });
-
-  const manifestFile = () => path.join(home, '.teamai', 'models', 'managed.json');
 
   it('saves the ownership manifest with each agent entry in the order it was read', async () => {
     await fse.outputJson(claudeFile(), { model: 'personal' });

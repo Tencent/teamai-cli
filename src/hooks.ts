@@ -4540,6 +4540,8 @@ export async function reconcileHooksToAllTools(
           if (opts.teamHookChildRoots) options.teamHookChildRoots = opts.teamHookChildRoots;
           await reconcileHooks(settingsPath, tool, fileDefs, options);
         }
+
+        reconciledMainTools.add(tool);
       }
 
       // With the team hooks unresolved, the ones installed there are kept.
@@ -5187,6 +5189,8 @@ export async function sweepLegacyProjectHooks(
 export type TeamHooksReconcile = {
   /** The tools whose hook files a write failure left as they were; absent when none. */
   unwritten?: string[];
+  /** The tools the reconcile actually reached and applied hooks to, so a caller can report what it wrote instead of "all". */
+  reconciled?: string[];
 } & (
   | { ok: true; defs: HookDef[] }
   | { ok: false; builtins: BuiltinsOnly }
@@ -5495,9 +5499,12 @@ export async function reconcileTeamHooksForConfig(
   if (!opts.removeAll) await installProjectGitHook(localConfig);
   const failed = unwritten.length > 0 ? { unwritten } : {};
 
-  if (builtinsOnly) return { ok: false, builtins: builtinsOnly, ...failed };
+  const applied = [...reconciledMainTools];
+  const appliedField = applied.length > 0 ? { reconciled: applied } : {};
 
-  return { ok: true, defs: teamDefs, ...failed };
+  if (builtinsOnly) return { ok: false, builtins: builtinsOnly, ...failed, ...appliedField };
+
+  return { ok: true, defs: teamDefs, ...failed, ...appliedField };
 }
 
 /**

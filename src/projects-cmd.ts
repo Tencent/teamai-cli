@@ -22,6 +22,7 @@ import { MemberConfigSchema, type LocalConfig } from './types.js';
 import { deliveredLearningsNamespaces } from './workspace-children.js';
 import { memberReadRoots } from './members.js';
 import type { GlobalOptions } from './types.js';
+import { namespacesNamedBy, namespacesNamingNothing } from './namespace-resolver.js';
 
 function parseIds(input: string[]): string[] {
   // Accept both repeated flags and comma-separated values.
@@ -407,9 +408,32 @@ export async function projectsUpdate(
       return null;
     }
 
+    const requestedRemovals = [...toRemove];
+
+    const projectNamespaces = [
+      ...new Set(PROJECT_RESOURCE_TYPES.flatMap((type) => existing.resources[type] ?? [])),
+    ];
+
+    const namingNothing = namespacesNamingNothing(projectNamespaces, requestedRemovals);
+
+    if (namingNothing.length > 0) {
+      log.error(
+        `Project "${projectId}" has no namespace ${namingNothing.map((name) => `"${name}"`).join(', ')}. `
+        + `Its namespaces: ${projectNamespaces.join(', ')}. Nothing was changed.`,
+      );
+      process.exitCode = 1;
+
+      return null;
+    }
+
+    // One spelling per request, resolved against every resource type at once:
+    // removing `common` must not take `COMMON` with it when both are declared,
+    // even though the exact spelling and the folded one sit in different lists.
+    const removals = new Set(namespacesNamedBy(projectNamespaces, requestedRemovals));
+
     // Each resource type keeps its own list, so a hand-edited per-type layout survives.
     const resources = mapResources(existing.resources, (namespaces) => {
-      const next = namespaces.filter((ns) => !toRemove.has(ns));
+      const next = namespaces.filter((ns) => !removals.has(ns));
 
       for (const ns of toAdd) {
         if (!next.includes(ns)) next.push(ns);
