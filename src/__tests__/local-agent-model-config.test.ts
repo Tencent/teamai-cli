@@ -895,6 +895,45 @@ describe('local-agent: apply_model_config', () => {
     expect(errorLog).toContain('ANTHROPIC_BASE_URL');
   });
 
+  it('fails the Claude model command when settings.json already has a user-owned gateway', async () => {
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+    const owned = {
+      env: {
+        ANTHROPIC_BASE_URL: 'https://user-gateway.example.com',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'user-model',
+      },
+      model: 'opus',
+    };
+    await fse.outputJson(settingsPath, owned);
+    const failed = stubSync({
+      id: 84,
+      type: 'apply_model_config',
+      cmd: JSON.stringify(deliveredModel),
+    });
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    expect(await fse.readJson(settingsPath)).toEqual(owned);
+    expect(failed[0]).toMatchObject({
+      id: 84,
+      status: 'failed',
+      error: expect.stringContaining('user-owned Anthropic config'),
+    });
+
+    await fse.outputJson(settingsPath, { model: 'opus' });
+    const retried = stubSync({
+      id: 85,
+      type: 'apply_model_config',
+      cmd: JSON.stringify(deliveredModel),
+    });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    expect(retried[0]?.status).toBe('success');
+    expect((await fse.readJson(settingsPath)).env.ANTHROPIC_BASE_URL).toBe('https://proxy.example.com');
+    expect((await fse.readJson(settingsPath)).env.ANTHROPIC_CUSTOM_MODEL_OPTION).toBe('deepseek-v3-0324');
+  });
+
   it('does not seize the Claude gateway when the user pins a default model via shell env', async () => {
     process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'claude-opus-4-8';
     stubSync({

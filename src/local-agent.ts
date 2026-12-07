@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { promisify } from 'node:util';
@@ -39,7 +39,7 @@ import { getMachineId, deriveInstanceId, deriveLocalAgentId } from './machine-id
 import { EXCLUDED_RULE_NAMES } from './builtin-rules.js';
 import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename } from './resources/rule-format.js';
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
-import { resolveTeamaiEntryScript } from './builtin-hooks.js';
+import { resolveCliEntry, resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
 import { grokModelOf, isGrokModelKey, readGrokConfig, setGrokDefault, spliceGrokModel, type GrokConfig, type GrokModel } from './grok-models.js';
 import {
@@ -192,6 +192,9 @@ const LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS = 3_000;
 
 /** Active per-fetch timeout; overridden to the hook value inside foreground hooks. */
 let activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+/** Commands a foreground hook wrote aside; spawned after this process releases the sync lock. */
+let deferredApplyFile: string | undefined;
 
 type LocalAgentScope = 'instance' | 'user' | 'project';
 
@@ -5443,9 +5446,12 @@ async function reconcileClaudeModels(
   ));
 
   if (!canManage) {
-    manifest.claudeEnv = {};
-
-    return;
+    // A success ack tells the server this model is delivered, so it stops sending
+    // the command. Fail instead: the member's gateway stays put, and a later sync
+    // can write it once those keys are gone.
+    throw new Error(
+      'apply_model_config: skipped claude gateway: settings.json already has a user-owned Anthropic config',
+    );
   }
 
   for (const [key, hash] of Object.entries(previousHashes)) {
@@ -6611,10 +6617,16 @@ export async function reportAndSyncLocalAgent(context: LocalAgentContext): Promi
     return false;
   }
 
+  deferredApplyFile = undefined;
+
   try {
     return await syncLocalAgent(context);
   } finally {
     await releaseLock(localAgentLockPath());
+    const handoff = deferredApplyFile;
+    deferredApplyFile = undefined;
+
+    if (handoff) spawnForegroundCommandApply(handoff);
   }
 }
 
@@ -6738,6 +6750,19 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
     if (commands.length > 0) {
       log.debug(`${tag} sync returned ${commands.length} command(s): ${commands.map((c) => `${c.type}#${c.id}`).join(', ')}`);
+    }
+
+    if (commands.length > 0 && shouldDeferForegroundCommands()) {
+      try {
+        deferredApplyFile = await writeForegroundCommandHandoff(commands, context);
+        log.debug(`${tag} handed ${commands.length} command(s) to a background apply`);
+      } catch (error) {
+        deferredApplyFile = undefined;
+        log.debug(`${tag} could not hand commands off (${messageOf(error)}); applying them here`);
+      }
+    }
+
+    if (!deferredApplyFile && commands.length > 0) {
       changedProjectCopies = commands.some(changesProjectCopies);
       const modelConfigApplied = await processCommands(config, commands, context);
 
@@ -6758,6 +6783,118 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
     await appendErrorLog({ error, context });
   }
 
+  if (!deferredApplyFile) await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
+
+  return true;
+}
+
+/** Foreground hooks have about 4.5s for report, sync and installs together. */
+function shouldDeferForegroundCommands(): boolean {
+  if (activeFetchTimeoutMs !== LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS) return false;
+  const entry = resolveCliEntry();
+
+  if (!entry) return false;
+  const base = path.basename(entry);
+
+  return base === 'index.js' || base === 'index.ts' || base === 'teamai';
+}
+
+async function writeForegroundCommandHandoff(
+  commands: LocalAgentCommand[],
+  context: LocalAgentContext,
+): Promise<string> {
+  const dir = getLocalAgentHome();
+  await ensureDir(dir);
+  const file = path.join(dir, `foreground-commands-${process.pid}-${Date.now()}.json`);
+
+  await writeJsonAtomic(file, {
+    commands,
+    context: {
+      cwd: context.cwd,
+      tool: context.tool,
+      status: context.status,
+      eventType: context.event?.type,
+    },
+  });
+
+  return file;
+}
+
+function spawnForegroundCommandApply(file: string): void {
+  const entry = resolveCliEntry();
+
+  if (!entry) return;
+  const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, TEAMAI_LOCAL_AGENT_APPLY_FILE: file },
+  });
+
+  child.on('error', () => {});
+  detachChild(child);
+}
+
+const ForegroundCommandHandoffSchema = z.object({
+  commands: z.array(z.record(z.string(), z.unknown())),
+  context: z.object({
+    cwd: z.string().optional(),
+    tool: z.string().optional(),
+    status: z.string().optional(),
+    eventType: z.string().optional(),
+  }),
+});
+
+/** Run commands a foreground hook saved so the hook process could return inside its budget. */
+export async function applyForegroundCommandHandoff(file: string): Promise<void> {
+  const payload = ForegroundCommandHandoffSchema.safeParse(await readJson(file));
+  await remove(file).catch(() => undefined);
+
+  if (!payload.success) return;
+  if (!await acquireLocalAgentLock(10_000)) {
+    log.debug('[local-agent] background apply skipped: could not acquire the HTTP source lock');
+
+    return;
+  }
+
+  try {
+    const config = await loadLocalAgentConfig();
+
+    if (!config) return;
+    const commands = payload.data.commands as LocalAgentCommand[];
+    const context: LocalAgentContext = {
+      cwd: payload.data.context.cwd,
+      tool: payload.data.context.tool,
+      status: payload.data.context.status,
+      event: payload.data.context.eventType
+        ? { type: payload.data.context.eventType } as DashboardEvent
+        : undefined,
+    };
+    const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
+    const tag = localAgentTag(context);
+    const modelConfigApplied = await processCommands(config, commands, context);
+
+    if (modelConfigApplied) {
+      const reportPayload = await buildReportPayload(config, context);
+      await localAgentFetch(config, tag, 'report', {
+        method: 'POST',
+        body: JSON.stringify(reportPayload),
+      }, { tool: context.tool ?? 'workbuddy' });
+      log.debug(`${tag} model config report OK`);
+    }
+
+    await finishLocalAgentSync(config, context, currentPath, commands.some(changesProjectCopies));
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+async function finishLocalAgentSync(
+  config: LocalAgentConfig,
+  context: LocalAgentContext,
+  currentPath: string | undefined,
+  changedProjectCopies: boolean,
+): Promise<void> {
   // Every session start, and after project installs and uninstalls, failed ones included (a failure may have
   // written part of its copies), also when the sync failed: the manifest and the flags decide, not the backend.
   // Also when the sync failed: what an install wrote is on disk either way. Also after an uninstall_teamai:
@@ -6766,8 +6903,6 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   await moveAgentHooksToBridge(config);
   await protectWorkspaceMcpConfigs(config, currentPath);
   await keepLocalAgentGitExclude(config, context.event?.type === 'session_start' || changedProjectCopies);
-
-  return true;
 }
 
 /**

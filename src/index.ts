@@ -1484,6 +1484,19 @@ program
   .option('--team-hook-command <encoded>', 'Internal: CodeBuddy team hook command')
   .option('--team-hook-timeout <seconds>', 'Internal: CodeBuddy team hook timeout')
   .action(async (event: string, hookArgs: string[], cmdOpts: { stdin?: boolean; tool?: string; matcher?: string; bgOnly?: boolean; copilotGlobal?: string; stdinFile?: string; teamHooks?: boolean; teamHookId?: string; teamHookGate?: string; teamHookCommand?: string; teamHookTimeout?: string }) => {
+    const applyFile = process.env.TEAMAI_LOCAL_AGENT_APPLY_FILE;
+
+    if (applyFile) {
+      delete process.env.TEAMAI_LOCAL_AGENT_APPLY_FILE;
+      const { applyForegroundCommandHandoff } = await import('./local-agent.js');
+
+      try {
+        await applyForegroundCommandHandoff(applyFile);
+      } finally {
+        process.exit(0);
+      }
+    }
+
     const bgOnly = cmdOpts.bgOnly ?? false;
     const tool = cmdOpts.tool ?? 'claude';
 

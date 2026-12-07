@@ -3293,6 +3293,41 @@ describe('local-agent: cmds[] migration', () => {
     }
   });
 
+  it('foreground session-start hands commands to a later apply instead of installing inside the hook budget', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [{
+            id: 77, type: 'install_hook_rule', handle_type: 'hook', slug: 'fg-handoff',
+            event: 'Stop', cmd: 'echo hi', scope: 'user',
+          }],
+        }));
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, applyForegroundCommandHandoff } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+      expect(acks).toEqual([]);
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeDefined();
+      await applyForegroundCommandHandoff(path.join(dir, handoff!));
+      expect(acks.find((ack) => ack.id === 77)?.status).toBe('success');
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
   it.each(['none', 'legacy config', 'environment'])('remove-http disables the source with %s fallback but keeps an unreadable hook\'s record (#993)', async (fallback) => {
     await runResponse({ cmds: [{
       id: 24, type: 'install_hook_rule', handle_type: 'hook', slug: 'hk-broken',
