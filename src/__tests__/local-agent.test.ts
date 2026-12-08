@@ -1070,6 +1070,37 @@ describe('local-agent: per-workspace enrollment', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/projects/mine'))).toBe(false);
   });
 
+  it('syncs a prompt without reporting the inventory, and a session start still reports', async () => {
+    const projectDir = path.join(tmpDir, 'prompt-sync-only');
+    await fse.ensureDir(projectDir);
+    const canonical = fs.realpathSync.native(projectDir);
+    await setupConfig({
+      [canonical]: { projectId: 1, projectName: 'one', boundAt: '2026-01-01T00:00:00.000Z', ideType: 'claude' },
+    });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      calls.push(new URL(String(url)).pathname);
+      return new Response(JSON.stringify({ ok: true, instance_id: 'local-claude-test' }));
+    }));
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    const event = (type: 'prompt_submit' | 'session_start') => ({
+      type, timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool: 'claude' as const,
+    });
+
+    const prompted = await reportAndSyncLocalAgent({ cwd: canonical, tool: 'claude', event: event('prompt_submit') });
+
+    expect(prompted).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(false);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+
+    calls.length = 0;
+    const started = await reportAndSyncLocalAgent({ cwd: canonical, tool: 'claude', event: event('session_start') });
+
+    expect(started).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+  });
+
   it('keeps syncing a workspace an earlier release delivered to, enrolling it as pending', async () => {
     await setupConfig();
     const projectDir = await gitDir('delivered-before-upgrade');

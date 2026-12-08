@@ -6713,9 +6713,15 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   let changedProjectCopies = false;
   const tool = context.tool ?? 'workbuddy';
   let reportedInstanceId: string | undefined;
+  // Prompt-submit has 4.5s for this whole handler. Reporting every workspace's
+  // skills, rules and MCPs holds the server lock for seconds (a full snapshot
+  // here is ~2.7s) and the following sync is cut off. Sync is what this prompt
+  // needs; session-start, post-tool-use and stop report the inventory, and
+  // those passes have the time.
+  const deferInventoryReport = context.event?.type === 'prompt_submit';
 
   try {
-    if (!skipReport) {
+    if (!skipReport && !deferInventoryReport) {
       const reportPayload = await buildReportPayload(config, context);
 
       const report = await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
@@ -6725,6 +6731,8 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
       reportedInstanceId = report?.instance_id;
       log.debug(`${tag} report OK`);
+    } else if (!skipReport && deferInventoryReport) {
+      log.debug(`${tag} report skipped on prompt-submit; sync still runs`);
     }
 
     const syncPayload = await buildSyncPayload(config, context);
