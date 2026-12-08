@@ -210,6 +210,13 @@ it.skipIf(process.platform === 'win32')('stops an attached command when ps is un
   }
 });
 
+it('tells no groups when the host refuses to start ps, which Node reports by throwing', async () => {
+  vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+  vi.mocked(execFile).mockImplementationOnce((() => { throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' }); }) as unknown as typeof execFile);
+
+  await expect(ownGroups()).resolves.toBeUndefined();
+});
+
 it.runIf(READS_PS)('only escalates captured descendants with the same start time, including reparented survivors', async () => {
   // On the real clock: the grace period runs out while ps, which runs off the event loop, answers in real time.
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-stop-'));

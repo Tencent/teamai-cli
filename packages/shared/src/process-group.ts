@@ -60,9 +60,14 @@ async function readProcesses<T>({ args, fromPs, fromProc, signal }: {
   tellProcessRead({ ps: args, spawned: true });
 
   return new Promise((resolve) => {
-    execFile('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: PS_TIMEOUT_MS, ...(signal !== undefined && { signal }) }, (error, stdout) => {
-      resolve(error ? undefined : fromPs(stdout));
-    });
+    try {
+      execFile('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: PS_TIMEOUT_MS, ...(signal !== undefined && { signal }) }, (error, stdout) => {
+        resolve(error ? undefined : fromPs(stdout));
+      });
+    } catch {
+      // Node throws some spawn failures, as the EPERM of a host that forbids ps, instead of passing them to the callback.
+      resolve(undefined);
+    }
   });
 }
 
