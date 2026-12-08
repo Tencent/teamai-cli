@@ -29,6 +29,11 @@ const CODEX_CONTAINER_KEYS = ['name', 'base_url', 'wire_api', 'experimental_bear
 
 const INLINE_MODEL_PROVIDERS_RE = /^\s*(?:model_providers|"model_providers"|'model_providers')\s*=\s*\{/m;
 
+/** One blank line at the end of the top-level region. A longer run is the gap this writer used to stack. */
+function oneBlankLine(top: string): string {
+  return top.replace(/\n{3,}$/, '\n\n');
+}
+
 /** A TOML table, validated without changing its parsed values. */
 const TomlTableSchema = z.record(z.string(), z.custom<TomlValue>());
 
@@ -62,10 +67,17 @@ export function hasInlineModelProviders(source: string): boolean {
 /**
  * Insert, replace, or delete one top-level string. The key stays above the first
  * `[table]`, and an existing line keeps its trailing comment.
+ *
+ * A new key is separated from the following table by one blank line. Blank lines
+ * already sitting there stay in the top region, so a later insert does not stack
+ * another one on each key.
  */
 export function setTopLevelString(source: string, key: string, value: string | undefined): string {
   const re = new RegExp(`^([ \\t]*(?:${key}|"${key}"|'${key}')[ \\t]*=[ \\t]*)(.*)$`, 'm');
-  const firstTable = source.search(/^\s*\[/m);
+  // Spaces and tabs only. `\s` also matches newlines, so this would start at the
+  // blank lines above the header and leave them on the table side. Each inserted
+  // key then prefixes another newline, and the gap grows by one line per key.
+  const firstTable = source.search(/^[ \t]*\[/m);
   const top = firstTable < 0 ? source : source.slice(0, firstTable);
   const tables = firstTable < 0 ? '' : source.slice(firstTable);
 
@@ -94,7 +106,7 @@ export function setTopLevelString(source: string, key: string, value: string | u
         return `${prefix}${JSON.stringify(value)}${comment ? ` ${comment}` : ''}`;
       });
 
-    return updated + tables;
+    return oneBlankLine(updated) + tables;
   }
 
   if (value === undefined) return source;
@@ -102,7 +114,9 @@ export function setTopLevelString(source: string, key: string, value: string | u
 
   if (firstTable < 0) return `${source.trimEnd()}${source.trim() ? '\n' : ''}${line}`;
 
-  return `${top.trimEnd()}\n${line}\n${tables}`;
+  const body = top.trimEnd();
+
+  return `${body}${body ? '\n' : ''}${line}\n${tables}`;
 }
 
 /** Replace or remove the `[model_providers.teamai]` block, leaving every other table in place. */

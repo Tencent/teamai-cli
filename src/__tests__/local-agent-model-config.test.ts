@@ -993,6 +993,45 @@ describe('local-agent: apply_model_config', () => {
     expect(Object.keys(manifest.claudeEnv ?? {}).length).toBeGreaterThan(0);
   });
 
+  it('rewrites the Claude gateway when the managed env keys are already gone', async () => {
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+
+    stubSync({ id: 44, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    const settings = await fse.readJson(settingsPath);
+    delete settings.env;
+    await fse.writeJson(settingsPath, settings);
+
+    const acks = stubSync({ id: 45, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    const env = (await fse.readJson(settingsPath)).env;
+    expect(acks[0]?.status).toBe('success');
+    expect(env.ANTHROPIC_BASE_URL).toBe('https://proxy.example.com');
+    expect(env.ANTHROPIC_CUSTOM_MODEL_OPTION).toBe('deepseek-v3-0324');
+  });
+
+  it('forgets a managed Claude gateway when its env keys are already gone', async () => {
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+
+    stubSync({ id: 46, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    const settings = await fse.readJson(settingsPath);
+    delete settings.env;
+    await fse.writeJson(settingsPath, settings);
+
+    const acks = stubSync({ id: 47, type: 'apply_model_config', cmd: JSON.stringify({ models: [] }) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    expect(acks[0]?.status).toBe('success');
+    expect(await fse.readJson(settingsPath)).not.toHaveProperty('env');
+    expect((await fse.readJson(path.join(home, '.teamai/local-agent/model-manifest.json'))).claudeEnv).toEqual({});
+  });
+
   it('removes a managed gateway on empty delivery even when it is re-injected into the hook env', async () => {
     const { reportAndSyncLocalAgent } = await import('../local-agent.js');
     const settingsPath = path.join(home, '.claude', 'settings.json');
