@@ -372,6 +372,7 @@ describe('hooksList', () => {
         mockedParseTeamHooks.mockResolvedValue(hooksYaml([
             { id: 'no-force-push', event: 'PreToolUse', matcher: 'Bash', command: 'scan-push', description: 'x' },
             { id: 'lint', event: 'Stop', command: 'npm run lint', description: 'x', tools: ['cursor'] },
+            { id: 'subagent-notes', event: 'SubagentStop', command: 'save-notes', description: 'x' },
         ]));
         const out: string[] = [];
         const spy = vi.spyOn(console, 'log').mockImplementation((m?: unknown) => { out.push(String(m)); });
@@ -382,9 +383,11 @@ describe('hooksList', () => {
         }
         const team = out.join('\n').split('Team hooks (B)')[1].split('\n');
         const after = (id: string) => team.slice(team.findIndex((l) => l.includes(`[${id}]`)) + 1, team.findIndex((l) => l.includes(`[${id}]`)) + 3);
-        expect(after('no-force-push')).toEqual([
+        expect(after('no-force-push')[0]).toBe('      runs in: claude, claude-internal, cursor');
+        expect(after('no-force-push')[1]).not.toContain('not in');
+        expect(after('subagent-notes')).toEqual([
             '      runs in: claude, claude-internal',
-            '      not in: cursor (no PreToolUse hook there)',
+            '      not in: cursor (no SubagentStop hook there)',
         ]);
         expect(after('lint')[0]).toBe('      runs in: cursor');
         expect(after('lint')[1]).not.toContain('not in');
