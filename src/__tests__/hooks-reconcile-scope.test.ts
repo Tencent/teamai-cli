@@ -368,8 +368,7 @@ hooks:
     // The nested checkout is set up as a scope of its own when its pull runs; it reads the same data home.
     await writeWorkspaceRoot(dataHome, nested);
     const nestedConfig = { ...localConfig(), projectRoot: nested, dataHome };
-    const commands = async (): Promise<string[]> =>
-      (await cursorSettings()).hooks.stop.map((entry) => entry.command).filter((c) => c.includes('ws-hook-ran'));
+    const commands = async (): Promise<string[]> => cursorTeamCommands('Stop');
     const runIn = (cwd: string): string => execFileSync('sh', ['-c', command!], { cwd, encoding: 'utf8', env: { ...process.env, PWD: cwd } });
     let command: string | undefined;
 

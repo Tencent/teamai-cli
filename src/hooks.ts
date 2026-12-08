@@ -651,7 +651,7 @@ async function judgeUnrecordedTeamEntries(
   opts: ReconcileHooksOptions,
 ): Promise<UnrecordedTeamEntries> {
   const result: UnrecordedTeamEntries = { adopted: [], kept: [] };
-  const format = opts.hookFormatOverride ?? hookFormatOf(tool);
+  const format = hookFormatOf(tool, opts.hookFormatOverride);
 
   // A Claude file outside a project is swept by marker: every marked entry is teamai's already.
   if (!opts.teamHookHistory || (format === 'claude' && !opts.teamOnly && !opts.teamHookProjectRoot)) return result;
@@ -1199,7 +1199,7 @@ function heldEntryCheck(
   byMarker: boolean,
   formatOverride?: HookFormat,
 ): HeldEntryCheck {
-  const format = formatOverride ?? hookFormatOf(tool);
+  const format = hookFormatOf(tool, formatOverride);
 
   const fileEvent = (event: string): string | undefined => format === 'cursor' ? CLAUDE_TO_CURSOR_EVENTS[event]
     : format === 'copilot' ? CLAUDE_TO_COPILOT_EVENTS[event] : event;
@@ -3613,7 +3613,7 @@ export async function reconcileHooks(
   const desiredTeamCommands = new Set(scopedDefs.filter((d) => !d.tools || d.tools.includes(tool)).map((d) => d.command));
   const priorTeamCommands = new Set(priorRecords.map((r) => r.command));
 
-  const format = opts.hookFormatOverride ?? hookFormatOf(tool);
+  const format = hookFormatOf(tool, opts.hookFormatOverride);
   let codex: Awaited<ReturnType<typeof reconcileCodexFormat>> | undefined;
 
   if (format === 'cursor') {
