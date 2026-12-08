@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs-extra';
+import { shellQuoteValue } from '../utils/shell-profile.js';
 
 // ─── Mocks ──────────────────────────────────────────────
 
@@ -156,22 +157,23 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
     });
 
     it('import --from-repo exits 1 and names the retry command when deep enrich leaves AI docs missing', async () => {
+        const destination = path.join(workdir, 'my wiki');
         writesManifest = true;
         deep = () => 'incomplete';
         const lines: string[] = [];
         const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
         try {
             const { importCmd } = await import('../import.js');
-            await importCmd({ fromRepo: TEST_URL, output });
+            await importCmd({ fromRepo: TEST_URL, output: destination });
         } finally {
             spy.mockRestore();
         }
 
         expect(process.exitCode).toBe(1);
         expect(lines.join('\n')).toContain(
-            `Deep enrich incomplete: ${SLUG}. Run \`teamai codebase --deep-enrich --project ${SLUG} --output ${output}\` to retry.`,
+            `Deep enrich incomplete: ${SLUG}. Run \`teamai codebase --deep-enrich --project ${SLUG} --output ${shellQuoteValue(destination)}\` to retry.`,
         );
-        expect(await fs.pathExists(path.join(evidenceDir, 'overview.md'))).toBe(true);
+        expect(await fs.pathExists(path.join(destination, 'teamwiki', 'evidence', 'code', SLUG, 'overview.md'))).toBe(true);
     });
 
     it('says a failed deep-enrich run in the exit code, with no retry hint for a command that publishes the import itself', async () => {
