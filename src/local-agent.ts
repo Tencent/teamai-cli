@@ -6760,7 +6760,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       log.debug(`${tag} sync returned ${commands.length} command(s): ${commands.map((c) => `${c.type}#${c.id}`).join(', ')}`);
     }
 
-    if (commands.length > 0 && shouldDeferForegroundCommands()) {
+    if (commands.length > 0 && shouldDeferForegroundCommands(context.event?.type)) {
       try {
         deferredApplyFile = await writeForegroundCommandHandoff(commands, context);
         log.debug(`${tag} handed ${commands.length} command(s) to a background apply`);
@@ -6796,8 +6796,13 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   return true;
 }
 
-/** Foreground hooks have about 4.5s for report, sync and installs together. */
-function shouldDeferForegroundCommands(): boolean {
+/**
+ * Prompt-submit still has about 4.5s, so its installs wait until the hook has
+ * returned. Session-start installs here: the session reads skills after this
+ * hook exits, and one workspace fits in that handler's longer budget.
+ */
+function shouldDeferForegroundCommands(eventType?: string): boolean {
+  if (eventType === 'session_start') return false;
   if (activeFetchTimeoutMs !== LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS) return false;
   const entry = resolveCliEntry();
 
