@@ -171,13 +171,29 @@ export function queryGitInstallPath(): string | null {
   }
 }
 
+function gitRootFromPathDir(dir: string): string | null {
+  const leaf = path.basename(dir).toLowerCase();
+
+  if (leaf === 'cmd') return path.dirname(dir);
+
+  if (leaf === 'bin') {
+    const parent = path.dirname(dir);
+    const parentLeaf = path.basename(parent).toLowerCase();
+
+    return parentLeaf === 'mingw64' || parentLeaf === 'mingw32' ? path.dirname(parent) : parent;
+  }
+
+  return null;
+}
+
 /**
  * Locate Git Bash on Windows. CreateProcess resolves a bare `bash` to
  * System32's WSL launcher before any PATH entry (the rationale already
  * documented for ZCode in hooks.ts), and the ZCode cmd fallback is not
  * available to rendered shell-string commands, so on Windows the
  * interpreter has to be an absolute path. Standard install locations
- * first; the HKLM `GitForWindows` key covers custom InstallPath.
+ * first; the HKLM `GitForWindows` key covers custom InstallPath;
+ * `git.exe` on PATH covers portable/custom installs.
  * Returns the exe path, or null when Git is not found.
  */
 export function findGitBashWindows(
@@ -204,6 +220,23 @@ export function findGitBashWindows(
     const candidate = path.join(installPath, 'bin', 'bash.exe');
 
     if (fs.existsSync(candidate)) return candidate;
+  }
+
+  const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH');
+  const pathValue = pathKey ? env[pathKey] : undefined;
+
+  if (pathValue) {
+    for (const dir of pathDirs({ pathEnv: pathValue })) {
+      if (!fs.existsSync(path.join(dir, 'git.exe'))) continue;
+
+      const root = gitRootFromPathDir(dir);
+
+      if (!root) continue;
+
+      const candidate = path.join(root, 'bin', 'bash.exe');
+
+      if (fs.existsSync(candidate)) return candidate;
+    }
   }
 
   return null;
