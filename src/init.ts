@@ -2275,6 +2275,9 @@ export async function init(options: GlobalOptions & {
   // Step 3: Clone or link repo
   const defaultLocalPath = path.join(teamaiHome, 'team-repo');
   const localPath = expandHome(defaultLocalPath);
+  const dataHomeExisted = await pathExists(teamaiHome);
+  const projectsDir = path.join(getUserHome(), '.teamai', 'projects');
+  const projectsDirExisted = path.resolve(path.dirname(teamaiHome)) !== path.resolve(projectsDir) || await pathExists(projectsDir);
   // The clone init uses is another install's than the config beside it, whether
   // it clones it now or reuses one an earlier init left: settle that install
   // now, as the config save below would, instead of leaving its config to run
@@ -2570,16 +2573,36 @@ export async function init(options: GlobalOptions & {
   }
 
   // Refuse to initialize a team in self mode as a standalone team repo (#1500).
-  if (await isSelfModeTeam(localPath)) {
+  const refuseInit = async (message: string): Promise<void> => {
     if (clonedThisRun) {
       await remove(localPath);
     }
 
-    log.error(
+    if (!dataHomeExisted && await pathExists(teamaiHome)) {
+      const entries = await fs.promises.readdir(teamaiHome).catch(() => null);
+
+      if (entries?.length === 0) {
+        await remove(teamaiHome);
+      }
+    }
+
+    if (!projectsDirExisted && await pathExists(projectsDir)) {
+      const left = await fs.promises.readdir(projectsDir).catch(() => null);
+
+      if (left?.length === 0) {
+        await remove(projectsDir);
+      }
+    }
+
+    log.error(message);
+    process.exit(1);
+  };
+
+  if (await isSelfModeTeam(localPath)) {
+    await refuseInit(
       `${repoInput} is a repo in self mode: its config is .teamai/teamai.yaml. ` +
         'Clone the repository and run `teamai init --self` in it.',
     );
-    process.exit(1);
 
     return;
   }
@@ -2592,6 +2615,16 @@ export async function init(options: GlobalOptions & {
   // Remote teamai.yaml.scope (if present) is ignored — local install location
   // is decided only by --scope / default (issue #250).
   const teamConfig = await loadTeamConfig(localPath, null);
+  const teamYaml = await readFileSafe(path.join(localPath, 'teamai.yaml'));
+
+  if (!teamConfig && teamYaml?.trim()) {
+    await refuseInit(
+      `${repoInput} has a teamai.yaml that does not validate, so init stops instead of replacing it. ` +
+        'Fix teamai.yaml in the team repo as the error above says, then run init again.',
+    );
+
+    return;
+  }
 
   if (!validateGitInitAgentIds(requestedAgents, await teamToolIds(localPath, teamConfig))) {
     process.exit(1);
