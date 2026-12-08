@@ -5373,11 +5373,14 @@ async function reconcileClaudeModels(
   const env = { ...rawEnv };
 
   if (models.length === 0) {
-    const canRemoveGateway = Object.entries(previousHashes).every(
-      ([key, hash]) => entryHash(env[key]) === hash,
+    // A key the member already removed is not a value. Hashing it throws, and
+    // there is nothing left to delete.
+    const recorded = Object.entries(previousHashes);
+    const canRemoveGateway = recorded.every(
+      ([key, hash]) => env[key] === undefined || entryHash(env[key]) === hash,
     );
 
-    if (canRemoveGateway && Object.keys(previousHashes).length > 0) {
+    if (canRemoveGateway && recorded.some(([key]) => env[key] !== undefined)) {
       for (const key of Object.keys(previousHashes)) delete env[key];
       settings.env = env;
       await writeModelJson(settingsPath, settings);
@@ -5463,7 +5466,7 @@ async function reconcileClaudeModels(
   }
 
   for (const [key, hash] of Object.entries(previousHashes)) {
-    if (entryHash(env[key]) === hash) delete env[key];
+    if (env[key] !== undefined && entryHash(env[key]) === hash) delete env[key];
   }
 
   Object.assign(env, desired);
