@@ -156,6 +156,7 @@ describe('getDispatchCommand shell resolution', () => {
     vi.stubEnv('ProgramFiles', root);
     vi.stubEnv('ProgramFiles(x86)', root);
     vi.stubEnv('LOCALAPPDATA', root);
+    vi.stubEnv('PATH', '');
     // No execFileSync stub: the registry probe really runs, and no machine
     // records InstallPath under a freshly-created temp dir, so the locator
     // exhausts every source and the command must degrade to bare `bash`.
@@ -211,6 +212,7 @@ describe('Claude team-hook shell on Windows', () => {
     vi.stubEnv('ProgramFiles', path.join(tmp, 'missing-pf'));
     vi.stubEnv('ProgramFiles(x86)', path.join(tmp, 'missing-pf86'));
     vi.stubEnv('LOCALAPPDATA', git === 'found' ? tmp : path.join(tmp, 'missing-local'));
+    if (git === 'absent') vi.stubEnv('PATH', '');
     const hooksPath = path.join(tmp, `${git}.json`);
     await reconcileHooks(hooksPath, 'claude', [team]);
     const parsed = JSON.parse(fs.readFileSync(hooksPath, 'utf8')) as ClaudeHooksFile;
@@ -241,6 +243,7 @@ describe('Claude team-hook shell on Windows', () => {
     vi.stubEnv('ProgramFiles', path.join(tmp, 'missing-pf'));
     vi.stubEnv('ProgramFiles(x86)', path.join(tmp, 'missing-pf86'));
     vi.stubEnv('LOCALAPPDATA', path.join(tmp, 'missing-local'));
+    vi.stubEnv('PATH', '');
     const projectRoot = path.join(tmp, 'project');
     const childRoot = path.join(projectRoot, 'child');
     const laterChildRoot = path.join(projectRoot, 'later-child');
@@ -288,6 +291,7 @@ describe('Claude team-hook shell on Windows', () => {
     expect(entry.command).not.toContain('if [ "$PWD"');
 
     if (hostPlatform === 'win32') {
+      vi.unstubAllEnvs();
       const probe = spawnSync('powershell.exe', ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()'], { encoding: 'utf8' });
       if (!probe.error) {
         const inside = spawnSync('powershell.exe', ['-NoProfile', '-Command', entry.command], { cwd: projectRoot, encoding: 'utf8' });
@@ -312,6 +316,7 @@ describe('Claude team-hook shell on Windows', () => {
     vi.stubEnv('ProgramFiles', path.join(tmp, 'missing-pf'));
     vi.stubEnv('ProgramFiles(x86)', path.join(tmp, 'missing-pf86'));
     vi.stubEnv('LOCALAPPDATA', path.join(tmp, 'missing-local'));
+    vi.stubEnv('PATH', '');
     const projectRoot = path.join(tmp, 'project');
     const hooksPath = path.join(tmp, 'retained-project-gate.json');
     const manifestPath = path.join(tmp, 'managed-hooks.json');
@@ -352,6 +357,7 @@ describe('Cursor hook command on Windows PowerShell', () => {
       vi.stubEnv('ProgramFiles', tmp);
       vi.stubEnv('ProgramFiles(x86)', tmp);
       vi.stubEnv('LOCALAPPDATA', tmp);
+      vi.stubEnv('PATH', '');
       _resetShellCache();
       return null;
     }
