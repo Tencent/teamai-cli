@@ -123,7 +123,7 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
             await fs.ensureDir(stagedEvidence);
             await fs.ensureDir(indicesDir);
             await fs.writeFile(path.join(stagedEvidence, 'overview.md'), DETERMINISTIC_OVERVIEW, 'utf8');
-            const manifest = JSON.stringify({ project: opts.project, headSha: CLONE_SHA, files: [] });
+            const manifest = JSON.stringify({ project: opts.project, headSha: CLONE_SHA, cleanCheckout: true, files: [] });
             await fs.writeFile(path.join(stagedEvidence, 'source-manifest.json'), manifest, 'utf8');
             await fs.writeFile(path.join(wikiRoot, 'source-manifest.json'), manifest, 'utf8');
             await fs.writeFile(path.join(indicesDir, 'graph-index.json'), JSON.stringify({ nodes: [], edges: [] }), 'utf8');
@@ -273,6 +273,11 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
         // Now it holds the commit, so the next run skips it.
         await importFromRepo({ incremental: true, skipEnrich: true });
         expect(extractCodebase).toHaveBeenCalledTimes(1);
+
+        // An older manifest records HEAD even when the imported files differed.
+        await fs.writeJson(path.join(evidenceDir, 'source-manifest.json'), { project: SLUG, headSha: CLONE_SHA, files: [] });
+        await importFromRepo({ incremental: true, skipEnrich: true });
+        expect(extractCodebase).toHaveBeenCalledTimes(2);
     });
 
     it('seeds the codebase\'s own baseline, so an incremental run extracts incrementally', async () => {
