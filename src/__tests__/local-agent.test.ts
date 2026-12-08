@@ -2624,6 +2624,26 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(wbPayload.workspaces![0].path).toBe(fse.realpathSync(wsWb));
     expect(wbPayload.workspaces![0].ide_type).toBe('workbuddy');
   });
+
+  it('buildSyncPayload keeps every workspace of the tool and names the current one', async () => {
+    const current = path.join(tmpDir, 'sync-current');
+    const other = path.join(tmpDir, 'sync-other');
+    await fse.ensureDir(current);
+    await fse.ensureDir(other);
+    await setupConfig({
+      [current]: { projectId: 50, projectName: 'current', boundAt: 'x', ideType: 'codebuddy' },
+      [other]: { projectId: 51, projectName: 'other', boundAt: 'x', ideType: 'codebuddy' },
+    });
+
+    const { buildSyncPayload, loadLocalAgentConfig } = await import('../local-agent.js');
+    const config = await loadLocalAgentConfig();
+    const payload = await buildSyncPayload(config!, { tool: 'codebuddy', cwd: current });
+    const currentReal = fse.realpathSync(current);
+    const otherReal = fse.realpathSync(other);
+
+    expect(payload.active_workspace).toBe(currentReal);
+    expect(payload.workspaces?.map((entry) => entry.path).sort()).toEqual([currentReal, otherReal].sort());
+  });
 });
 
 describe('local-agent: CloudStudio sandbox suppression', () => {

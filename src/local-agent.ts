@@ -3096,8 +3096,12 @@ export type ReportPayload = AgentIdentityPayload & {
   workspaces?: Array<ReportedWorkspace & ReportedScopeResources>;
 };
 
-/** The body of a local-agent sync. */
-export type SyncPayload = AgentIdentityPayload & { status: string; workspaces?: ReportedWorkspace[] };
+/** The body of a local-agent sync. `workspaces` stays the full list; `active_workspace` is the hook's cwd. */
+export type SyncPayload = AgentIdentityPayload & {
+  status: string;
+  active_workspace?: string;
+  workspaces?: ReportedWorkspace[];
+};
 
 /**
  * Identity fields shared by the local-agent report/sync payloads.
@@ -3537,6 +3541,10 @@ export async function buildSyncPayload(
   const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
   const currentTool = normalizeAgentType(context.tool ?? 'workbuddy');
   const targetPaths = selectToolWorkspaces(config, currentPath, currentTool);
+
+  // The list stays complete so the server can replace its snapshot. This field
+  // tells it to diff and return commands for the workspace this hook is in.
+  if (currentPath) payload.active_workspace = currentPath;
 
   if (targetPaths.length > 0) {
     payload.workspaces = targetPaths.map((wsPath) => {
