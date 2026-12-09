@@ -212,9 +212,13 @@ export async function tagsUnsubscribe(rawTags: string[], options: GlobalOptions)
 
     const removed: string[] = [];
 
+    // Match stored entries by their trimmed value, so a padded tag stored
+    // before #2058 can still be unsubscribed.
     for (const tag of tags) {
-        if (existing.has(tag)) {
-            existing.delete(tag);
+        const stored = [...existing].filter((entry) => entry.trim() === tag);
+
+        if (stored.length > 0) {
+            for (const entry of stored) existing.delete(entry);
             removed.push(tag);
         }
     }
@@ -348,7 +352,7 @@ export async function tagsRemove(
     }
 
     const toRemove = new Set(tags);
-    const remaining = existing.filter((t) => !toRemove.has(t));
+    const remaining = existing.filter((t) => !toRemove.has(t.trim()));
 
     if (remaining.length === existing.length) {
         log.info(`None of the specified tags were found on ${resourceType}/${name}.`);

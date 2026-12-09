@@ -126,6 +126,17 @@ describe('tag subscription commands', () => {
     expect(saveLocalConfig).toHaveBeenLastCalledWith(expect.objectContaining({ subscribedTags: undefined }));
   });
 
+  it('unsubscribes a padded tag stored before blank tags were refused', async () => {
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, subscribedTags: [' backend ', 'frontend'] },
+      teamConfig: {} as never,
+    });
+
+    await tagsUnsubscribe(['backend'], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({ subscribedTags: ['frontend'] }));
+  });
+
   it('previews subscribe under --dry-run without writing config or state', async () => {
     await tagsSubscribe(['testing'], { dryRun: true });
 
@@ -251,6 +262,16 @@ describe('tag command refusals', () => {
 
     await tagsAdd('skills', ' deploy ', [' infra '], {});
     await tagsRemove('skills', 'deploy ', [' backend'], {});
+
+    expect(process.exitCode).toBeUndefined();
+    expect(readFileSync(tagsPath, 'utf8')).toMatch(/skills:\n {2}deploy:\n {4}- infra\n/);
+  });
+
+  it('removes a padded tag that tags.yaml already holds', async () => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - " backend "\n    - infra\nrules: {}\n');
+
+    await tagsRemove('skills', 'deploy', ['backend'], {});
 
     expect(process.exitCode).toBeUndefined();
     expect(readFileSync(tagsPath, 'utf8')).toMatch(/skills:\n {2}deploy:\n {4}- infra\n/);
