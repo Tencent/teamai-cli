@@ -27,11 +27,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findProject, loadProjectsManifest, resolveActiveLearningsNamespaces } from './projects.js';
 import type { LocalConfig, State } from './types.js';
+import { getDataHome } from './types.js';
 import type { JsonValue } from '@teamai/shared/json';
 import { readFileSafe, readJsonObject, writeJson } from './utils/fs.js';
 import { remotesMatch } from './utils/git.js';
+import { isWithin, samePath } from './utils/agent-path.js';
 import { log } from '@teamai/shared/log';
-import { resolvePartitionDir } from './utils/partition.js';
+import { registeredWorkspaceRoots, resolvePartitionDir } from './utils/partition.js';
 import { warnOnce } from './utils/warn-once.js';
 
 /** How many folder levels below the workspace a child may be. */
@@ -122,12 +124,29 @@ export async function readWorkspaceChildren(workspace: LocalConfig): Promise<Loc
     }
   }
 
-  if (children.length === 0 && leftOut.length === 0) return workspace;
-
   // Run from a linked worktree, the children read are the main checkout's; the same folders in this checkout are theirs too.
-  if (root !== projectRoot) roots.push(...roots.map((childRoot) => path.join(projectRoot, path.relative(root, childRoot))));
+  const mainRoots = root === projectRoot ? roots : [...roots, ...roots.map((childRoot) => path.join(projectRoot, path.relative(root, childRoot)))];
 
-  return { ...workspace, children: { children, leftOut, roots, fingerprint: fingerprintOf(children, leftOut) } };
+  // A checkout of this workspace's own repo inside it has no config of its own and the same
+  // anchor, so the walk cannot tell it apart: a nested `git worktree` registers as a scope of
+  // its own and would run the workspace's hooks as well as its own (#15). An enclosing scope's
+  // checkout, read from inside it, is its own scope and not one of its folders, so neither counts.
+  const scope = path.resolve(projectRoot);
+
+  for (const registered of await registeredWorkspaceRoots(workspaceDataHome(workspace))) {
+    const canonical = path.resolve(registered);
+
+    if (isWithin(canonical, scope) && !samePath(canonical, scope)) mainRoots.push(canonical);
+  }
+
+  if (children.length === 0 && leftOut.length === 0 && mainRoots.length === 0) return workspace;
+
+  return { ...workspace, children: { children, leftOut, roots: [...new Set(mainRoots)], fingerprint: fingerprintOf(children, leftOut) } };
+}
+
+/** The data home this workspace's scopes register their checkouts in. */
+function workspaceDataHome(workspace: LocalConfig): string {
+  return workspace.dataHome ?? getDataHome(workspace);
 }
 
 /**

@@ -17,7 +17,7 @@ import {
   describeMcpLocation,
   type McpChange,
 } from './mcp-reconcile.js';
-import { placeholderValue, referencedVars } from './resources/mcp-format.js';
+import { entryHash, museEntryHash, placeholderValue, referencedVars } from './resources/mcp-format.js';
 import { reportMissingSecrets } from './env-advisories.js';
 import { resolvesTeamEnv, resolveTeamEnv } from './env-resolution.js';
 import { carriesResolvedValue, ensureExcludedFromGit } from './mcp-git-exclude.js';
@@ -80,7 +80,15 @@ export async function mcpList(_options: GlobalOptions): Promise<void> {
   const installations = await Promise.all(targets.map(async (target) => {
     const records = manifest[mcpManifestKey(target)] ?? [];
     const entries = records.length > 0 ? await installedMcpEntries(target, { underKeyOnly: true }) : null;
-    const names = records.flatMap(({ name }) => entries?.has(name) ? [name] : []);
+
+    const names = records.filter((record) => {
+      const entry = entries?.get(record.name);
+
+      if (entry === undefined) return false;
+
+      return entryHash(entry) === record.hash
+        || (target.format === 'muse' && record.valueHash !== undefined && museEntryHash(entry) === record.valueHash);
+    }).map(({ name }) => name);
 
     return { tool: target.tool, names };
   }));
