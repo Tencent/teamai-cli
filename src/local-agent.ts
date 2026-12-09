@@ -1717,7 +1717,6 @@ export async function execPluginCommand(
   timeoutMs: number,
   a2a?: { deviceToken?: string; hermesRuntime?: HermesA2aRuntime },
 ): Promise<void> {
-  const { spawn } = await import('node:child_process');
   const hermesRuntime = a2a?.hermesRuntime;
   let hermesEnv: NodeJS.ProcessEnv | undefined;
 
@@ -1905,7 +1904,6 @@ async function scheduleA2aPlugins(
 
 async function spawnPluginReconcile(env: Record<string, string>): Promise<void> {
   if (!process.argv[1]) return;
-  const { spawn } = await import('node:child_process');
 
   const child = spawn(process.execPath, [process.argv[1], 'source', 'reconcile-plugins'], {
     detached: process.platform !== 'win32',
@@ -5389,6 +5387,7 @@ async function reconcileClaudeModels(
     // A key the member already removed is not a value. Hashing it throws, and
     // there is nothing left to delete.
     const recorded = Object.entries(previousHashes);
+
     const canRemoveGateway = recorded.every(
       ([key, hash]) => env[key] === undefined || entryHash(env[key]) === hash,
     );
@@ -6586,25 +6585,27 @@ interface ProcessCommandsResult {
   executedProjectCopyChange: boolean;
 }
 
+/** The name of a caught error that stands for a timeout or abort. */
+const TransientTimeoutNameSchema = z.object({ name: z.enum(['TimeoutError', 'AbortError']) });
+
 /**
- * Whether `error` represents a transient local fetch timeout / abort (e.g.
+ * Whether `cause` represents a transient local fetch timeout / abort (e.g.
  * `AbortSignal.timeout`) rather than a deterministic installation error.
  * Transient timeouts must NOT be acked as `failed`, which would otherwise
  * pollute backend status and trigger retry storms on subsequent syncs.
  */
-function isTransientTimeoutError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const name = 'name' in error ? String((error as { name?: unknown }).name) : '';
-
-  return name === 'TimeoutError' || name === 'AbortError';
+function isTransientTimeoutError(cause: unknown): boolean {
+  return TransientTimeoutNameSchema.safeParse(cause).success;
 }
+
+/** A download URL that names something to fetch. */
+const DownloadUrlSchema = z.string().refine((url) => url.trim().length > 0);
 
 /** Whether executing `command` requires a network download (`downloadResource`). */
 function commandRequiresDownload(command: LocalAgentCommand): boolean {
   return commandAction(command) === 'install'
     && commandKind(command) !== null
-    && typeof command.download_url === 'string'
-    && command.download_url.trim().length > 0;
+    && DownloadUrlSchema.safeParse(command.download_url).success;
 }
 
 /**
@@ -6679,6 +6680,7 @@ async function processCommands(
       await ackCommand(config, tag, command, 'success', version, undefined, context.tool ?? 'workbuddy');
 
       if (command.type === 'apply_model_config') modelConfigApplied = true;
+
       if (changesProjectCopies(command)) executedProjectCopyChange = true;
       log.debug(`${tag} command ${command.id} (${command.type ?? ''}) succeeded`);
 
@@ -6699,6 +6701,7 @@ async function processCommands(
           log.debug(`${tag} handing off timed-out command ${command.id} and ${deferredCommands.length - 1} remaining command(s) to background`);
           break;
         }
+
         continue;
       }
 
@@ -6745,6 +6748,7 @@ export async function reportAndSyncLocalAgent(context: LocalAgentContext): Promi
     deferredInventoryFile = undefined;
 
     if (handoff) spawnForegroundCommandApply(handoff);
+
     if (inventory) spawnInventoryReport(inventory);
   }
 }
@@ -6825,6 +6829,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   let changedProjectCopies = false;
   const tool = context.tool ?? 'workbuddy';
   let reportedInstanceId: string | undefined;
+
   // A foreground fetch dies at 3s. Reporting every workspace's skills, rules and
   // MCPs holds the server for longer than that, so the report is aborted and the
   // sync this session needs never starts. Prompt-submit leaves the inventory to
@@ -6906,7 +6911,9 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
     if (!deferredApplyFile && commands.length > 0) {
       const isForegroundSessionStart = context.event?.type === 'session_start'
         && activeFetchTimeoutMs === LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS;
+
       const orderedCommands = isForegroundSessionStart ? orderCommandsForForeground(commands) : commands;
+
       const result = await processCommands(
         config,
         orderedCommands,
@@ -6918,6 +6925,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
             }
           : undefined,
       );
+
       changedProjectCopies = result.executedProjectCopyChange;
 
       if (result.deferredCommands.length > 0) {
@@ -6941,6 +6949,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
     }
 
     log.debug(`${tag} sync OK (${commands.length} command(s), handed_off=${deferredApplyFile ? 'yes' : 'no'})`);
+
     if (!deferredApplyFile || changedProjectCopies) {
       await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
     }
@@ -6973,6 +6982,7 @@ function canSpawnForegroundHandoff(): boolean {
  */
 function shouldDeferForegroundCommands(eventType?: string): boolean {
   if (eventType === 'session_start') return false;
+
   if (activeFetchTimeoutMs !== LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS) return false;
 
   return canSpawnForegroundHandoff();
@@ -7025,6 +7035,7 @@ function spawnInventoryReport(file: string): void {
   const entry = resolveCliEntry();
 
   if (!entry) return;
+
   const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
     detached: process.platform !== 'win32',
     windowsHide: true,
@@ -7045,14 +7056,17 @@ export async function reportDeferredInventory(file: string): Promise<void> {
   await remove(file).catch(() => undefined);
 
   if (!payload.success) return;
+
   const context: LocalAgentContext = {
     cwd: payload.data.cwd,
     tool: payload.data.tool,
     status: payload.data.status,
+    // SAFETY: the handoff is written from context.event.type, which is a DashboardEvent type.
     event: payload.data.eventType
       ? { type: payload.data.eventType } as DashboardEvent
       : undefined,
   };
+
   const tag = localAgentTag(context);
   activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
 
@@ -7083,6 +7097,7 @@ function spawnForegroundCommandApply(file: string): void {
   const entry = resolveCliEntry();
 
   if (!entry) return;
+
   const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
     detached: process.platform !== 'win32',
     windowsHide: true,
@@ -7094,8 +7109,46 @@ function spawnForegroundCommandApply(file: string): void {
   detachChild(child);
 }
 
+const HandoffMcpConfigSchema = z.object({
+  transport: z.string(),
+  url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  timeout: z.number().optional(),
+  requires: z.array(z.string()).optional(),
+});
+
+const HandoffCommandSchema = z.object({
+  id: z.number(),
+  type: OptionalText,
+  scope: OptionalText,
+  workspace_path: OptionalText,
+  download_url: OptionalText,
+  skill_slug: OptionalText,
+  skill_version: OptionalText,
+  rule_slug: OptionalText,
+  rule_version: OptionalText,
+  rule_type: OptionalText,
+  handle_type: OptionalText,
+  claudemd_slug: OptionalText,
+  claudemd_version: OptionalText,
+  resource_slug: OptionalText,
+  resource_version: OptionalText,
+  slug: OptionalText,
+  name: OptionalText,
+  version: OptionalText,
+  display_name: OptionalText,
+  cmd: OptionalText,
+  event: OptionalText,
+  matcher: OptionalText,
+  timeout: z.number().optional(),
+  mcp_config: HandoffMcpConfigSchema.optional(),
+});
+
 const ForegroundCommandHandoffSchema = z.object({
-  commands: z.array(z.record(z.string(), z.unknown())),
+  commands: z.array(HandoffCommandSchema),
   context: z.object({
     cwd: z.string().optional(),
     tool: z.string().optional(),
@@ -7110,6 +7163,7 @@ export async function applyForegroundCommandHandoff(file: string): Promise<void>
   await remove(file).catch(() => undefined);
 
   if (!payload.success) return;
+
   if (!await acquireLocalAgentLock(10_000)) {
     log.debug('[local-agent] background apply skipped: could not acquire the HTTP source lock');
 
@@ -7123,15 +7177,18 @@ export async function applyForegroundCommandHandoff(file: string): Promise<void>
     const config = await loadLocalAgentConfig();
 
     if (!config) return;
-    const commands = payload.data.commands as LocalAgentCommand[];
+    const commands: LocalAgentCommand[] = payload.data.commands;
+
     const context: LocalAgentContext = {
       cwd: payload.data.context.cwd,
       tool: payload.data.context.tool,
       status: payload.data.context.status,
+      // SAFETY: the handoff is written from context.event.type, which is a DashboardEvent type.
       event: payload.data.context.eventType
         ? { type: payload.data.context.eventType } as DashboardEvent
         : undefined,
     };
+
     const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
     const tag = localAgentTag(context);
     const { modelConfigApplied, executedProjectCopyChange } = await processCommands(config, commands, context);
