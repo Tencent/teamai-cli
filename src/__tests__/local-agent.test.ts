@@ -3441,6 +3441,108 @@ describe('local-agent: cmds[] migration', () => {
     }
   });
 
+  it('foreground session-start runs local commands first, skips failed ack on download timeout, and hands off remaining downloads to background', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    const skillZipBytes = await makeSkillZip('slow-skill');
+    let downloadAttempts = 0;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [
+            {
+              id: 1611, type: 'install_skill', slug: 'slow-skill', version: '1.0.0',
+              download_url: 'https://downloads.example.com/slow-skill.zip', scope: 'user',
+            },
+            {
+              id: 242, type: 'install_rule_rule', slug: 'slow-rule', version: '1.0.0',
+              download_url: 'https://downloads.example.com/slow-rule.md', scope: 'user',
+            },
+            {
+              id: 79, type: 'install_hook_rule', handle_type: 'hook', slug: 'fast-local-hook',
+              event: 'Stop', cmd: 'echo hi', scope: 'user',
+            },
+          ],
+        }));
+      }
+      if (url.includes('/slow-skill.zip')) {
+        downloadAttempts++;
+        if (downloadAttempts === 1) {
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        }
+        return new Response(new Uint8Array(skillZipBytes), { status: 200 });
+      }
+      if (url.includes('/slow-rule.md')) {
+        return new Response('# Slow Rule\n', { status: 200 });
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, applyForegroundCommandHandoff } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+
+      // Local-only hook command was prioritized and completed inline.
+      expect(acks.find((ack) => ack.id === 79)?.status).toBe('success');
+      // Timed-out download MUST NOT be acked as failed (prevents retry storm).
+      expect(acks.find((ack) => ack.id === 1611)).toBeUndefined();
+      expect(acks.find((ack) => ack.id === 242)).toBeUndefined();
+
+      // Remaining downloads (#1611 and #242) were cleanly handed off to the background worker.
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeDefined();
+
+      // Background worker runs with full timeout budget and finishes both commands.
+      await applyForegroundCommandHandoff(path.join(dir, handoff!));
+      expect(acks.find((ack) => ack.id === 1611)?.status).toBe('success');
+      expect(acks.find((ack) => ack.id === 242)?.status).toBe('success');
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('does not ack failed on transient download timeout even in background handoff, while still acking failed on HTTP 404', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/timeout.zip')) {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }
+      if (url.includes('/missing.zip')) {
+        return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+
+    const dir = path.join(tmpDir, '.teamai', 'local-agent');
+    await fse.ensureDir(dir);
+    const handoffFile = path.join(dir, 'foreground-commands-test-timeout.json');
+    await fse.writeJson(handoffFile, {
+      commands: [
+        { id: 901, type: 'install_skill', slug: 'timeout-skill', version: '1.0.0', download_url: 'https://downloads.example.com/timeout.zip', scope: 'user' },
+        { id: 902, type: 'install_skill', slug: 'missing-skill', version: '1.0.0', download_url: 'https://downloads.example.com/missing.zip', scope: 'user' },
+      ],
+      context: { cwd: tmpDir, tool: 'claude', status: 'running', eventType: 'session_start' },
+    });
+
+    const { applyForegroundCommandHandoff } = await import('../local-agent.js');
+    await applyForegroundCommandHandoff(handoffFile);
+
+    expect(acks.find((ack) => ack.id === 901)).toBeUndefined();
+    expect(acks.find((ack) => ack.id === 902)?.status).toBe('failed');
+  });
+
   it.each(['none', 'legacy config', 'environment'])('remove-http disables the source with %s fallback but keeps an unreadable hook\'s record (#993)', async (fallback) => {
     await runResponse({ cmds: [{
       id: 24, type: 'install_hook_rule', handle_type: 'hook', slug: 'hk-broken',

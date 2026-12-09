@@ -190,6 +190,16 @@ const LOCAL_AGENT_FETCH_TIMEOUT_MS = 15_000;
  */
 const LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS = 3_000;
 
+/**
+ * Soft total budget for foreground session-start sync + inline command execution.
+ * Kept safely below the 8s handler timeout and 9s hard exit so remaining commands
+ * are handed off cleanly to the detached worker instead of being killed mid-flight.
+ */
+const SESSION_START_SOFT_BUDGET_MS = 5_500;
+
+/** Minimum remaining foreground budget required before starting a network download. */
+const MIN_FOREGROUND_DOWNLOAD_BUDGET_MS = 1_500;
+
 /** Active per-fetch timeout; overridden to the hook value inside foreground hooks. */
 let activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
 
@@ -6563,15 +6573,73 @@ async function executeCommand(
   return commandVersion(command, kind);
 }
 
+interface ProcessCommandsOptions {
+  /** Soft wall-clock deadline (epoch ms); remaining commands hand off cleanly once reached. */
+  softDeadlineMs?: number;
+  /** Whether remaining commands can be handed off to the detached background worker. */
+  allowDefer?: boolean;
+}
+
+interface ProcessCommandsResult {
+  modelConfigApplied: boolean;
+  deferredCommands: LocalAgentCommand[];
+  executedProjectCopyChange: boolean;
+}
+
+/**
+ * Whether `error` represents a transient local fetch timeout / abort (e.g.
+ * `AbortSignal.timeout`) rather than a deterministic installation error.
+ * Transient timeouts must NOT be acked as `failed`, which would otherwise
+ * pollute backend status and trigger retry storms on subsequent syncs.
+ */
+function isTransientTimeoutError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const name = 'name' in error ? String((error as { name?: unknown }).name) : '';
+
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
+/** Whether executing `command` requires a network download (`downloadResource`). */
+function commandRequiresDownload(command: LocalAgentCommand): boolean {
+  return commandAction(command) === 'install'
+    && commandKind(command) !== null
+    && typeof command.download_url === 'string'
+    && command.download_url.trim().length > 0;
+}
+
+/**
+ * Order commands for foreground session-start execution: fast local-only commands
+ * (model config, MCP, hook rules, uninstalls) run first so they are immediately
+ * ready for the session; network downloads run afterward and hand off cleanly if
+ * the foreground budget runs low. Relative order within each bucket is preserved.
+ */
+function orderCommandsForForeground(commands: LocalAgentCommand[]): LocalAgentCommand[] {
+  const localOnly: LocalAgentCommand[] = [];
+  const downloads: LocalAgentCommand[] = [];
+
+  for (const command of commands) {
+    if (commandRequiresDownload(command)) downloads.push(command);
+    else localOnly.push(command);
+  }
+
+  return [...localOnly, ...downloads];
+}
+
 async function processCommands(
   config: LocalAgentConfig,
   commands: LocalAgentCommand[],
   context: LocalAgentContext,
-): Promise<boolean> {
+  options?: ProcessCommandsOptions,
+): Promise<ProcessCommandsResult> {
   const tag = localAgentTag(context);
   let modelConfigApplied = false;
+  let executedProjectCopyChange = false;
+  const deferredCommands: LocalAgentCommand[] = [];
+  const savedFetchTimeoutMs = activeFetchTimeoutMs;
 
-  for (const command of commands) {
+  for (let i = 0; i < commands.length; i++) {
+    const command = commands[i];
+
     // Keep these special types aligned with executeCommand's direct branches.
     // Resource commands are recognized generically by commandKind/action;
     // everything else is a future protocol extension and must be skipped.
@@ -6588,21 +6656,52 @@ async function processCommands(
       continue;
     }
 
+    if (options?.softDeadlineMs !== undefined) {
+      const remainingMs = options.softDeadlineMs - Date.now();
+      const needsDownload = commandRequiresDownload(command);
+      const minRequiredMs = needsDownload ? MIN_FOREGROUND_DOWNLOAD_BUDGET_MS : 250;
+
+      if (options.allowDefer && remainingMs < minRequiredMs) {
+        deferredCommands.push(...commands.slice(i));
+        log.debug(
+          `${tag} foreground budget low (${remainingMs}ms left); handing off ${deferredCommands.length} remaining command(s) to background`,
+        );
+        break;
+      }
+
+      if (remainingMs > 0) {
+        activeFetchTimeoutMs = Math.max(500, Math.min(savedFetchTimeoutMs, remainingMs));
+      }
+    }
+
     try {
       const version = await executeCommand(config, command, context);
       await ackCommand(config, tag, command, 'success', version, undefined, context.tool ?? 'workbuddy');
 
       if (command.type === 'apply_model_config') modelConfigApplied = true;
+      if (changesProjectCopies(command)) executedProjectCopyChange = true;
       log.debug(`${tag} command ${command.id} (${command.type ?? ''}) succeeded`);
 
       // Uninstall succeeded — skip remaining commands; the hook process exits naturally.
       if (command.type === 'uninstall_teamai') {
         log.debug(`${tag} uninstall_teamai completed — remaining commands skipped`);
 
-        return modelConfigApplied;
+        return { modelConfigApplied, deferredCommands, executedProjectCopyChange };
       }
     } catch (e) {
       const error = messageOf(e);
+
+      if (isTransientTimeoutError(e)) {
+        log.error(`${tag} command ${command.id} timed out: ${error} (skipping failed ack)`);
+
+        if (options?.allowDefer) {
+          deferredCommands.push(...commands.slice(i));
+          log.debug(`${tag} handing off timed-out command ${command.id} and ${deferredCommands.length - 1} remaining command(s) to background`);
+          break;
+        }
+        continue;
+      }
+
       log.error(`${tag} command ${command.id} failed: ${error}`);
 
       try {
@@ -6610,10 +6709,12 @@ async function processCommands(
       } catch (ackError) {
         log.debug(`${tag} failed to ack command ${command.id}: ${messageOf(ackError)}`);
       }
+    } finally {
+      activeFetchTimeoutMs = savedFetchTimeoutMs;
     }
   }
 
-  return modelConfigApplied;
+  return { modelConfigApplied, deferredCommands, executedProjectCopyChange };
 }
 
 /** Whether `command` installs or removes a project skill, rule or prompt, which the `local-agent` block lists (#915). */
@@ -6649,6 +6750,7 @@ export async function reportAndSyncLocalAgent(context: LocalAgentContext): Promi
 }
 
 async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
+  const runStartedAt = Date.now();
   const config = await loadLocalAgentConfig();
 
   if (!config) return false;
@@ -6802,10 +6904,33 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
     }
 
     if (!deferredApplyFile && commands.length > 0) {
-      changedProjectCopies = commands.some(changesProjectCopies);
-      const modelConfigApplied = await processCommands(config, commands, context);
+      const isForegroundSessionStart = context.event?.type === 'session_start'
+        && activeFetchTimeoutMs === LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS;
+      const orderedCommands = isForegroundSessionStart ? orderCommandsForForeground(commands) : commands;
+      const result = await processCommands(
+        config,
+        orderedCommands,
+        context,
+        isForegroundSessionStart
+          ? {
+              softDeadlineMs: runStartedAt + SESSION_START_SOFT_BUDGET_MS,
+              allowDefer: canSpawnForegroundHandoff(),
+            }
+          : undefined,
+      );
+      changedProjectCopies = result.executedProjectCopyChange;
 
-      if (modelConfigApplied && !skipReport && !deferInventoryReport) {
+      if (result.deferredCommands.length > 0) {
+        try {
+          deferredApplyFile = await writeForegroundCommandHandoff(result.deferredCommands, context);
+          log.debug(`${tag} handed ${result.deferredCommands.length} remaining command(s) to a background apply`);
+        } catch (error) {
+          deferredApplyFile = undefined;
+          log.debug(`${tag} could not hand remaining commands off (${messageOf(error)})`);
+        }
+      }
+
+      if (result.modelConfigApplied && !skipReport && !deferInventoryReport) {
         const reportPayload = await buildReportPayload(config, context);
         await localAgentFetch(config, tag, 'report', {
           method: 'POST',
@@ -6815,7 +6940,12 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       }
     }
 
-    log.debug(`${tag} sync OK (${commands.length} command(s))`);
+    log.debug(`${tag} sync OK (${commands.length} command(s), handed_off=${deferredApplyFile ? 'yes' : 'no'})`);
+    if (!deferredApplyFile || changedProjectCopies) {
+      await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
+    }
+
+    return true;
   } catch (e) {
     const error = messageOf(e);
     log.error(`${tag} sync FAILED: ${error}`);
@@ -6824,23 +6954,28 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
   if (!deferredApplyFile) await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
 
-  return true;
+  return false;
 }
 
-/**
- * Prompt-submit still has about 4.5s, so its installs wait until the hook has
- * returned. Session-start installs here: the session reads skills after this
- * hook exits, and one workspace fits in that handler's longer budget.
- */
-function shouldDeferForegroundCommands(eventType?: string): boolean {
-  if (eventType === 'session_start') return false;
-  if (activeFetchTimeoutMs !== LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS) return false;
+function canSpawnForegroundHandoff(): boolean {
   const entry = resolveCliEntry();
 
   if (!entry) return false;
   const base = path.basename(entry);
 
   return base === 'index.js' || base === 'index.ts' || base === 'teamai';
+}
+
+/**
+ * Prompt-submit still has about 4.5s, so its installs wait until the hook has
+ * returned. Session-start runs local commands inline and hands off remaining
+ * downloads when approaching SESSION_START_SOFT_BUDGET_MS.
+ */
+function shouldDeferForegroundCommands(eventType?: string): boolean {
+  if (eventType === 'session_start') return false;
+  if (activeFetchTimeoutMs !== LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS) return false;
+
+  return canSpawnForegroundHandoff();
 }
 
 async function writeForegroundCommandHandoff(
@@ -6981,6 +7116,9 @@ export async function applyForegroundCommandHandoff(file: string): Promise<void>
     return;
   }
 
+  const savedFetchTimeoutMs = activeFetchTimeoutMs;
+  activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
   try {
     const config = await loadLocalAgentConfig();
 
@@ -6996,7 +7134,7 @@ export async function applyForegroundCommandHandoff(file: string): Promise<void>
     };
     const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
     const tag = localAgentTag(context);
-    const modelConfigApplied = await processCommands(config, commands, context);
+    const { modelConfigApplied, executedProjectCopyChange } = await processCommands(config, commands, context);
 
     if (modelConfigApplied) {
       const reportPayload = await buildReportPayload(config, context);
@@ -7007,8 +7145,9 @@ export async function applyForegroundCommandHandoff(file: string): Promise<void>
       log.debug(`${tag} model config report OK`);
     }
 
-    await finishLocalAgentSync(config, context, currentPath, commands.some(changesProjectCopies));
+    await finishLocalAgentSync(config, context, currentPath, executedProjectCopyChange);
   } finally {
+    activeFetchTimeoutMs = savedFetchTimeoutMs;
     await releaseLock(localAgentLockPath());
   }
 }
