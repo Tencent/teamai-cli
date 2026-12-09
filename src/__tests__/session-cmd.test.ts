@@ -838,6 +838,18 @@ describe('session migrate batch limit', () => {
   });
 });
 
+describe('session migrate selector conflicts', () => {
+  it('refuses --all with an explicit session id before listing', async () => {
+    const adapter = fakeAdapter([mkSession({ sessionId: 's-1' })]);
+
+    await runSession('migrate', 's-1', '-s', 'fakeplat', '-t', 'fakeplat', '--all', '--repo-root', repoRoot);
+
+    expect(process.exitCode).toBe(1);
+    expect(errored.join(' ')).toContain('--all migrates every session');
+    expect(adapter.listConversations).not.toHaveBeenCalled();
+  });
+});
+
 describe('session migrate interactive picker', () => {
   /**
    * 预先把答案排进 ask() 的队列。
