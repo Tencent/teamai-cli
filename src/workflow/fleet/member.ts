@@ -916,9 +916,11 @@ async function runClaim(config: LocalConfig, { lock, claim, root, secrets, membe
     if (cutOff !== undefined) {
       const saved = await save(`[teamai] ${lease.step} so far (run ${run}, attempt ${attempt})`);
       const kept = 'to' in saved ? `Its work so far is on ${ref}.` : `Its work since its last push is not on ${ref}: ${saved.error}`;
+
       // The owner cancelled the claim while this member was cutting it off: the cancel is answered, which no one else
       // writes, so its owner does not wait on it.
       if (cancelling !== undefined) return await answered(config, cancelling, { pushed: 'to' in saved ? saved.to : latest.pushed, isStopped: await isStepStopped() });
+
       await sayStepStopped();
 
       return { error: { code: 'fleet_member_gone', message: `${cutOff} ${kept}` } };
