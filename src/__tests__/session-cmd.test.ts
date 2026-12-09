@@ -468,21 +468,31 @@ describe('session search --all', () => {
     expect(text).not.toMatch(CJK);
   });
 
-  it.each([
-    ['2', 2],
-    ['2oops', 10],
-    ['2.5', 10],
-    ['1e3', 10],
-    ['0', 10],
-  ])('uses the expected result limit for %s', async (limit, expected) => {
+  it('uses the result limit for a valid value', async () => {
     for (let i = 0; i < 12; i++) {
       await seed('github.com/org/alpha', 'alice', `a-${i}`, `payment ${i}`, 'payment retry');
     }
 
-    await runSession('search', 'payment', '--all', '--repo-root', repoRoot, '--limit', limit);
+    await runSession('search', 'payment', '--all', '--repo-root', repoRoot, '--limit', '2');
 
-    expect(out.join('\n')).toContain(`${expected} result(s) found`);
+    expect(out.join('\n')).toContain('2 result(s) found');
   });
+
+  it.each(['2oops', '2.5', '1e3', '0', '9007199254740992'])(
+    'refuses an invalid --limit %s before loading sessions',
+    async (limit) => {
+      for (let i = 0; i < 3; i++) {
+        await seed('github.com/org/alpha', 'alice', `a-${i}`, `payment ${i}`, 'payment retry');
+      }
+
+      const loadSpy = vi.spyOn(SyncManager.prototype, 'loadSession');
+      await runSession('search', 'payment', '--all', '--repo-root', repoRoot, '--limit', limit);
+
+      expect(process.exitCode).toBe(1);
+      expect(errored.join(' ')).toContain('--limit must be a positive safe integer');
+      expect(loadSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it('prints a nonzero score for a session that matches only in tool output', async () => {
     await seed('github.com/org/alpha', 'alice', 'a-1', 'docs', 'fix the readme');
