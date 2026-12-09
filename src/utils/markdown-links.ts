@@ -184,13 +184,14 @@ function withoutSpansAndComments(text: string): string {
   let blockEnd = -1;
 
   for (let match = opener.exec(text); match !== null; match = opener.exec(text)) {
-    // A backslash escapes the first backtick of a run; the rest may still open a span.
+    // A backslash escapes the less-than sign of a comment or the first backtick of a run.
     let escapedBackslashes = 0;
 
     while (text.charAt(match.index - 1 - escapedBackslashes) === '\\') escapedBackslashes++;
-    const escaped = match[0] !== '<!--' && escapedBackslashes % 2 === 1;
+    const escaped = escapedBackslashes % 2 === 1;
 
     if (match[0] === '<!--') {
+      if (escaped) continue;
       const close = text.indexOf('-->', match.index + 4);
       kept += text.slice(at, match.index);
       at = close < 0 ? text.length : close + 3;

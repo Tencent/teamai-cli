@@ -11,3 +11,10 @@ describe('localLinkTargets character references', () => {
     expect(localLinkTargets('[guide](docs/a&constructor;b.md)')).toEqual(['docs/a&constructor;b.md']);
   });
 });
+
+describe('localLinkTargets HTML comment markers', () => {
+  it('keeps links after an escaped less-than sign and ignores links inside a real comment', () => {
+    expect(localLinkTargets(String.raw`A literal \<!-- [guide](guide.md) --> and <!-- [hidden](hidden.md) -->`)).toEqual(['guide.md']);
+    expect(localLinkTargets(String.raw`A slash \\<!-- [hidden](hidden.md) --> then [guide](guide.md)`)).toEqual(['guide.md']);
+  });
+});
