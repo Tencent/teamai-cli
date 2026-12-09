@@ -20,10 +20,14 @@ vi.mock('node:child_process', () => ({
   execSync: vi.fn(),
 }));
 
+// cnb not installed: cnbExec answers status 127, so the CLI fallback auth path
+// says "not authenticated" deterministically on every platform.
+vi.mock('@teamai/shared/cli-path', () => ({ resolveCliPath: vi.fn(() => null) }));
+
 import { spawnSync } from 'node:child_process';
 import { detectProvider, getProvider } from '../providers/registry.js';
 import { CNBProvider } from '../providers/cnb/index.js';
-import { cnbParseRepoInput, cnbRepoClone, CNB_HOST, assertCnbApiOk } from '../providers/cnb/cnb-cli.js';
+import { cnbParseRepoInput, cnbRepoClone, cnbIsAuthenticated, getCnbToken, CNB_HOST, assertCnbApiOk } from '../providers/cnb/cnb-cli.js';
 
 const mockedSpawnSync = spawnSync as Mock;
 
@@ -156,5 +160,75 @@ describe('cnbRepoClone credential persistence', () => {
     mockedSpawnSync.mockReturnValue({ status: 128, stdout: '', stderr: 'Repository not found' });
     const { CnbRepoNotFoundError } = await import('../providers/cnb/cnb-cli.js');
     expect(() => cnbRepoClone('acme/missing', '/tmp/clone')).toThrow(CnbRepoNotFoundError);
+  });
+
+  it('trims a CRLF-carried token before embedding it in the clone URL', () => {
+    // A token file checked out with CRLF (or `$(cat token)` against one) leaves
+    // a trailing \r; git rejects the control character in the URL before any
+    // auth runs, so the clone fails even though the token itself is valid.
+    process.env.CNB_TOKEN = 'tok123\r';
+    mockedSpawnSync.mockReturnValue({ status: 0, stdout: '', stderr: '' });
+
+    cnbRepoClone('acme/harness', '/tmp/clone');
+
+    const cloneCall = mockedSpawnSync.mock.calls[0];
+    expect(cloneCall[1]).toContain(`https://cnb:tok123@${CNB_HOST}/acme/harness.git`);
+  });
+});
+
+describe('getCnbToken blank and dirty values', () => {
+  beforeEach(() => {
+    delete process.env.CNB_TOKEN;
+    delete process.env.CNB_ACCESS_TOKEN;
+  });
+
+  afterEach(() => {
+    delete process.env.CNB_TOKEN;
+    delete process.env.CNB_ACCESS_TOKEN;
+  });
+
+  it('returns a clean token as is', () => {
+    process.env.CNB_TOKEN = 'tok123';
+
+    expect(getCnbToken()).toBe('tok123');
+  });
+
+  it('falls back to CNB_ACCESS_TOKEN when CNB_TOKEN is unset', () => {
+    process.env.CNB_ACCESS_TOKEN = 'alt123';
+
+    expect(getCnbToken()).toBe('alt123');
+  });
+
+  it('an empty CNB_TOKEN falls through to a valid CNB_ACCESS_TOKEN', () => {
+    // CI declares CNB_TOKEN with an unset secret: `??` skips only null, so the
+    // empty string used to shadow the valid alias entirely.
+    process.env.CNB_TOKEN = '';
+    process.env.CNB_ACCESS_TOKEN = 'alt123';
+
+    expect(getCnbToken()).toBe('alt123');
+  });
+
+  it('a whitespace-only CNB_TOKEN reads as absent', () => {
+    process.env.CNB_TOKEN = '   ';
+
+    expect(getCnbToken()).toBeNull();
+  });
+
+  it('trims a CRLF-carried token', () => {
+    process.env.CNB_TOKEN = 'tok123\r\n';
+
+    expect(getCnbToken()).toBe('tok123');
+  });
+
+  it('returns null when neither alias holds a value', () => {
+    expect(getCnbToken()).toBeNull();
+  });
+
+  it('a blank CNB_TOKEN does not authenticate by itself', () => {
+    // Without a usable token the answer must come from the cnb CLI's own login
+    // state (absent here), not from the whitespace in the variable.
+    process.env.CNB_TOKEN = ' ';
+
+    expect(cnbIsAuthenticated()).toBe(false);
   });
 });
