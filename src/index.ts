@@ -1497,6 +1497,19 @@ program
       }
     }
 
+    const inventoryReport = process.env.TEAMAI_LOCAL_AGENT_INVENTORY_REPORT;
+
+    if (inventoryReport) {
+      delete process.env.TEAMAI_LOCAL_AGENT_INVENTORY_REPORT;
+      const { reportDeferredInventory } = await import('./local-agent.js');
+
+      try {
+        await reportDeferredInventory(inventoryReport);
+      } finally {
+        process.exit(0);
+      }
+    }
+
     const bgOnly = cmdOpts.bgOnly ?? false;
     const tool = cmdOpts.tool ?? 'claude';
 

@@ -196,6 +196,9 @@ let activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
 /** Commands a foreground hook wrote aside; spawned after this process releases the sync lock. */
 let deferredApplyFile: string | undefined;
 
+/** Inventory a foreground session-start wrote aside; reported after this process releases the sync lock. */
+let deferredInventoryFile: string | undefined;
+
 type LocalAgentScope = 'instance' | 'user' | 'project';
 
 type ResourceKind = 'skills' | 'rules' | 'claudemd';
@@ -6629,15 +6632,19 @@ export async function reportAndSyncLocalAgent(context: LocalAgentContext): Promi
   }
 
   deferredApplyFile = undefined;
+  deferredInventoryFile = undefined;
 
   try {
     return await syncLocalAgent(context);
   } finally {
     await releaseLock(localAgentLockPath());
     const handoff = deferredApplyFile;
+    const inventory = deferredInventoryFile;
     deferredApplyFile = undefined;
+    deferredInventoryFile = undefined;
 
     if (handoff) spawnForegroundCommandApply(handoff);
+    if (inventory) spawnInventoryReport(inventory);
   }
 }
 
@@ -6716,12 +6723,25 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   let changedProjectCopies = false;
   const tool = context.tool ?? 'workbuddy';
   let reportedInstanceId: string | undefined;
-  // Prompt-submit has 4.5s for this whole handler. Reporting every workspace's
-  // skills, rules and MCPs holds the server lock for seconds (a full snapshot
-  // here is ~2.7s) and the following sync is cut off. Sync is what this prompt
-  // needs; session-start, post-tool-use and stop report the inventory, and
-  // those passes have the time.
-  const deferInventoryReport = context.event?.type === 'prompt_submit';
+  // A foreground fetch dies at 3s. Reporting every workspace's skills, rules and
+  // MCPs holds the server for longer than that, so the report is aborted and the
+  // sync this session needs never starts. Prompt-submit leaves the inventory to
+  // a later pass. Session-start hands it to a detached process once this one
+  // releases the lock; that process keeps the full fetch budget and does not
+  // block the IDE. A session-start that is not inside the foreground cap still
+  // reports here, as do post-tool-use and stop.
+  const deferInventoryReport = context.event?.type === 'prompt_submit'
+    || (activeFetchTimeoutMs === LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS && context.event?.type === 'session_start');
+
+  if (!skipReport && deferInventoryReport && context.event?.type === 'session_start') {
+    try {
+      deferredInventoryFile = await writeInventoryHandoff(context);
+      log.debug(`${tag} inventory report handed to a background process`);
+    } catch (error) {
+      deferredInventoryFile = undefined;
+      log.debug(`${tag} could not hand the inventory report off (${messageOf(error)})`);
+    }
+  }
 
   try {
     if (!skipReport && !deferInventoryReport) {
@@ -6735,7 +6755,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       reportedInstanceId = report?.instance_id;
       log.debug(`${tag} report OK`);
     } else if (!skipReport && deferInventoryReport) {
-      log.debug(`${tag} report skipped on prompt-submit; sync still runs`);
+      log.debug(`${tag} inventory report deferred; sync still runs`);
     }
 
     const syncPayload = await buildSyncPayload(config, context);
@@ -6785,7 +6805,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       changedProjectCopies = commands.some(changesProjectCopies);
       const modelConfigApplied = await processCommands(config, commands, context);
 
-      if (modelConfigApplied && !skipReport) {
+      if (modelConfigApplied && !skipReport && !deferInventoryReport) {
         const reportPayload = await buildReportPayload(config, context);
         await localAgentFetch(config, tag, 'report', {
           method: 'POST',
@@ -6842,6 +6862,86 @@ async function writeForegroundCommandHandoff(
   });
 
   return file;
+}
+
+const InventoryReportHandoffSchema = z.object({
+  cwd: z.string().optional(),
+  tool: z.string().optional(),
+  status: z.string().optional(),
+  eventType: z.string().optional(),
+});
+
+async function writeInventoryHandoff(context: LocalAgentContext): Promise<string> {
+  const dir = getLocalAgentHome();
+  await ensureDir(dir);
+  const file = path.join(dir, `inventory-report-${process.pid}-${Date.now()}.json`);
+
+  await writeJsonAtomic(file, {
+    cwd: context.cwd,
+    tool: context.tool,
+    status: context.status,
+    eventType: context.event?.type,
+  });
+
+  return file;
+}
+
+function spawnInventoryReport(file: string): void {
+  const entry = resolveCliEntry();
+
+  if (!entry) return;
+  const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, TEAMAI_LOCAL_AGENT_INVENTORY_REPORT: file },
+  });
+
+  child.on('error', () => {});
+  detachChild(child);
+}
+
+/**
+ * Report the inventory a foreground session-start set aside. Runs in its own
+ * process, after that hook released the lock, with the full fetch budget.
+ */
+export async function reportDeferredInventory(file: string): Promise<void> {
+  const payload = InventoryReportHandoffSchema.safeParse(await readJson(file));
+  await remove(file).catch(() => undefined);
+
+  if (!payload.success) return;
+  const context: LocalAgentContext = {
+    cwd: payload.data.cwd,
+    tool: payload.data.tool,
+    status: payload.data.status,
+    event: payload.data.eventType
+      ? { type: payload.data.eventType } as DashboardEvent
+      : undefined,
+  };
+  const tag = localAgentTag(context);
+  activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+  if (!await acquireLocalAgentLock(10_000)) {
+    log.debug(`${tag} inventory report skipped: could not acquire the HTTP source lock`);
+
+    return;
+  }
+
+  try {
+    const config = await loadLocalAgentConfig();
+
+    if (!config) return;
+    const body = await buildReportPayload(config, context);
+    await localAgentFetch(config, tag, 'report', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }, { tool: context.tool ?? 'workbuddy' });
+    log.debug(`${tag} inventory report OK`);
+  } catch (error) {
+    log.error(`${tag} inventory report FAILED: ${messageOf(error)}`);
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
 }
 
 function spawnForegroundCommandApply(file: string): void {

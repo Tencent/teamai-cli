@@ -3377,6 +3377,35 @@ describe('local-agent: cmds[] migration', () => {
     }
   });
 
+  it('foreground session-start syncs without the inventory report and finishes that report later', async () => {
+    await setupConfig();
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      calls.push(new URL(String(input)).pathname);
+
+      return new Response(JSON.stringify({ ok: true, cmds: [] }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, reportDeferredInventory } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+      expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+      expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(false);
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('inventory-report-'));
+      expect(handoff).toBeDefined();
+      calls.length = 0;
+      await reportDeferredInventory(path.join(dir, handoff!));
+      expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(true);
+      expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(false);
+      expect(await fse.pathExists(path.join(dir, handoff!))).toBe(false);
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
   it('foreground prompt-submit hands commands to a later apply instead of installing inside the hook budget', async () => {
     await setupConfig();
     const acks: Array<Record<string, unknown>> = [];
