@@ -263,7 +263,7 @@ const groups = new Set<number>();
  */
 function teamai(member: string, args: string[], started?: (pid: number) => void, limitMs = 90_000): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, ...args], { cwd: workOf(member), env: envOf(member), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const child = spawn(process.execPath, [process.env.TEAMAI_FLEET_TEST_CLI ?? CLI, ...args], { cwd: workOf(member), env: envOf(member), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 
     if (child.pid !== undefined) {
       groups.add(child.pid);

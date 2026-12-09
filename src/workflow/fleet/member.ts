@@ -11,6 +11,7 @@ import type { HandoffOwner } from '../snapshot.js';
 import type { LocalConfig } from '../../types.js';
 import { errnoCode } from '../../utils/fs.js';
 import { log } from '@teamai/shared/log';
+import { MAX_TIMER_MS } from '@teamai/shared/timer';
 import { shellArgv, startGroupedCommand, STOPPED_EXIT_CODE, type GroupedCommand, type GroupedCommandExit } from '../shell-command.js';
 import { attemptHoldingSession, attemptRun, attemptRuntimePath } from '../runtimes/attempt.js';
 import { stopCancelledAttempts, stopLeftAttempt, stopLeftInProcess } from '../runtimes/cancelled.js';
@@ -836,7 +837,7 @@ async function runClaim(config: LocalConfig, { lock, claim, root, secrets, membe
       const left = cutOffIn();
 
       if (left > 0) {
-        watch = setTimeout(watchProgress, left);
+        watch = setTimeout(watchProgress, Math.min(left, MAX_TIMER_MS));
 
         return;
       }
