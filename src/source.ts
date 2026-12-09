@@ -793,11 +793,12 @@ export async function sourceAddHttp(
 
   const { initLocalAgentHttp } = await import('./local-agent.js');
   const { normalizeAgentList } = await import('./known-agents.js');
-  // force: true so re-running add-http updates the bypass's own endpoint/token.
+  // Forward --force: without it, replacing an existing HTTP source config is
+  // refused by the local agent, so a stale re-run cannot silently rewire it.
   // filterAgents stays undefined without --agent: hooks go to every tool, as before.
   // --agent may name several tools, as it does on init.
   const agents = normalizeAgentList(options.agent);
-  await initLocalAgentHttp({ endpoint: trimmed, token: options.token, force: true, replaceToken: options.replaceToken, filterAgents: agents.length > 0 ? agents : undefined });
+  await initLocalAgentHttp({ endpoint: trimmed, token: options.token, force: options.force, replaceToken: options.replaceToken, filterAgents: agents.length > 0 ? agents : undefined });
   log.success(`HTTP source added (${trimmed}).`);
   log.info('It will report/sync on the next AI session in each workspace where `teamai bind-project` ran once (via the hook-dispatch hook already installed).');
 }
