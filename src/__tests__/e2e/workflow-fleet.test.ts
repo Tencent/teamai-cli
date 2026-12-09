@@ -206,6 +206,7 @@ const SPEND_HOLD = flow('spendhold', `  - id: review
 `);
 
 const FLEET = { schemaVersion: 'v1alpha1', name: 'build-fleet', tool: 'claude', runtimes: [{ use: 'fleet', options: { pool: 'build', stale_after: '26s', max_parallel: 1, can: { tools: [] } } }, { use: 'local' }] };
+const LONG_FLEET = { ...FLEET, name: 'long-fleet', runtimes: [{ use: 'fleet', options: { pool: 'long', stale_after: '40d', max_parallel: 1, can: { tools: [] } } }, { use: 'local' }] };
 
 /** The default pool, two attempts out at once. */
 /** The default pool, whose members run claude and report the tokens it spent. */
@@ -465,6 +466,7 @@ describe('the fleet', () => {
       'drivers/token-fleet.yaml': stringify(TOKEN_FLEET),
       'workflows/holdone.yaml': HOLD_ONE,
       'drivers/build-fleet.yaml': stringify(FLEET),
+      'drivers/long-fleet.yaml': stringify(LONG_FLEET),
       'drivers/fan-fleet.yaml': stringify(FAN_FLEET),
       'drivers/toy-member.yaml': stringify(TOY_MEMBER),
       'workflows/partly.yaml': PARTLY,
@@ -500,6 +502,20 @@ describe('the fleet', () => {
   afterAll(() => {
     if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true });
   });
+
+  it('does not overflow its timer when a pool has a long stale_after', async () => {
+    let alicePid = 0;
+    const before = new Set(offeredRuns());
+    const fresh = (): string | undefined => offeredRuns().find((name) => !before.has(name));
+    const started = teamai('alice', ['workflow', 'start', 'one', '--driver', 'long-fleet'], (pid) => { alicePid = pid; });
+    await waitOn(() => fresh() !== undefined, 60_000, () => alicePid, started);
+    const run = fresh() ?? '';
+    const taken = await teamai('bob', ['workflow', 'resume', '--next', '--pool', 'long']);
+    expect(taken.envelope(), said(taken)).toMatchObject({ data: { ran: { run, step: 'build', exit_code: 0 } } });
+    expect(taken.stderr).not.toContain('TimeoutOverflowWarning');
+    const completed = await started;
+    expect(completed.envelope(), said(completed)).toMatchObject({ data: { done: { outcome: 'succeeded' } } });
+  }, 240_000);
 
   it('runs a step on a member while the owner runs what needs nothing of it, and collects it once the owner comes back', async () => {
     let alicePid = 0;
