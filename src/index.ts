@@ -2283,14 +2283,14 @@ const maintenanceCmd = recallCmd
   .command('maintenance')
   .description('Automatic maintenance of team knowledge base')
   .option('--prune', 'Remove low-confidence learnings')
-  .option('--threshold <n>', 'Confidence threshold for pruning (default 0.15)', (value) => {
+  .option('--threshold <n>', 'Confidence threshold for --prune (default 0.15)', (value) => {
     const threshold = value.trim() === '' ? NaN : Number(value);
 
     if (!Number.isFinite(threshold)) throw new Error('--threshold must be a finite number');
 
     return threshold;
   })
-  .option('--archive', 'Move to archive/ instead of deleting')
+  .option('--archive', 'With --prune: move to archive/ instead of deleting')
   .option('--confidence-writeback', 'Update frontmatter confidence scores')
   .option('--update-quality', 'Find stale docs/rules/skills and write a .draft.md update beside each: starts the default workflow teamai-draft-learning-updates on the driver workflows.driver names, else local, prints what it drafted, and exits 1 when an entry could not be drafted. --dry-run only lists the entries')
   .option('--json', 'With --update-quality: print the run\'s JSON envelope instead of its text')
@@ -2301,8 +2301,38 @@ const maintenanceCmd = recallCmd
     // actions do (#900).
     const cmdOpts = { ...program.opts<GlobalOptions>(), ...localOpts };
 
-    if (!cmdOpts.confidenceWriteback && !cmdOpts.prune && !cmdOpts.updateQuality) {
-      log.info('Usage: teamai recall maintenance --prune | --confidence-writeback | --update-quality');
+    const modes: string[] = [];
+
+    if (cmdOpts.prune) modes.push('--prune');
+
+    if (cmdOpts.confidenceWriteback) modes.push('--confidence-writeback');
+
+    if (cmdOpts.updateQuality) modes.push('--update-quality');
+
+    if (!cmdOpts.prune && (cmdOpts.threshold !== undefined || cmdOpts.archive)) {
+      log.error('--threshold and --archive require --prune.');
+      process.exitCode = 1;
+
+      return;
+    }
+
+    if (!cmdOpts.updateQuality && cmdOpts.json === true) {
+      log.error('--json requires --update-quality.');
+      process.exitCode = 1;
+
+      return;
+    }
+
+    if (modes.length === 0) {
+      log.error('Usage: teamai recall maintenance --prune | --confidence-writeback | --update-quality');
+      process.exitCode = 1;
+
+      return;
+    }
+
+    if (modes.length > 1) {
+      log.error(`Pass exactly one maintenance mode; received ${modes.join(', ')}.`);
+      process.exitCode = 1;
 
       return;
     }
