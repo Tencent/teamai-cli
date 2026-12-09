@@ -206,6 +206,107 @@ describe('local-agent: Knot A2A control', () => {
     expect(await runKnotA2aControl(workspace, false)).toBe(false);
     expect(calls[5]?.body).toMatchObject({ agent_type: 'knot', default_workspace: '', knot_agent_id: '' });
   });
+
+  it.skipIf(process.platform === 'win32')('derives distinct local_agent_id per Knot Bot, lists/binds/unbinds projects, and parses skill names', async () => {
+    const workspace = path.join(tmpDir, 'knot-loop');
+    const skill = '---\nname: Code Review\n---\n# Review\n';
+    const oversized = 'x'.repeat(16 * 1024 + 10);
+    const bin = path.join(tmpDir, 'bin');
+    await fse.outputFile(path.join(workspace, '.agent', 'skills', 'review', 'SKILL.md'), skill);
+    await fse.outputFile(path.join(workspace, '.agent', 'skills', 'huge', 'SKILL.md'), oversized);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "Version: v0.38.2\\n"\n', { mode: 0o700 });
+    await setupConfig({}, undefined, 'https://control.example.com');
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, { ...await fse.readJson(configFile), agentTokens: { knot: 'sk-knot-loop' } });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', undefined);
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+
+    const { buildAgentIdentityPayload, bindCurrentProject, loadLocalAgentConfig, runKnotA2aControl, scanKnotA2aSkills } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    const idA = buildAgentIdentityPayload({ tool: 'knot', knotAgentId: 'bot-a' }).local_agent_id;
+    const idB = buildAgentIdentityPayload({ tool: 'knot', knotAgentId: 'bot-b' }).local_agent_id;
+    expect(idA).not.toBe(idB);
+
+    const scanned = await scanKnotA2aSkills(workspace);
+    expect(scanned).toEqual([{
+      slug: 'review',
+      display_name: 'Code Review',
+      source: 'local',
+      content_sha256: createHash('sha256').update(skill).digest('hex'),
+    }]);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('huge'));
+
+    const calls: Array<{ route: string; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const route = new URL(String(input)).pathname;
+      const body: Record<string, unknown> | undefined = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ route, body });
+      if (route.endsWith('/projects/mine')) return Response.json({ projects: [{ id: 5, name: 'Harness' }] });
+      if (route.endsWith('/sync')) return Response.json({ ok: true, plugin_config_revision: 'absent' });
+      if (route.endsWith('/get-config')) return Response.json({});
+      return Response.json({ ok: true, instance_id: `local-knot-${String(body?.local_agent_id).slice(-6).toLowerCase()}` });
+    });
+
+    // 1. Enroll Knot runtime first.
+    expect(await runKnotA2aControl(workspace, true, 'bot-a')).toBe(true);
+    // 2. Listing projects without --project-id succeeds without mutating binding.
+    await bindCurrentProject({ agent: 'knot', cwd: workspace });
+    expect((await loadLocalAgentConfig())?.knotWorkspaceBinding).toBeUndefined();
+    expect(vi.mocked(log.info)).toHaveBeenCalledWith(expect.stringContaining('[5] Harness'));
+
+    // 3. Binding with --project-id immediately triggers a single steady-state report + sync.
+    calls.length = 0;
+    await bindCurrentProject({ agent: 'knot', cwd: workspace, projectId: 5 });
+    expect((await loadLocalAgentConfig())?.knotWorkspaceBinding).toEqual({
+      workspace: await fs.promises.realpath(workspace),
+      projectId: 5,
+    });
+    expect(calls.map((c) => c.route)).toEqual([
+      '/api/projects/mine', '/api/local-agent/report', '/api/local-agent/sync', '/api/local-agent/get-config',
+    ]);
+    expect(calls[1]?.body).toMatchObject({
+      agent_type: 'knot',
+      local_agent_id: idA,
+      knot_agent_id: 'bot-a',
+      default_workspace: await fs.promises.realpath(workspace),
+    });
+
+    // 4. Unbinding clears local binding and withdraws scope immediately.
+    calls.length = 0;
+    await bindCurrentProject({ agent: 'knot', cwd: workspace, unbind: true });
+    expect((await loadLocalAgentConfig())?.knotWorkspaceBinding).toBeUndefined();
+    expect(calls.map((c) => c.route)).toEqual(['/api/local-agent/report']);
+    expect(calls[0]?.body).toMatchObject({ agent_type: 'knot', local_agent_id: idA, default_workspace: '', knot_agent_id: '' });
+  });
+
+  it.skipIf(process.platform === 'win32')('surfaces redacted error detail and cleans up on 401 revocation', async () => {
+    const workspace = path.join(tmpDir, 'knot-revoked');
+    const bin = path.join(tmpDir, 'bin');
+    await fse.ensureDir(workspace);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "Version: v0.38.2\\n"\n', { mode: 0o700 });
+    await setupConfig({}, undefined, 'https://control.example.com');
+    const canonical = await fs.promises.realpath(workspace);
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, {
+      ...await fse.readJson(configFile),
+      agentTokens: { knot: 'sk-knot-revoked' },
+      knotRuntime: { agentId: 'bot-revoked', workspace: canonical },
+      knotWorkspaceBinding: { workspace: canonical, projectId: 5 },
+    });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', '1234567890abcdef');
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'token=sk-secret-value unauthorized' }, { status: 401 }));
+
+    const { runKnotA2aControl } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    expect(await runKnotA2aControl(workspace, true)).toBe(false);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('reporting the bound Knot workspace'));
+    expect(vi.mocked(log.warn)).not.toHaveBeenCalledWith(expect.stringContaining('sk-secret-value'));
+  });
 });
 
 describe('local-agent: Hermes A2A Gateway control', () => {

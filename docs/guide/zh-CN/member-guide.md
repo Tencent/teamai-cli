@@ -42,7 +42,7 @@ teamai init --http https://your-team-host/api --agent workbuddy --token <new-key
 
 然后把要同步的工作区纳入管理：在每个工作区里跑一次 `teamai bind-project`。绑定 ClawPro 项目是可选的，不绑定就加 `--skip`（以后不再提示）。同一个仓库的 worktree 会继承主检出的选择。没跑过这条命令的工作区，HTTP Agent 不会上报也不会同步，每个会话会提示一次；已纳管但还没绑定项目的工作区，每个新会话（以及隔了一段时间后）都会再提示，直到绑定或选择不绑定；在脚本等非交互环境里跑 `teamai bind-project` 会直接列出账号下的项目，供脚本执行者展示给用户。
 
-在 Linux 上接入 Knot A2A 设备时，用 `teamai init --http <endpoint> --agent knot --token <agent-access-token>` 纳管。在 Bot 获准使用的工作区运行 `teamai bind-project --agent knot --project-id <id>`。Knot 要求明确指定项目 ID，并绑定当前目录。
+在 Linux 上接入 Knot A2A 设备时，用 `teamai init --http <endpoint> --agent knot --token <agent-access-token>` 纳管。在 Bot 获准使用的工作区运行 `teamai bind-project --agent knot` 查看可用项目，再用 `teamai bind-project --agent knot --project-id <id>` 绑定当前目录（可用 `--unbind` 解绑并撤权）。
 
 用同一个地址和 key 再运行一次，会保留它们。换到另一个地址或 key 需要 `--force`，不加时什么都不会改：
 
