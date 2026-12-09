@@ -111,6 +111,21 @@ describe('tag subscription commands', () => {
     expect(saveStateForScope).not.toHaveBeenCalled();
   });
 
+  it('trims surrounding space so a padded tag subscribes and unsubscribes the tag itself', async () => {
+    await tagsSubscribe([' backend '], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({ subscribedTags: ['backend'] }));
+    expect(log.success).toHaveBeenCalledWith('Subscribed to: backend');
+
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, subscribedTags: ['backend'] },
+      teamConfig: {} as never,
+    });
+    await tagsUnsubscribe(['backend  '], {});
+
+    expect(saveLocalConfig).toHaveBeenLastCalledWith(expect.objectContaining({ subscribedTags: undefined }));
+  });
+
   it('previews subscribe under --dry-run without writing config or state', async () => {
     await tagsSubscribe(['testing'], { dryRun: true });
 
@@ -197,6 +212,48 @@ describe('tag command refusals', () => {
 
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('at least one tag to remove'));
     expect(process.exitCode).toBe(1);
+  });
+
+  it.each([
+    ['subscribe', () => tagsSubscribe(['backend', '   '], {})],
+    ['unsubscribe', () => tagsUnsubscribe([''], {})],
+    ['add', () => tagsAdd('skills', 'deploy', ['backend', ' '], {})],
+    ['remove', () => tagsRemove('skills', 'deploy', ['\t'], {})],
+  ])('refuses a blank tag in %s and writes nothing', async (_command, run) => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - backend\nrules: {}\n');
+
+    await run();
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('blank'));
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(tagsPath, 'utf8')).toBe('skills:\n  deploy:\n    - backend\nrules: {}\n');
+    expect(saveLocalConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['add', () => tagsAdd('skills', '   ', ['infra'], {})],
+    ['remove', () => tagsRemove('skills', ' ', ['backend'], {})],
+  ])('refuses a blank resource name in %s and writes nothing', async (_command, run) => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - backend\nrules: {}\n');
+
+    await run();
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('blank'));
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(tagsPath, 'utf8')).toBe('skills:\n  deploy:\n    - backend\nrules: {}\n');
+  });
+
+  it('trims the resource name and tags before writing tags.yaml', async () => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - backend\nrules: {}\n');
+
+    await tagsAdd('skills', ' deploy ', [' infra '], {});
+    await tagsRemove('skills', 'deploy ', [' backend'], {});
+
+    expect(process.exitCode).toBeUndefined();
+    expect(readFileSync(tagsPath, 'utf8')).toMatch(/skills:\n {2}deploy:\n {4}- infra\n/);
   });
 
   it('exits 1 when remove finds no tags.yaml', async () => {

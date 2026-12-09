@@ -49,6 +49,36 @@ async function saveTagsScopeConfig(localConfig: LocalConfig): Promise<void> {
 }
 
 /**
+ * Trim each tag; null (after logging the refusal) when one is blank, since a
+ * blank tag matches no resource yet would be stored as if it named one (#2058).
+ */
+function trimTags(tags: string[]): string[] | null {
+    const trimmed = tags.map((tag) => tag.trim());
+
+    if (trimmed.some((tag) => tag === '')) {
+        log.error('A tag cannot be blank. Nothing was changed.');
+        process.exitCode = 1;
+
+        return null;
+    }
+
+    return trimmed;
+}
+
+function trimResourceName(resourceType: 'skills' | 'rules', name: string): string | null {
+    const trimmed = name.trim();
+
+    if (trimmed === '') {
+        log.error(`The ${resourceType === 'skills' ? 'skill' : 'rule'} name cannot be blank. Nothing was changed.`);
+        process.exitCode = 1;
+
+        return null;
+    }
+
+    return trimmed;
+}
+
+/**
  * List all available tags from the team repo's tags.yaml.
  * Shows tag name, skill count, and rule count.
  */
@@ -116,13 +146,17 @@ export async function tagsList(): Promise<void> {
 /**
  * Subscribe to one or more tags.
  */
-export async function tagsSubscribe(tags: string[], options: GlobalOptions): Promise<void> {
-    if (tags.length === 0) {
+export async function tagsSubscribe(rawTags: string[], options: GlobalOptions): Promise<void> {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag. Example: teamai tags subscribe hai gpu');
         process.exitCode = 1;
 
         return;
     }
+
+    const tags = trimTags(rawTags);
+
+    if (!tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const existing = new Set(localConfig.subscribedTags ?? []);
@@ -161,13 +195,17 @@ export async function tagsSubscribe(tags: string[], options: GlobalOptions): Pro
 /**
  * Unsubscribe from one or more tags.
  */
-export async function tagsUnsubscribe(tags: string[], options: GlobalOptions): Promise<void> {
-    if (tags.length === 0) {
+export async function tagsUnsubscribe(rawTags: string[], options: GlobalOptions): Promise<void> {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag. Example: teamai tags unsubscribe hai');
         process.exitCode = 1;
 
         return;
     }
+
+    const tags = trimTags(rawTags);
+
+    if (!tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const existing = new Set(localConfig.subscribedTags ?? []);
@@ -209,16 +247,21 @@ export async function tagsUnsubscribe(tags: string[], options: GlobalOptions): P
  */
 export async function tagsAdd(
     resourceType: 'skills' | 'rules',
-    name: string,
-    tags: string[],
+    rawName: string,
+    rawTags: string[],
     options: GlobalOptions,
 ): Promise<void> {
-    if (tags.length === 0) {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag. Example: teamai tags add skills hai-deploy hai infra');
         process.exitCode = 1;
 
         return;
     }
+
+    const name = trimResourceName(resourceType, rawName);
+    const tags = name === null ? null : trimTags(rawTags);
+
+    if (name === null || !tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const repoPath = localConfig.repo.localPath;
@@ -263,16 +306,21 @@ export async function tagsAdd(
  */
 export async function tagsRemove(
     resourceType: 'skills' | 'rules',
-    name: string,
-    tags: string[],
+    rawName: string,
+    rawTags: string[],
     options: GlobalOptions,
 ): Promise<void> {
-    if (tags.length === 0) {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag to remove.');
         process.exitCode = 1;
 
         return;
     }
+
+    const name = trimResourceName(resourceType, rawName);
+    const tags = name === null ? null : trimTags(rawTags);
+
+    if (name === null || !tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const repoPath = localConfig.repo.localPath;
