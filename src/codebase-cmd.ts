@@ -135,6 +135,18 @@ export async function codebaseCmd(opts: CodebaseCmdOptions): Promise<void> {
     }
 
     if (!opts.lint && !opts.reconcile && !opts.deepEnrich) {
+        // `--json`, a non-default `--severity`, `--output` and `--project` all
+        // shape what a mode reports. Named without a mode they would be dropped
+        // by the usage page below, so a CI consumer reading `teamai codebase
+        // --json` would get a human page on stdout and a success exit code.
+        // Refuse them explicitly instead of silently discarding them (#2220).
+        if (opts.json === true || (opts.severity !== undefined && opts.severity !== 'info') || opts.output !== undefined || opts.project !== undefined) {
+            log.error('invalid_arguments: --json, --severity, --output and --project shape what a mode reports. Pass one with --lint, --reconcile, --deep-enrich or --status.');
+            process.exitCode = 1;
+
+            return;
+        }
+
         console.log('teamai codebase — team codebase knowledge management');
         console.log('');
         console.log('Usage:');
