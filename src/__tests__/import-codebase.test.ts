@@ -112,6 +112,29 @@ describe('importCodebase: the extraction every import source shares', () => {
     expect(pages.join('\n')).toContain('greet');
   });
 
+  it('refreshes the evidence when an edit imported from the working tree is undone', async () => {
+    const repo = await makeRepo(root, 'svc', 'export function committedGreeting() {}\n');
+    const slug = 'github__acme__svc';
+    await fs.writeFile(path.join(repo, 'src', 'main.ts'), 'export function draftGreeting() {}\n');
+    await run(repo, slug);
+    const cache = path.join(wikiRoot, 'evidence', 'code', slug, '.indices', 'facts-cache.json');
+    expect(await fs.readFile(cache, 'utf8')).toContain('draftGreeting');
+
+    git(repo, 'restore', '--', 'src/main.ts');
+    expect(await run(repo, slug, true)).toBe(true);
+    const facts = await fs.readFile(cache, 'utf8');
+    expect(facts).toContain('committedGreeting');
+    expect(facts).not.toContain('draftGreeting');
+    expect(await run(repo, slug, true)).toBe(false);
+  });
+
+  it('keeps the commit baseline for a cached clone with only the import sync marker', async () => {
+    const repo = await makeRepo(root, 'svc', 'export function greet() {}\n');
+    await fs.writeFile(path.join(repo, 'LAST_SYNC'), 'previous sync\n');
+    await run(repo, 'github__acme__svc');
+    expect((await fs.readJson(path.join(wikiRoot, 'source-manifest.json'))).cleanCheckout).toBe(true);
+  });
+
   it('publishes the shared root manifest for parallel batch imports without racing', async () => {
     const names = ['svc-1', 'svc-2', 'svc-3', 'svc-4'];
     const repos = await Promise.all(

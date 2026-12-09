@@ -147,7 +147,7 @@ describe('import --from-repo --dry-run (#900 C3)', () => {
     fs.writeFileSync(path.join(cacheDir, 'LAST_SYNC'), `${sha}\n2026-01-01T00:00:00.000Z\n`);
     const evidence = path.join(teamRepo, 'teamwiki', 'evidence', 'code', 'git__acme__widget');
     fs.mkdirSync(evidence, { recursive: true });
-    fs.writeFileSync(path.join(evidence, 'source-manifest.json'), JSON.stringify({ project: 'git__acme__widget', headSha: sha, files: [] }));
+    fs.writeFileSync(path.join(evidence, 'source-manifest.json'), JSON.stringify({ project: 'git__acme__widget', headSha: sha, cleanCheckout: true, files: [] }));
   }
 
   it('does not clone a repo that has no cache yet', async () => {

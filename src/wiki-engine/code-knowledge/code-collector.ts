@@ -44,6 +44,7 @@ const IngestedMrSchema = z.looseObject({ url: z.string(), headSha: z.string().op
 export const SourceManifestSchema = z.object({
   version: z.number().optional().catch(undefined),
   headSha: z.string().optional().catch(undefined),
+  cleanCheckout: z.boolean().optional().catch(undefined),
   project: z.unknown().optional(),
   repoUrl: z.string().optional().catch(undefined),
   repoIdentity: z.string().optional().catch(undefined),
@@ -221,15 +222,18 @@ export async function gitCommit(root: string): Promise<string | undefined> {
 }
 
 /**
- * Report whether the git working tree at root is clean (no staged, unstaged,
- * or untracked changes). Returns false when git is unavailable, so callers
+ * Report whether the git working tree is clean for extraction.
+ * Returns false when git is unavailable, so callers
  * treat "unknown" as dirty and fall back to a full scan.
  */
 export async function isWorkingTreeClean(root: string): Promise<boolean> {
   try {
-    const { stdout } = await execFileAsync("git", ["-C", root, "status", "--porcelain"], GIT_EXEC_OPTIONS);
+    const { stdout } = await execFileAsync("git", ["-C", root, "status", "--porcelain", "--untracked-files=normal"], GIT_EXEC_OPTIONS);
+    const status = stdout.trimEnd();
 
-    return stdout.trim().length === 0;
+    // A cached --from-repo checkout carries this untracked sync marker.
+    // It is never collected as source and survives a fetch of the next commit.
+    return status === "" || status === "?? LAST_SYNC";
   } catch {
     return false;
   }

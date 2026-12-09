@@ -252,7 +252,7 @@ export interface RepoFetchOptions {
     incremental?: boolean;
 }
 
-/** The head commit of `evidenceDest`'s published source-manifest.json, when it names one. */
+/** A published commit can skip extraction only when the evidence came from a clean checkout. */
 async function publishedHead(evidenceDest: string | undefined): Promise<string | undefined> {
     if (!evidenceDest) return undefined;
 
@@ -260,7 +260,7 @@ async function publishedHead(evidenceDest: string | undefined): Promise<string |
         .then((text) => SourceManifestSchema.safeParse(JSON.parse(text)).data)
         .catch(() => undefined);
 
-    return manifest && !hasOutdatedLanguages(manifest) ? manifest.headSha : undefined;
+    return manifest?.cleanCheckout && !hasOutdatedLanguages(manifest) ? manifest.headSha : undefined;
 }
 
 /**

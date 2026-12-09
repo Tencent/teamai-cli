@@ -490,6 +490,29 @@ export async function writeWorkspaceRoot(dataHome: string, root: string): Promis
   await writeFileAtomic(file, root);
 }
 
+/**
+ * The checkout every `<dataHome>/workspaces/<id>/root` names: each scope
+ * registered in this data home, one per checkout (#15). Only directories named
+ * like a workspace id are read, as in staleWorkspaces, and a record that names
+ * nothing is skipped.
+ */
+export async function registeredWorkspaceRoots(dataHome: string): Promise<string[]> {
+  const workspaces = path.join(dataHome, 'workspaces');
+  let entries: fs.Dirent[];
+
+  try {
+    entries = await fs.promises.readdir(workspaces, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const roots = await Promise.all(entries
+    .filter((entry) => entry.isDirectory() && /^[0-9a-f]{12}$/.test(entry.name))
+    .map((entry) => readFileSafe(path.join(workspaces, entry.name, WORKSPACE_ROOT_FILE))));
+
+  return [...new Set(roots.filter((root): root is string => !!root && path.isAbsolute(root)))];
+}
+
 /** A `<dataHome>/workspaces/<id>/` of a checkout that no longer exists, and the checkout its `root` file names. */
 export interface StaleWorkspace {
   readonly dir: string;
