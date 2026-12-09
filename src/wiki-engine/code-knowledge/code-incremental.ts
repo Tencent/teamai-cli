@@ -19,6 +19,7 @@ export async function detectCodeIncrementalChanges(
   project: string,
   maxFiles?: number,
   sourceSubdir?: string,
+  cleanCheckout?: boolean,
 ): Promise<CodeIncrementalChange> {
   const previous = (await exists(manifestPath))
     ? SourceManifestSchema.parse(JSON.parse(await readRegularFile(manifestPath, "utf8")))
@@ -31,12 +32,10 @@ export async function detectCodeIncrementalChanges(
   // no changes and keep them absent. The sha256 path below spots them.
   const manifestIsCurrent = previous.version === CODE_COLLECTION_VERSION;
 
-  // Git incremental path: only when both commits are known, the manifest
-  // comes from this collector version, AND the working tree is clean. A
-  // dirty tree has uncommitted/untracked changes that a commit-to-commit
-  // diff cannot see, so we fall back to the full sha256 scan (which reads
-  // the working tree) to avoid silent staleness.
-  if (oldSha && newSha && manifestIsCurrent && (await isWorkingTreeClean(root))) {
+  // Both snapshots must match their commits. An edit imported before a
+  // restore is invisible to git diff even when the checkout is clean now.
+  // Older manifests do not record this, so compare their file hashes.
+  if (oldSha && newSha && manifestIsCurrent && previous.cleanCheckout && (cleanCheckout ?? await isWorkingTreeClean(root))) {
     const gitChanges = await gitDiffNameStatus(root, oldSha, newSha);
 
     if (gitChanges !== null) {
