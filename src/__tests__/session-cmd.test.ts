@@ -1708,6 +1708,18 @@ describe('session rollback', () => {
     expect(errored.join('\n')).toContain('single path segment');
     expect(fs.existsSync(outside)).toBe(true);
   });
+
+  it('exits non-zero when the adapter confirms the session does not exist', async () => {
+    mocks.adaptersByPlatform['claude-code'] = {
+      platform: 'claude-code',
+      deleteSession: vi.fn(async () => false),
+    };
+
+    await runSession('rollback', '11111111-2222-4333-8444-555555555555', '--platform', 'claude-code');
+
+    expect(process.exitCode).toBe(1);
+    expect(out.join('\n')).toContain('Session not found');
+  });
 });
 
 describe('claude-code readSession: message order', () => {
