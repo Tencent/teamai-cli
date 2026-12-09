@@ -48,6 +48,7 @@ describe('teamai ci write: the teamwiki update goes through teamai import', () =
   let tmpDir: string;
   let source: string;
   let learnings: string;
+  let originalExitCode: number | string | undefined;
 
   const git = (...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd: source, stdio: 'ignore' });
@@ -56,6 +57,8 @@ describe('teamai ci write: the teamwiki update goes through teamai import', () =
   const flags = (url: string, teamRepo: string, preview = false) => ({ url, learnings, teamRepo, individual: 'false', preview: String(preview) });
 
   beforeEach(async () => {
+    originalExitCode = process.exitCode;
+    process.exitCode = undefined;
     tmpDir = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-ci-import-'));
     // The merged checkout CI runs in: its last commit changed a source file.
     source = path.join(tmpDir, 'checkout');
@@ -80,6 +83,7 @@ describe('teamai ci write: the teamwiki update goes through teamai import', () =
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    process.exitCode = originalExitCode;
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     await fse.remove(tmpDir);
@@ -113,6 +117,17 @@ describe('teamai ci write: the teamwiki update goes through teamai import', () =
 
     expect(mockStartImport).toHaveBeenCalled();
     expect(mockPushRepoDirectly).toHaveBeenCalledWith(teamRepo, expect.any(String), [`learnings/${TODAY}-Test-Learning.md`]);
+  });
+
+  it('sets a failing process status when the team repo push fails but keeps the learning locally', async () => {
+    mockPushRepoDirectly.mockRejectedValue(new Error('remote rejected'));
+    const teamRepo = path.join(tmpDir, 'team-repo');
+    await fse.ensureDir(teamRepo);
+
+    await CiExtractMr.write(flags('https://github.com/org/repo/pull/7', teamRepo));
+
+    expect(process.exitCode).toBe(1);
+    expect(await fse.readFile(path.join(teamRepo, 'learnings', `${TODAY}-Test-Learning.md`), 'utf8')).toBe('---\ntitle: Test Learning\n---\nContent');
   });
 
   it('updates the teamwiki for a merge that only deletes a source file', async () => {
