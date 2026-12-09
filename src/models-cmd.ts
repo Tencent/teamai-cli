@@ -682,7 +682,13 @@ export async function modelsSwitch(reference: string | undefined, options: Switc
   }
 
   const resolved = resolveProfile(ref, values, options.model);
-  const explicit = collectAgents(options.agent ?? []);
+  const agentArg = options.agent ?? [];
+  const explicit = collectAgents(agentArg);
+
+  if (agentArg.length > 0 && explicit.length === 0) {
+    throw new Error(`--agent names no agent. Leave it out, or pass one of ${ALL_MODEL_AGENTS.join(', ')}.`);
+  }
+
   const agents = explicit.length > 0 ? explicit : profileAgents(ref.profile);
   printResults(await switchModelProfile(resolved, agents, { dryRun: options.dryRun }), explicit.length > 0);
 }
@@ -690,7 +696,13 @@ export async function modelsSwitch(reference: string | undefined, options: Switc
 export async function modelsRestore(options: SwitchOptions): Promise<void> {
   // A name no shipped agent has may be a tool instance, which only the team config, loaded here, defines.
   if ((options.agent ?? []).flatMap(splitList).some((value) => !ModelAgentSchema.safeParse(value).success)) await autoDetectInit(undefined, { dryRun: options.dryRun }).catch(() => undefined);
-  const explicit = collectAgents(options.agent ?? []);
+  const agentArg = options.agent ?? [];
+  const explicit = collectAgents(agentArg);
+
+  if (agentArg.length > 0 && explicit.length === 0) {
+    throw new Error(`--agent names no agent. Leave it out, or pass one of ${ALL_MODEL_AGENTS.join(', ')}.`);
+  }
+
   const results = await restoreModelProfiles(explicit.length > 0 ? explicit : ALL_MODEL_AGENTS, { dryRun: options.dryRun });
   const shown = explicit.length > 0 ? results : results.filter((result) => result.status !== 'unchanged');
 

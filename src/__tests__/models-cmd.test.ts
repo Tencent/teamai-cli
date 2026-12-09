@@ -196,6 +196,13 @@ describe('models commands', () => {
     expect(await fse.readJson(path.join(home, '.claude', 'settings.json'))).toEqual({});
   });
 
+  it('refuses a --agent that names no agent instead of widening to every agent', async () => {
+    await addMine();
+    await expect(modelsSwitch('mine', { agent: [''] })).rejects.toThrow('--agent names no agent');
+    await expect(modelsSwitch('mine', { agent: [','] })).rejects.toThrow('--agent names no agent');
+    await expect(modelsRestore({ agent: [' '] })).rejects.toThrow('--agent names no agent');
+  });
+
   it('asks for a missing key instead of failing only when interactive', async () => {
     await addMine();
     await fse.writeJson(getLocalValuesPath(), {});
