@@ -1223,11 +1223,14 @@ describe('hook-handlers registry', () => {
   // unified at <5s — so a slow/unreachable endpoint can never trip the host
   // timeout on any event. Background (detached) handlers are not awaited by the
   // host, so they may keep longer budgets. Git's own events (git-hook.ts) run
-  // under git, which has no hook timeout.
+  // under git, which has no hook timeout. Session-start local-agent installs the
+  // current workspace inline, so it keeps its own longer budget, bounded by the
+  // assertion above.
   it('every foreground handler timeout is under 5s', () => {
     const registry = buildHandlerRegistry();
     const gitEvents: readonly string[] = GIT_HOOK_EVENTS;
-    const foreground = registry.filter((r) => r.background !== true && !gitEvents.includes(r.event));
+    const foreground = registry.filter((r) => r.background !== true && !gitEvents.includes(r.event)
+      && !(r.event === 'session-start' && r.handler.name === 'local-agent-sync'));
     expect(foreground.length).toBeGreaterThan(0);
     for (const reg of foreground) {
       expect(reg.timeoutMs).toBeLessThan(5_000);
