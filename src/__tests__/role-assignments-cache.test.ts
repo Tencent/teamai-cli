@@ -106,6 +106,9 @@ describe('role assignments cached by the fetched commit', () => {
     sandbox = mkdtempSync(path.join(os.tmpdir(), 'teamai-roles-cache-'));
     process.env.HOME = sandbox;
     vi.stubEnv('USERPROFILE', sandbox);
+    // Hermes resolves its skills under LOCALAPPDATA, not HOME; isolate it so a
+    // machine that has run teamai before does not leak its real hermes skills.
+    vi.stubEnv('LOCALAPPDATA', path.join(sandbox, 'AppData', 'Local'));
     // Inside the profile, as Windows' default %LOCALAPPDATA%\Temp is.
     useTmp(path.join(sandbox, 'AppData', 'Local', 'Temp'));
     upstream = path.join(sandbox, 'upstream');
@@ -313,6 +316,9 @@ describe('what a delivered team revision names, kept for later processes', () =>
     sandbox = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'teamai-delivered-rev-cache-')));
     process.env.HOME = sandbox;
     vi.stubEnv('USERPROFILE', sandbox);
+    // Hermes resolves its skills under LOCALAPPDATA, not HOME; isolate it so a
+    // machine that has run teamai before does not leak its real hermes skills.
+    vi.stubEnv('LOCALAPPDATA', path.join(sandbox, 'AppData', 'Local'));
     useTmp(path.join(sandbox, 'AppData', 'Local', 'Temp'));
     upstream = path.join(sandbox, 'upstream');
     clone = path.join(sandbox, 'clone');
