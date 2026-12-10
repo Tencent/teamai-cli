@@ -205,6 +205,16 @@ describe('init --agent validates ids against built-in and team agents', () => {
 
     expect(result.code, result.output).toBe(0);
     expect((YAML.parse(fs.readFileSync(configPath(fixture.home), 'utf8')) as { enabledAgents?: string[] }).enabledAgents).toEqual(ids);
+    expect(result.output).toContain('teamai pull delivers nothing to "gemini"');
+  });
+
+  it('warns that pull delivers nothing to a known agent teamai.yaml gives no toolPaths, and not once it does', () => {
+    const bare = initTeam(newTeamRepo('undelivered-agent'), 'claude,gemini');
+    const declared = initTeam(newTeamRepo('declared-agent', { gemini: { skills: '.gemini/skills' } }), 'claude,gemini');
+
+    expect([bare.code, declared.code], bare.output + declared.output).toEqual([0, 0]);
+    expect(bare.output).toContain('teamai pull delivers nothing to "gemini": it is not a tool teamai ships, and teamai.yaml\'s toolPaths does not name it. Add toolPaths.gemini to teamai.yaml in the team repo to deliver to it.');
+    expect(declared.output).not.toContain('delivers nothing');
   });
 
   it('warns and continues for an unchecked custom id in HTTP mode', () => {
