@@ -135,7 +135,7 @@ export interface TaskView {
 }
 
 /** What two arms of the current version differ in: exactly one of these, so the difference has one cause. */
-export const ARM_DIMENSIONS = ['team', 'tool', 'model', 'workflow', 'role'] as const;
+export const ARM_DIMENSIONS = ['team', 'tool', 'model', 'workflow', 'role', 'recall'] as const;
 
 export type ArmDimension = (typeof ARM_DIMENSIONS)[number];
 
@@ -324,13 +324,13 @@ function beats(left: PassRate, right: PassRate): boolean {
 }
 
 /** An arm's identity across runs. The role joins it only when set, so an arm without one keeps the key it had before roles. */
-export function armKey({ name, tool, model, effort, team, workflow, role }: Pick<Arm, 'name' | 'tool' | 'model' | 'effort' | 'team' | 'workflow' | 'role'>): string {
-  return JSON.stringify([name, tool, model ?? null, effort ?? null, teamChoiceOf(team), workflow?.name ?? null, ...(role !== undefined ? [role] : [])]);
+export function armKey({ name, tool, model, effort, team, workflow, role, recall }: Pick<Arm, 'name' | 'tool' | 'model' | 'effort' | 'team' | 'workflow' | 'role' | 'recall'>): string {
+  return JSON.stringify([name, tool, model ?? null, effort ?? null, teamChoiceOf(team), workflow?.name ?? null, ...(role !== undefined ? [role] : []), ...(recall === true ? [true] : [])]);
 }
 
 /** A configuration whatever its team, for the team changes chart; the role joins it only when set, as in `armKey`. */
-function configKey({ tool, model, effort, workflow, role }: Pick<Arm, 'tool' | 'model' | 'effort' | 'workflow' | 'role'>): string {
-  return JSON.stringify([tool, model ?? null, effort ?? null, workflow?.name ?? null, ...(role !== undefined ? [role] : [])]);
+function configKey({ tool, model, effort, workflow, role, recall }: Pick<Arm, 'tool' | 'model' | 'effort' | 'workflow' | 'role' | 'recall'>): string {
+  return JSON.stringify([tool, model ?? null, effort ?? null, workflow?.name ?? null, ...(role !== undefined ? [role] : []), ...(recall === true ? [true] : [])]);
 }
 
 /** What the suite asked of an arm's team, without the commit start resolved it to. */
@@ -509,6 +509,7 @@ function dimensionOf(left: Arm, right: Arm): ArmDimension | undefined {
     model: JSON.stringify(requestedModel(left)) !== JSON.stringify(requestedModel(right)),
     workflow: (left.workflow?.name ?? null) !== (right.workflow?.name ?? null),
     role: (left.role ?? null) !== (right.role ?? null),
+    recall: (left.recall ?? false) !== (right.recall ?? false),
   } satisfies Record<ArmDimension, boolean>;
 
   const [only, ...more] = ARM_DIMENSIONS.filter((dimension) => differs[dimension]);
