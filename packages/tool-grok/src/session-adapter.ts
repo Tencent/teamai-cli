@@ -71,8 +71,22 @@ function decodeCwd(name: string): string {
   }
 }
 
-function sameDir(a: string, b: string): boolean {
-  return path.resolve(a) === path.resolve(b);
+async function sameDir(a: string, b: string): Promise<boolean> {
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+
+  if (left === right) return true;
+
+  if (process.platform !== 'win32' || left.toLowerCase() !== right.toLowerCase()) return false;
+
+  // Check the filesystem rather than folding case in case-sensitive Windows directories.
+  try {
+    const [realLeft, realRight] = await Promise.all([fs.realpath(left), fs.realpath(right)]);
+
+    return realLeft === realRight;
+  } catch {
+    return false;
+  }
 }
 
 /** Grok CLI sessions, read from `summary.json` and `updates.jsonl`. */
@@ -101,7 +115,7 @@ export class GrokAdapter extends AgentAdapter {
     for (const encoded of workspaces) {
       const cwd = decodeCwd(encoded);
 
-      if (projectPath !== undefined && !sameDir(cwd, projectPath)) continue;
+      if (projectPath !== undefined && !await sameDir(cwd, projectPath)) continue;
       const workspace = path.join(this.storeDir, encoded);
       let sessions: string[];
 
@@ -135,7 +149,7 @@ export class GrokAdapter extends AgentAdapter {
         const sessionId = body?.info?.id ?? id;
         const recordedCwd = body?.info?.cwd ?? cwd;
 
-        if (projectPath !== undefined && !sameDir(recordedCwd, projectPath)) continue;
+        if (projectPath !== undefined && !await sameDir(recordedCwd, projectPath)) continue;
 
         found.push({
           id: sessionId,
