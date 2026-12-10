@@ -68,6 +68,28 @@ describe('cnbParseRepoInput', () => {
   it('rejects input without an owner', () => {
     expect(() => cnbParseRepoInput('harness')).toThrow(/Invalid CNB repo/);
   });
+
+  it('refuses a URL naming another host instead of silently retargeting it to cnb.cool', () => {
+    // `init --provider cnb <foreign URL>` used to drop the host and clone
+    // cnb.cool/octocat/hello-world — a different real repo — without a word.
+    expect(() => cnbParseRepoInput('https://github.com/octocat/hello-world')).toThrow(
+      /Refusing to parse a repo URL on "github.com" as CNB/,
+    );
+    expect(() => cnbParseRepoInput('git@gitlab.com:acme/repo.git')).toThrow(/Refusing to parse/);
+    expect(() => cnbParseRepoInput('ssh://git@git.woa.com/acme/repo.git')).toThrow(/Refusing to parse/);
+  });
+
+  it('parses an ssh:// URL of its own host without garbage segments', () => {
+    const r = cnbParseRepoInput('ssh://git@cnb.cool/acme/backend/harness.git');
+    expect(r.owner).toBe('acme/backend');
+    expect(r.repo).toBe('harness');
+  });
+
+  it('parses an scp-style URL with a non-git username of its own host', () => {
+    const r = cnbParseRepoInput('dev@cnb.cool:acme/harness.git');
+    expect(r.owner).toBe('acme');
+    expect(r.repo).toBe('harness');
+  });
 });
 
 describe('assertCnbApiOk', () => {
@@ -156,5 +178,32 @@ describe('cnbRepoClone credential persistence', () => {
     mockedSpawnSync.mockReturnValue({ status: 128, stdout: '', stderr: 'Repository not found' });
     const { CnbRepoNotFoundError } = await import('../providers/cnb/cnb-cli.js');
     expect(() => cnbRepoClone('acme/missing', '/tmp/clone')).toThrow(CnbRepoNotFoundError);
+  });
+});
+
+// Runs last on purpose: its `vi.resetModules()` invalidates the static imports
+// this file's earlier describes hold, so it must follow them. CNB_HOST is read
+// once at module load, so the override cases re-import the module per test, the
+// pattern cnb-login-host.test.ts uses throughout.
+describe('cnbParseRepoInput on a self-hosted CNB host', () => {
+  beforeEach(() => {
+    process.env.TEAMAI_CNB_HOST = 'cnb.internal.example.com';
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    delete process.env.TEAMAI_CNB_HOST;
+    vi.resetModules();
+  });
+
+  it('accepts the configured host and still refuses another platform', async () => {
+    const { cnbParseRepoInput: parse, CNB_HOST: host } = await import('../providers/cnb/cnb-cli.js');
+
+    expect(host).toBe('cnb.internal.example.com');
+    const r = parse('https://cnb.internal.example.com/acme/harness.git');
+    expect(`${r.owner}/${r.repo}`).toBe('acme/harness');
+    expect(() => parse('https://github.com/octocat/hello-world')).toThrow(/Refusing to parse/);
+    // Under an override the public platform is just another host.
+    expect(() => parse('https://cnb.cool/acme/harness')).toThrow(/Refusing to parse/);
   });
 });
