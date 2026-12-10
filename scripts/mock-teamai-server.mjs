@@ -150,5 +150,6 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`mock teamai server on http://127.0.0.1:${PORT} (API_KEY=${API_KEY})`);
 
   if (SEED_SYNC_FILE) console.log(`seeded sync from ${SEED_SYNC_FILE}: ${pendingCommands.length} command(s)`);
+
   if (SEED_INSTALL) console.log(`seeded sync install_skill: ${SEED_INSTALL}`);
 });
