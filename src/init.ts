@@ -213,6 +213,7 @@ function settingsReinitKeeps(file: LocalConfig | null, remote: string) {
 import { log, spinner } from '@teamai/shared/log';
 import {
   CLAUDE_TOOL_ID,
+  CODEX_TOOL_ID,
   detectToolRoot,
   isAgentExcluded,
   RELOCATABLE_TOOLS,
@@ -292,7 +293,7 @@ function validateGitInitAgentIds(agentIds: string[], teamTools: readonly string[
 }
 
 function warnAboutUncheckedHttpAgentIds(agentIds: string[]): void {
-  const unknown = unknownAgentIds(agentIds, []);
+  const unknown = unknownAgentIds(agentIds.filter((id) => id !== 'knot'), []);
 
   if (unknown.length === 0) return;
   log.warn(
@@ -406,6 +407,11 @@ async function releasePreviousToolRoots(
       if (tool === CLAUDE_TOOL_ID) {
         const { releaseClaudeModelConfig } = await import('./local-agent.js');
         await releaseClaudeModelConfig(path.dirname(oldSettings));
+      }
+
+      if (tool === CODEX_TOOL_ID) {
+        const { releaseCodexModelConfig } = await import('./local-agent.js');
+        await releaseCodexModelConfig(path.dirname(oldSettings));
       }
     }
 
@@ -958,6 +964,22 @@ export async function initHttp(
   // now, before anything is written (resolving the scope may migrate a config),
   // and only here: by Step 6 the local agent may read back the config this init saved.
   const { assertNoLocalAgentReplacement, initLocalAgentHttp, prepareLocalAgentHttpEndpointReplacement } = await import('./local-agent.js');
+
+  if (requestedAgents.length === 1 && requestedAgents[0] === 'knot') {
+    const token = options.token?.trim() || process.env.TEAMAI_API_TOKEN?.trim();
+
+    if (!token?.startsWith('sk-')) throw new Error('Knot requires a dedicated ClawPro device access token (sk-).');
+
+    if (options.dryRun) {
+      log.info('[dry-run] Would configure the Knot device credentials.');
+
+      return;
+    }
+
+    await initLocalAgentHttp({ endpoint: url, token, filterAgents: ['knot'], force: options.force, replaceToken: options.replaceToken });
+
+    return;
+  }
 
   validateLocalAgentTokenReplacement({ token: options.token, replaceToken: options.replaceToken });
 

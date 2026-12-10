@@ -793,12 +793,20 @@ export async function sourceAddHttp(
 
   const { initLocalAgentHttp } = await import('./local-agent.js');
   const { normalizeAgentList } = await import('./known-agents.js');
-  // Forward --force: without it, replacing an existing HTTP source config is
-  // refused by the local agent, so a stale re-run cannot silently rewire it.
-  // filterAgents stays undefined without --agent: hooks go to every tool, as before.
-  // --agent may name several tools, as it does on init.
   const agents = normalizeAgentList(options.agent);
-  await initLocalAgentHttp({ endpoint: trimmed, token: options.token, force: options.force, replaceToken: options.replaceToken, filterAgents: agents.length > 0 ? agents : undefined });
+  const knotEnrollment = agents.includes('knot');
+  const token = options.token?.trim() || (knotEnrollment ? process.env.TEAMAI_API_TOKEN?.trim() : undefined);
+
+  if (knotEnrollment && (agents.length !== 1 || !token?.startsWith('sk-'))) {
+    log.error('Knot requires its own ClawPro device access token (sk-) and --agent knot.');
+    process.exitCode = 1;
+
+    return;
+  }
+
+  // Preserve the existing replacement behavior for other source types. A Knot
+  // enrollment must opt into replacing an HTTP source on a different site.
+  await initLocalAgentHttp({ endpoint: trimmed, token, force: options.force, replaceToken: options.replaceToken, filterAgents: agents.length > 0 ? agents : undefined });
   log.success(`HTTP source added (${trimmed}).`);
   log.info('It will report/sync on the next AI session in each workspace where `teamai bind-project` ran once (via the hook-dispatch hook already installed).');
 }

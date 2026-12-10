@@ -59,13 +59,13 @@ rule.invalid('rejects a switch case on Codex\'s id', `export const home = (tool:
 
 rule.invalid('rejects a comparison with Codex\'s id in a repository script', `export const shared = (tool: string) => tool === 'codex';`, undefined, { filename: 'scripts/doc-checks/new-check.ts' });
 
-rule.invalid('rejects one comparison more than a file\'s BASE_ID_COMPARISONS count', `export const a = (tool: string) => tool === 'codex' || tool === 'claude';`, undefined, { filename: 'src/init.ts' });
+rule.invalid('rejects one comparison more than a file\'s BASE_ID_COMPARISONS count', `export const a = (tool: string) => tool === 'codex' || tool === 'claude' || tool === CLAUDE_TOOL_ID;`, undefined, { filename: 'src/init.ts' });
 
 rule.invalid('rejects a BASE_ID_COMPARISONS count above what the file holds', 'export const none = 1;', (output) => {
   expect(output).toContain('fewer times than BASE_ID_COMPARISONS allows');
 }, { filename: 'src/init.ts' });
 
-rule.valid('allows a file its BASE_ID_COMPARISONS count', `export const a = (tool: string) => tool === 'codex';`, { filename: 'src/init.ts' });
+rule.valid('allows a file its BASE_ID_COMPARISONS count', `export const a = (tool: string) => tool === 'codex' || tool === CLAUDE_TOOL_ID;`, { filename: 'src/init.ts' });
 
 rule.valid('allows a comparison of the tool an instance extends, and of another tool\'s id', `import { baseToolOf } from './tool-registry.js';
 export const a = (tool: string) => baseToolOf(tool) === 'codex' || tool === 'cursor';`, { filename: 'src/new-area/reader.ts' });
