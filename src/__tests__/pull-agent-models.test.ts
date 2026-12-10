@@ -71,6 +71,9 @@ vi.mock('../update.js', () => ({
   acquireLock: vi.fn().mockResolvedValue(true),
   releaseLock: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock('../claude-settings-env-reconcile.js', () => ({
+  reconcileClaudeSettingsEnvLocked: vi.fn().mockResolvedValue([]),
+}));
 
 import { pull } from '../pull.js';
 import { detectProjectConfig, loadLocalConfigForScope, loadStateForScope, loadTeamConfig, saveStateForScope } from '../config.js';
