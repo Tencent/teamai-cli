@@ -293,7 +293,7 @@ function validateGitInitAgentIds(agentIds: string[], teamTools: readonly string[
 }
 
 function warnAboutUncheckedHttpAgentIds(agentIds: string[]): void {
-  const unknown = unknownAgentIds(agentIds, []);
+  const unknown = unknownAgentIds(agentIds.filter((id) => id !== 'knot'), []);
 
   if (unknown.length === 0) return;
   log.warn(
@@ -964,6 +964,22 @@ export async function initHttp(
   // now, before anything is written (resolving the scope may migrate a config),
   // and only here: by Step 6 the local agent may read back the config this init saved.
   const { assertNoLocalAgentReplacement, initLocalAgentHttp, prepareLocalAgentHttpEndpointReplacement } = await import('./local-agent.js');
+
+  if (requestedAgents.length === 1 && requestedAgents[0] === 'knot') {
+    const token = options.token?.trim() || process.env.TEAMAI_API_TOKEN?.trim();
+
+    if (!token?.startsWith('sk-')) throw new Error('Knot requires a dedicated ClawPro device access token (sk-).');
+
+    if (options.dryRun) {
+      log.info('[dry-run] Would configure the Knot device credentials.');
+
+      return;
+    }
+
+    await initLocalAgentHttp({ endpoint: url, token, filterAgents: ['knot'], force: options.force, replaceToken: options.replaceToken });
+
+    return;
+  }
 
   validateLocalAgentTokenReplacement({ token: options.token, replaceToken: options.replaceToken });
 

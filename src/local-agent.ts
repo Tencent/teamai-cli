@@ -6,10 +6,11 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { promisify } from 'node:util';
 import fse from 'fs-extra';
-import { copyRegularFile, copyRegularTree, openRegularFile, readRegularFile, readRegularFileSync } from '@teamai/shared/regular-file';
+import { copyRegularFile, copyRegularTree, openRegularFile, openRegularFileNoLink, readRegularFile, readRegularFileSync } from '@teamai/shared/regular-file';
 import { z } from 'zod';
 import { log } from '@teamai/shared/log';
 import { detachChild, probeBinary } from '@teamai/shared/exec';
+import { identityOf, isSameProcess, ProcessIdentitySchema, signalPid } from '@teamai/shared/process-group';
 import { parseFrontmatter } from './utils/frontmatter.js';
 import {
   ensureDir,
@@ -268,6 +269,9 @@ export interface LocalAgentConfig {
   userGroupId?: number;
   userGroupName?: string;
   workspaceBindings: Record<string, WorkspaceBinding>;
+  /** Knot keeps its device runtime and project binding separate from other tools. */
+  knotRuntime?: KnotA2aRuntime;
+  knotWorkspaceBinding?: { workspace: string; projectId: number };
   /**
    * Optional per-endpoint path overrides. Maps a logical route name to a custom
    * path so a backend that does not use the default `/api/local-agent/*` layout
@@ -557,6 +561,7 @@ interface LocalAgentContext {
   tool?: string;
   status?: string;
   event?: DashboardEvent;
+  knotAgentId?: string;
 }
 
 function getTeamaiHomePath(): string {
@@ -712,7 +717,11 @@ function resolveLocalAgentId(context: LocalAgentContext): string {
   if (envOverride) return envOverride;
   const agentType = context.tool ?? 'workbuddy';
 
-  return deriveLocalAgentId(agentType, getMachineId(), resolveAgentInstallPath(agentType));
+  const installPath = agentType === 'knot' && context.knotAgentId
+    ? path.join(resolveAgentInstallPath(agentType), context.knotAgentId)
+    : resolveAgentInstallPath(agentType);
+
+  return deriveLocalAgentId(agentType, getMachineId(), installPath);
 }
 
 /**
@@ -1043,6 +1052,13 @@ const TextMapSchema = z.record(z.string(), JsonValueSchema).transform((map) => O
     return text.success ? [[key, text.data]] : [];
   })));
 
+const A2aRuntimePathSchema = z.string().max(512).refine((value) => path.isAbsolute(value) && !/[\0\r\n]/.test(value));
+
+const KnotA2aRuntimeSchema = z.strictObject({
+  agentId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  workspace: A2aRuntimePathSchema,
+});
+
 /**
  * config.json as teamai reads it. A person edits it too (`routes` is set by
  * hand only), so a field of another type reads as absent and a map entry that
@@ -1057,6 +1073,8 @@ const StoredLocalAgentConfigSchema = z.looseObject({
   localAgentId: OptionalText,
   createdAt: OptionalText,
   workspaceBindings: z.record(z.string(), JsonValueSchema).catch({}),
+  knotRuntime: KnotA2aRuntimeSchema.optional().catch(undefined),
+  knotWorkspaceBinding: z.object({ workspace: z.string(), projectId: z.number().int().positive() }).optional().catch(undefined),
   userGroupId: z.number().optional().catch(undefined),
   userGroupName: OptionalText,
   routes: TextMapSchema.optional().catch(undefined),
@@ -1529,9 +1547,15 @@ function a2aEndpointScheme(endpoint: string): 'http' | 'https' | undefined {
   return undefined;
 }
 
-type A2aTool = 'openclaw' | 'hermes';
+type A2aTool = 'openclaw' | 'hermes' | 'knot';
 
 function a2aToken(config: LocalAgentConfig, tool: A2aTool): string | undefined {
+  if (tool === 'knot') {
+    const token = config.agentTokens?.knot;
+
+    return token?.startsWith('sk-') ? token : undefined;
+  }
+
   if (tool === 'hermes' && !config.agentTokens?.hermes && legacyTokenAgent(config) !== 'hermes') return undefined;
 
   const token = tokenForAgent(config, tool);
@@ -1615,6 +1639,16 @@ function authHeaders(token: string | undefined, json = true): HttpHeaders {
   return headers;
 }
 
+class LocalAgentHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'LocalAgentHttpError';
+    this.status = status;
+  }
+}
+
 async function localAgentFetch<T = JsonValue>(
   config: LocalAgentConfig,
   tag: string,
@@ -1656,7 +1690,7 @@ async function localAgentFetch<T = JsonValue>(
       ? String(body.error)
       : text || `${response.status} ${response.statusText}`;
 
-    throw new Error(message);
+    throw new LocalAgentHttpError(response.status, message);
   }
 
   // SAFETY: not checked here. T is the response body the caller names for `route`, as the backend
@@ -1716,9 +1750,10 @@ function redactSecrets(s: string): string {
 export async function execPluginCommand(
   cmd: string,
   timeoutMs: number,
-  a2a?: { deviceToken?: string; hermesRuntime?: HermesA2aRuntime },
+  a2a?: { deviceToken?: string; hermesRuntime?: HermesA2aRuntime; knotRuntime?: KnotA2aRuntime },
 ): Promise<void> {
   const hermesRuntime = a2a?.hermesRuntime;
+  const knotRuntime = a2a?.knotRuntime;
   let hermesEnv: NodeJS.ProcessEnv | undefined;
 
   if (hermesRuntime) {
@@ -1735,13 +1770,19 @@ export async function execPluginCommand(
         TERMINAL_ENV: 'local',
         TERMINAL_CWD: hermesRuntime.workspace,
       }),
+      ...(knotRuntime && {
+        CLAWPRO_A2A_KNOT_APPROVED_BOT_ID: knotRuntime.agentId,
+        TEAMAI_KNOT_AGENT_ID: knotRuntime.agentId,
+        TEAMAI_KNOT_WORKSPACE: knotRuntime.workspace,
+      }),
     } : undefined;
 
     const stdio = ['ignore', 'ignore', a2a ? 'ignore' : 'pipe'] as const;
 
+    // Knot needs the worker's runtime environment, including its knot-cli on PATH.
     const child = process.platform === 'win32'
       ? spawn('cmd', ['/c', cmd], { windowsHide: true, stdio: [...stdio], env })
-      : spawn('bash', ['-lc', cmd], { stdio: [...stdio], env });
+      : spawn('bash', [knotRuntime ? '-c' : '-lc', cmd], { stdio: [...stdio], env });
 
     let stderr = '';
     let settled = false;
@@ -1815,11 +1856,12 @@ const A2A_PLUGIN_PREFIX = 'clawpro-a2a-';
 const A2A_PLUGIN_RETRY_MS = 60_000;
 const A2A_PLUGIN_RUN_TIMEOUT_MS = 180_000;
 const A2aPluginRevisionSchema = z.string().min(1).max(256);
-const A2aRuntimePathSchema = z.string().max(512).refine((value) => path.isAbsolute(value) && !/[\0\r\n]/.test(value));
 const HermesA2aRuntimeSchema = z.strictObject({ profile: A2aRuntimePathSchema, workspace: A2aRuntimePathSchema });
 const HermesA2aOwnerSchema = z.strictObject({ endpoint: z.string(), profile: A2aRuntimePathSchema });
 
 type HermesA2aRuntime = z.infer<typeof HermesA2aRuntimeSchema>;
+
+type KnotA2aRuntime = z.infer<typeof KnotA2aRuntimeSchema>;
 
 /** Only source enrollment and hook installation write this record, while holding the lifecycle lock. */
 async function readHermesA2aOwner() {
@@ -1833,12 +1875,14 @@ async function isHermesA2aOwner(endpoint: string, profile: string): Promise<bool
 }
 
 const A2aPluginRuntimeFields = {
-  instanceId: z.string().regex(/^local-(?:openclaw|hermes)-[a-f0-9]{6}$/),
+  instanceId: z.string().regex(/^local-(?:openclaw|hermes|knot)-[a-f0-9]{6}$/),
   hermesRuntime: HermesA2aRuntimeSchema.optional(),
+  knotRuntime: KnotA2aRuntimeSchema.optional(),
 };
 
-function matchesA2aRuntime({ instanceId, hermesRuntime }: { instanceId: string; hermesRuntime?: HermesA2aRuntime }): boolean {
-  return instanceId.startsWith('local-hermes-') === Boolean(hermesRuntime);
+function matchesA2aRuntime({ instanceId, hermesRuntime, knotRuntime }: z.infer<z.ZodObject<typeof A2aPluginRuntimeFields>>): boolean {
+  return instanceId.startsWith('local-hermes-') === Boolean(hermesRuntime)
+    && instanceId.startsWith('local-knot-') === Boolean(knotRuntime);
 }
 
 const A2aPluginRuntimeSchema = z.strictObject(A2aPluginRuntimeFields).refine(matchesA2aRuntime);
@@ -1853,14 +1897,24 @@ type A2aPluginRuntime = z.infer<typeof A2aPluginRuntimeSchema>;
 
 type A2aPluginRequest = z.infer<typeof A2aPluginRequestSchema>;
 
-type A2aPullState = { observedRevision: string; nextCheckAt: number; hermesRuntime?: HermesA2aRuntime };
+type A2aPullState = { observedRevision: string; nextCheckAt: number; hermesRuntime?: HermesA2aRuntime; knotRuntime?: KnotA2aRuntime };
 
 function sameHermesA2aRuntime(a?: HermesA2aRuntime, b?: HermesA2aRuntime): boolean {
   return a?.profile === b?.profile && a?.workspace === b?.workspace;
 }
 
-function localA2aInstanceId(tool: A2aTool): string {
-  return deriveInstanceId(tool, resolveLocalAgentId({ tool }).toLowerCase());
+function sameKnotA2aRuntime(a?: KnotA2aRuntime, b?: KnotA2aRuntime): boolean {
+  return a?.agentId === b?.agentId && a?.workspace === b?.workspace;
+}
+
+function a2aToolForRuntime(runtime: A2aPluginRuntime): A2aTool {
+  if (runtime.knotRuntime) return 'knot';
+
+  return runtime.hermesRuntime ? 'hermes' : 'openclaw';
+}
+
+function localA2aInstanceId(tool: A2aTool, knotAgentId?: string): string {
+  return deriveInstanceId(tool, resolveLocalAgentId({ tool, knotAgentId }).toLowerCase());
 }
 
 function a2aPluginScope(endpoint: string, instanceId: string): string {
@@ -1875,6 +1929,7 @@ async function a2aPullDue(request: A2aPluginRequest): Promise<boolean> {
   const state = await readJson<A2aPullState>(a2aPullStatePath(request.scope));
 
   return state?.observedRevision !== request.revision || !sameHermesA2aRuntime(state.hermesRuntime, request.hermesRuntime)
+    || !sameKnotA2aRuntime(state.knotRuntime, request.knotRuntime)
     || state.nextCheckAt <= Date.now();
 }
 
@@ -1917,27 +1972,39 @@ async function spawnPluginReconcile(env: Record<string, string>): Promise<void> 
   child.unref();
 }
 
-async function reconcileA2aPlugins(config: LocalAgentConfig, tag: string, request: A2aPluginRequest): Promise<void> {
-  const tool = request.hermesRuntime ? 'hermes' : 'openclaw';
+async function reconcileA2aPlugins(config: LocalAgentConfig, tag: string, request: A2aPluginRequest): Promise<boolean> {
+  const tool = a2aToolForRuntime(request);
   const token = a2aToken(config, tool);
   const scheme = a2aEndpointScheme(config.endpoint);
 
-  if (!token || !scheme || request.scope !== a2aPluginScope(config.endpoint, request.instanceId) || !await a2aPullDue(request)) return;
+  if (!token || !scheme || request.scope !== a2aPluginScope(config.endpoint, request.instanceId)) return false;
+
+  if (!await a2aPullDue(request)) return true;
+
+  if (request.knotRuntime) {
+    const current = config.knotRuntime ?? KnotA2aRuntimeSchema.safeParse({
+      agentId: process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID,
+      workspace: config.knotWorkspaceBinding?.workspace,
+    }).data;
+
+    if (request.knotRuntime.agentId !== current?.agentId || request.knotRuntime.workspace !== current.workspace
+      || request.instanceId !== localA2aInstanceId(tool, request.knotRuntime.agentId)) return false;
+  }
 
   if (request.hermesRuntime) {
     const profile = await canonicalHermesA2aProfile();
 
-    if (!canRunHermesA2aControl(config) || !profile || !await isHermesA2aOwner(config.endpoint, profile)) return;
+    if (!canRunHermesA2aControl(config) || !profile || !await isHermesA2aOwner(config.endpoint, profile)) return false;
     const current = await resolveHermesA2aRuntime(profile, config.workspaceBindings);
 
     if (current?.profile !== request.hermesRuntime.profile || current.workspace !== request.hermesRuntime.workspace
-      || request.instanceId !== localA2aInstanceId(tool)) return;
+      || request.instanceId !== localA2aInstanceId(tool)) return false;
   }
 
   const slug = A2A_PLUGIN_PREFIX + request.scope;
   const statePath = a2aPullStatePath(request.scope);
   const deps = buildReconcileDeps(tag);
-  const runtime: A2aPluginRuntime = { instanceId: request.instanceId, hermesRuntime: request.hermesRuntime };
+  const runtime: A2aPluginRuntime = { instanceId: request.instanceId, hermesRuntime: request.hermesRuntime, knotRuntime: request.knotRuntime };
 
   const scopedDeps: ReconcileDeps = {
     ...deps,
@@ -1953,7 +2020,7 @@ async function reconcileA2aPlugins(config: LocalAgentConfig, tag: string, reques
 
       if (state && !state.a2a) state.a2a = runtime;
     }),
-    execCommand: (command, timeout) => execPluginCommand(command, timeout, { deviceToken: token, hermesRuntime: request.hermesRuntime }),
+    execCommand: (command, timeout) => execPluginCommand(command, timeout, { deviceToken: token, ...runtime }),
     runTimeoutMs: A2A_PLUGIN_RUN_TIMEOUT_MS,
   };
 
@@ -1989,9 +2056,10 @@ async function reconcileA2aPlugins(config: LocalAgentConfig, tag: string, reques
       }
     }
 
-    const installedRuntime = A2aPluginRuntimeSchema.safeParse(previous?.a2a).data?.hermesRuntime;
+    const installedRuntime = A2aPluginRuntimeSchema.safeParse(previous?.a2a).data;
 
-    if (installedRuntime && !sameHermesA2aRuntime(installedRuntime, request.hermesRuntime)) {
+    if (installedRuntime && (!sameHermesA2aRuntime(installedRuntime.hermesRuntime, request.hermesRuntime)
+      || !sameKnotA2aRuntime(installedRuntime.knotRuntime, request.knotRuntime))) {
       await removeA2aPluginsBeforeHandoff(config, slug);
       previous = undefined;
     }
@@ -1999,7 +2067,8 @@ async function reconcileA2aPlugins(config: LocalAgentConfig, tag: string, reques
     // Keep the cleanup command even if the worker is interrupted during first install.
     if (plugin && !previous) {
       await scopedDeps.mutatePlugins((states) => {
-        states[slug] = { slug, ready: false, uninstallCmd: plugin.uninstallCmd };
+        const recovering: LocalAgentPluginState = { slug, ready: false, uninstallCmd: plugin.uninstallCmd, a2a: runtime };
+        states[slug] = recovering;
       });
     }
 
@@ -2020,13 +2089,19 @@ async function reconcileA2aPlugins(config: LocalAgentConfig, tag: string, reques
       observedRevision: request.revision,
       nextCheckAt: Date.now() + (plugin ? A2A_PLUGIN_RETRY_MS : PLUGIN_PULL_INTERVAL_MS),
       hermesRuntime: request.hermesRuntime,
+      knotRuntime: request.knotRuntime,
     });
+
+    return true;
   } catch {
     // Responses and process errors may contain sensitive data.
     deps.log.warn('A2A plugin reconciliation failed and will retry');
     await writeJsonAtomic<A2aPullState>(statePath, {
-      observedRevision: request.revision, nextCheckAt: Date.now() + A2A_PLUGIN_RETRY_MS, hermesRuntime: request.hermesRuntime,
+      observedRevision: request.revision, nextCheckAt: Date.now() + A2A_PLUGIN_RETRY_MS,
+      hermesRuntime: request.hermesRuntime, knotRuntime: request.knotRuntime,
     });
+
+    return false;
   }
 }
 
@@ -3360,6 +3435,325 @@ export async function runOpenClawA2aControl(refreshReport: boolean): Promise<boo
 
 export async function runHermesA2aControl(refreshReport: boolean): Promise<boolean> {
   return runA2aControl('hermes', refreshReport);
+}
+
+function parseKnotSkillDisplayName(content: string, fallback: string): string {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+
+  if (!match) return fallback;
+  const nameLine = match[1]?.match(/^name\s*:\s*(.+)$/m)?.[1]?.trim();
+
+  if (!nameLine) return fallback;
+  const unquoted = nameLine.replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+
+  return unquoted && unquoted.length <= 64 && !/[\0\r\n]/.test(unquoted) ? unquoted : fallback;
+}
+
+export async function scanKnotA2aSkills(workspace: string): Promise<Array<ReportedResource & { content_sha256: string }>> {
+  const root = path.join(workspace, '.agent', 'skills');
+  const maxSkillBytes = 16 * 1024;
+
+  if (await fs.promises.realpath(root).catch(() => null) !== root) return [];
+
+  const skills: Array<ReportedResource & { content_sha256: string }> = [];
+
+  for (const slug of (await listDirs(root)).sort()) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug)) continue;
+    const file = path.join(root, slug, 'SKILL.md');
+    const info = await fs.promises.lstat(file).catch(() => null);
+
+    if (!info?.isFile() || info.size === 0 || await fs.promises.realpath(file).catch(() => null) !== file) continue;
+
+    if (info.size > maxSkillBytes) {
+      log.warn(`Skipping Knot skill "${slug}": SKILL.md (${info.size} bytes) exceeds the ${maxSkillBytes}-byte A2A limit.`);
+      continue;
+    }
+
+    const handle = await openRegularFileNoLink(file).catch(() => null);
+
+    if (!handle) continue;
+    let bytes: Buffer;
+
+    try {
+      const opened = await handle.stat();
+
+      if (opened.dev !== info.dev || opened.ino !== info.ino) continue;
+      const buffer = Buffer.alloc(maxSkillBytes + 1);
+      const { bytesRead } = await handle.read(buffer);
+
+      bytes = buffer.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+
+    if (bytes.length !== info.size) continue;
+    const displayName = parseKnotSkillDisplayName(bytes.toString('utf8'), slug);
+    skills.push({ slug, display_name: displayName, source: 'local', content_sha256: createHash('sha256').update(bytes).digest('hex') });
+  }
+
+  return skills;
+}
+
+type KnotControlOutcome = 'ok' | 'failed' | 'revoked';
+
+async function runKnotA2aControlDetailed(workspacePath: string, refreshReport: boolean, enrollAgentId?: string): Promise<KnotControlOutcome> {
+  const tool = 'knot';
+  const workspace = await fs.promises.realpath(workspacePath).catch(() => undefined);
+
+  if (!await acquireLocalAgentLock(5_000)) {
+    log.warn('Knot A2A control skipped because the local agent lock is busy.');
+
+    return 'failed';
+  }
+
+  let stage = 'checking device enrollment';
+  let pendingReconcile: { config: LocalAgentConfig; tag: string; request: A2aPluginRequest } | undefined;
+  let revokeCleanup: { config: LocalAgentConfig; scope: string } | undefined;
+
+  try {
+    const config = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!config || !canRunA2aControl(config, tool)) throw new Error('Knot requires Linux and its own ClawPro access token.');
+    const binding = config.knotWorkspaceBinding;
+    const legacyAgentId = process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID;
+    const persisted = config.knotRuntime;
+
+    const runtime = KnotA2aRuntimeSchema.safeParse({
+      agentId: enrollAgentId ?? persisted?.agentId ?? legacyAgentId,
+      workspace,
+    }).data;
+
+    const context: LocalAgentContext = { tool, knotAgentId: runtime?.agentId ?? persisted?.agentId };
+    const identity = buildAgentIdentityPayload(context);
+    const tag = localAgentTag(context);
+    const instanceId = deriveInstanceId(tool, identity.local_agent_id.toLowerCase());
+    const scope = a2aPluginScope(config.endpoint, instanceId);
+    revokeCleanup = { config, scope };
+
+    if (enrollAgentId !== undefined && (!refreshReport || !runtime || await isUserHomeDir(runtime.workspace))) {
+      throw new Error('Knot enrollment requires a verified Agent ID and its actual workspace.');
+    }
+
+    if (persisted && (persisted.agentId !== runtime?.agentId || persisted.workspace !== workspace)) {
+      throw new Error('The Knot device is already registered to a different Bot or workspace.');
+    }
+
+    if (enrollAgentId !== undefined && binding && binding.workspace !== workspace) {
+      throw new Error('The Knot device already has a project binding in a different workspace.');
+    }
+
+    const base = { ...identity, host_name: os.hostname(), os: os.platform(), last_status: 'running' };
+
+    const report = async (body: Partial<ReportPayload> & { knot_agent_id?: string }) => {
+      const result = await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
+        method: 'POST', body: JSON.stringify(body), redirect: 'error',
+      }, { tool });
+
+      if (result?.instance_id !== instanceId) throw new Error('Knot A2A report returned a different instance.');
+    };
+
+    if (!runtime || (binding && binding.workspace !== runtime.workspace)) {
+      stage = 'withdrawing the approved workspace';
+
+      try {
+        await report({ ...base, default_workspace: '', knot_agent_id: '' });
+      } finally {
+        await removeA2aPluginsBeforeHandoff(config, A2A_PLUGIN_PREFIX + scope);
+      }
+
+      return 'failed';
+    }
+
+    if (refreshReport) {
+      stage = 'checking Knot CLI';
+      const { stdout } = await execFileAsync('knot-cli', ['--version'], { timeout: 5_000, maxBuffer: 4_096, cwd: runtime.workspace });
+      const version = stdout.match(/\bv?(\d+\.\d+\.\d+)\b/)?.[1];
+
+      if (!version) throw new Error('Could not detect the Knot CLI version.');
+
+      // Bind an unbound token (or heartbeat before project binding) with a basic report.
+      // Once enrolled and bound, report the full workspace scope directly in one request.
+      if (!persisted || !binding) {
+        stage = 'reporting the Knot device';
+        await report({ ...base, agent_version: version });
+
+        if (!persisted && enrollAgentId !== undefined) {
+          await saveLocalAgentConfig({ ...config, knotRuntime: runtime });
+          config.knotRuntime = runtime;
+        }
+
+        if (!binding) {
+          log.success(`Knot device enrolled: ${instanceId}`);
+
+          return 'ok';
+        }
+      }
+
+      stage = 'reporting the bound Knot workspace';
+      await report({
+        ...base, agent_version: version, default_workspace: runtime.workspace, knot_agent_id: runtime.agentId,
+        workspaces: [{ path: runtime.workspace, name: path.basename(runtime.workspace), ide_type: tool,
+          project_id: binding.projectId, skills: await scanKnotA2aSkills(runtime.workspace) }],
+      });
+    }
+
+    if (!binding) return 'ok';
+
+    stage = 'reading A2A configuration';
+    const response = await readA2aControl(config, tag, identity, tool);
+    const revision = A2aPluginRevisionSchema.safeParse(response?.plugin_config_revision).data;
+
+    if (response?.ok !== true || !revision) return 'failed';
+
+    pendingReconcile = { config, tag, request: { instanceId, scope, revision, knotRuntime: runtime } };
+  } catch (error) {
+    const detail = redactSecrets(messageOf(error));
+    log.warn(`Knot A2A control failed while ${stage}: ${detail}`);
+
+    if (error instanceof LocalAgentHttpError && error.status === 401 && revokeCleanup) {
+      try {
+        await removeA2aPluginsBeforeHandoff(revokeCleanup.config, A2A_PLUGIN_PREFIX + revokeCleanup.scope);
+      } catch {
+        // Best-effort cleanup when the platform has revoked this device token.
+      }
+
+      return 'revoked';
+    }
+
+    return 'failed';
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+
+  if (!pendingReconcile) return 'ok';
+
+  // Run the potentially long-running sidecar installation/health check under a
+  // Knot-dedicated lock so other local tools are never blocked for up to 180s.
+  const reconcileLock = path.join(getLocalAgentHome(), 'knot-a2a-reconcile.lock');
+
+  if (!await acquireLock(reconcileLock)) {
+    log.info('Knot A2A plugin reconciliation is already in progress.');
+
+    return 'ok';
+  }
+
+  try {
+    const ok = await reconcileA2aPlugins(pendingReconcile.config, pendingReconcile.tag, pendingReconcile.request);
+
+    return ok ? 'ok' : 'failed';
+  } finally {
+    await releaseLock(reconcileLock);
+  }
+}
+
+/** A tick run by the Knot host's managed worker (or crond) under the enrolled user. */
+export async function runKnotA2aControl(workspacePath: string, refreshReport: boolean, enrollAgentId?: string): Promise<boolean> {
+  return (await runKnotA2aControlDetailed(workspacePath, refreshReport, enrollAgentId)) === 'ok';
+}
+
+const KnotWatcherRecordSchema = ProcessIdentitySchema.extend({
+  endpoint: z.string(),
+  agentId: z.string(),
+  workspace: z.string(),
+});
+
+export async function stopStaleKnotWatcher(metaPath: string, expected: { endpoint: string; agentId: string; workspace: string }): Promise<boolean> {
+  const existing = KnotWatcherRecordSchema.safeParse(await readJson<JsonValue>(metaPath)).data;
+
+  if (!existing || existing.pid <= 1 || existing.pid === process.pid) return false;
+
+  if (existing.endpoint === expected.endpoint && existing.agentId === expected.agentId && existing.workspace === expected.workspace) {
+    return false;
+  }
+
+  if (await isSameProcess(existing) !== 'same') return false;
+
+  return signalPid(existing.pid, 'SIGTERM') === 'sent';
+}
+
+/** One controller per enrolled host device. Prefer crond single-tick; --watch is fallback when crond is unavailable. */
+export async function watchKnotA2aControl(workspacePath: string): Promise<boolean> {
+  const workspace = await fs.promises.realpath(workspacePath).catch(() => undefined);
+  const config = await loadLocalAgentConfig({ envFallback: false, dryRun: true });
+  const runtime = config?.knotRuntime;
+
+  if (!config || !runtime || runtime.workspace !== workspace || !canRunA2aControl(config, 'knot')) {
+    log.warn('Register the Knot Bot and run the controller from its workspace.');
+
+    return false;
+  }
+
+  const lock = path.join(getLocalAgentHome(), 'knot-a2a-worker.lock');
+  const metaPath = path.join(getLocalAgentHome(), 'knot-a2a-worker.json');
+  const expected = { endpoint: config.endpoint, agentId: runtime.agentId, workspace: runtime.workspace };
+
+  let acquired = await acquireLock(lock);
+
+  if (!acquired && await stopStaleKnotWatcher(metaPath, expected)) {
+    const deadline = Date.now() + 3_000;
+
+    while (!acquired && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      acquired = await acquireLock(lock);
+    }
+  }
+
+  if (!acquired) {
+    log.info('Knot workspace controller is already running.');
+
+    return true;
+  }
+
+  const stopController = new AbortController();
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let wakeResolve: (() => void) | undefined;
+
+  const onStop = () => {
+    stopController.abort();
+
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeResolve?.();
+  };
+
+  process.once('SIGTERM', onStop);
+  process.once('SIGINT', onStop);
+
+  try {
+    await writeJsonAtomic(metaPath, { ...(await identityOf(process.pid)), startedAt: new Date().toISOString(), ...expected });
+    log.info('Knot workspace controller is running.');
+
+    while (!stopController.signal.aborted) {
+      const current = await loadLocalAgentConfig({ envFallback: false, dryRun: true });
+
+      if (!current || current.endpoint !== config.endpoint || current.agentTokens?.knot !== config.agentTokens?.knot
+        || !sameKnotA2aRuntime(current.knotRuntime, runtime)) return true;
+
+      if (current.knotWorkspaceBinding) {
+        const outcome = await runKnotA2aControlDetailed(runtime.workspace, true);
+
+        if (outcome === 'revoked') {
+          log.warn('Knot device credential was revoked; stopping workspace controller.');
+
+          return false;
+        }
+      }
+
+      if (stopController.signal.aborted) break;
+      await new Promise<void>((resolve) => {
+        wakeResolve = resolve;
+        wakeTimer = setTimeout(resolve, 60_000);
+      });
+      wakeTimer = undefined;
+      wakeResolve = undefined;
+    }
+
+    return true;
+  } finally {
+    process.off('SIGTERM', onStop);
+    process.off('SIGINT', onStop);
+    await remove(metaPath).catch(() => undefined);
+    await releaseLock(lock);
+  }
 }
 
 async function prepareA2aWorkspaceBinding(
@@ -7597,6 +7991,15 @@ export async function initLocalAgentHttp(options: InitLocalAgentHttpOptions): Pr
   validateLocalAgentTokenReplacement(options);
   await configureLocalAgentHttpLocked(endpoint, options);
 
+  const knotOnly = options.filterAgents?.length === 1 && normalizeAgentType(options.filterAgents[0]) === 'knot';
+
+  if (knotOnly) {
+    log.success(`Knot HTTP device credentials saved at ${getConfigPath()}`);
+    log.info('Next: run `teamai source a2a-control --agent knot --workspace <dir> --knot-agent-id <id> --report`, then `teamai bind-project --agent knot` to choose a project.');
+
+    return;
+  }
+
   const teamConfig = createLocalAgentTeamConfig(endpoint);
   // The local agent is always user-scope and always rooted at HOME, so resolve
   // the user-scope paths (Qoder CN's user config lives under ~/.qoder-cn).
@@ -7667,7 +8070,9 @@ async function configureLocalAgentHttp(endpoint: string, options: InitLocalAgent
   // A replacement is refused earlier by assertNoLocalAgentReplacement.
   const replaces = !sameEndpoint || (token !== undefined && token !== existing?.token);
 
-  if (existing && configExisted && !options.force && replaces && !(perAgent && sameEndpoint)) {
+  const hasSource = configExisted || agent === 'knot';
+
+  if (existing && hasSource && !options.force && replaces && !(perAgent && sameEndpoint)) {
     throw new Error('HTTP local agent is already initialized. Re-run with --force to overwrite.');
   }
 
@@ -7738,9 +8143,14 @@ async function configureLocalAgentHttp(endpoint: string, options: InitLocalAgent
   const userGroupId = existing?.userGroupId;
   const userGroupName = existing?.userGroupName;
 
+  const keepKnotEnrollment = sameEndpoint && agentTokens.knot && agentTokens.knot === existing?.agentTokens?.knot;
+  const clearedKnotEnrollment = Boolean(existing?.knotRuntime || existing?.knotWorkspaceBinding) && !keepKnotEnrollment;
+  const knotRuntime = keepKnotEnrollment ? existing?.knotRuntime : undefined;
+  const knotWorkspaceBinding = keepKnotEnrollment ? existing?.knotWorkspaceBinding : undefined;
+
   // Never carry a token to another endpoint: a shared one stays only here.
   const config: LocalAgentConfig = Object.keys(agentTokens).length > 0
-    ? { endpoint, token: sharedToken, agentTokens, createdAt, workspaceBindings, userGroupId, userGroupName }
+    ? { endpoint, token: sharedToken, agentTokens, createdAt, workspaceBindings, knotRuntime, knotWorkspaceBinding, userGroupId, userGroupName }
     : { endpoint, token: sharedToken, createdAt, workspaceBindings, userGroupId, userGroupName };
 
   const [namedAgent] = options.filterAgents ?? [];
@@ -7763,6 +8173,22 @@ async function configureLocalAgentHttp(endpoint: string, options: InitLocalAgent
 
   await ensureDir(getLocalAgentHome());
   await saveLocalAgentConfig(config);
+
+  if (clearedKnotEnrollment) {
+    await stopStaleKnotWatcher(path.join(getLocalAgentHome(), 'knot-a2a-worker.json'), {
+      endpoint: '', agentId: '', workspace: '',
+    });
+
+    const cleared = existing?.knotWorkspaceBinding
+      ? `Knot runtime and project binding (project id=${existing.knotWorkspaceBinding.projectId}, ${existing.knotWorkspaceBinding.workspace})`
+      : `Knot runtime registration (${existing?.knotRuntime?.agentId ?? 'unknown'})`;
+
+    log.warn(
+      `Cleared the previous ${cleared} because the Knot device credential changed. `
+      + 'Re-enroll with `teamai source a2a-control --agent knot --workspace <dir> --knot-agent-id <id> --report` '
+      + 'and re-bind with `teamai bind-project --agent knot`.',
+    );
+  }
 
   if (token) {
     await writeTokenFile(getTokenPath(), perAgent ? agentTokens[agent!] : token);
@@ -7863,14 +8289,14 @@ async function teardownLocalAgentPluginState(config: LocalAgentConfig, select: (
 
       // An endpoint change may leave local files behind, but its token belongs only to the new endpoint.
       const deviceToken = runtime && slug === A2A_PLUGIN_PREFIX + a2aPluginScope(config.endpoint, runtime.instanceId)
-        ? a2aToken(config, runtime.instanceId.startsWith('local-hermes-') ? 'hermes' : 'openclaw')
+        ? a2aToken(config, a2aToolForRuntime(runtime))
         : undefined;
 
       if (!stored && runtime) {
         await withPluginStateLock((states) => { if (states[slug]) states[slug].a2a = runtime; });
       }
 
-      await execPluginCommand(cmd, timeout, { deviceToken, hermesRuntime: runtime?.hermesRuntime });
+      await execPluginCommand(cmd, timeout, { deviceToken, hermesRuntime: runtime?.hermesRuntime, knotRuntime: runtime?.knotRuntime });
     },
   });
 }
@@ -8067,6 +8493,9 @@ async function removeLocalAgentHttpLocked(retry: string): Promise<'none' | 'remo
   // The marker keeps the config until every entry is uninstalled, for a retry.
   await writeJsonAtomic(getConfigPath(), { disabled: true, removing: config });
 
+  await stopStaleKnotWatcher(path.join(getLocalAgentHome(), 'knot-a2a-worker.json'), {
+    endpoint: '', agentId: '', workspace: '',
+  });
   const openClawHooksLeft = await removeOpenClawA2aControlHooks();
   const hermesHookLeft = await removeHermesA2aProfileHook(hermesOwner?.profile);
 
@@ -8264,7 +8693,138 @@ async function finishAgentHookTeardown(
   return 'removed';
 }
 
-export async function bindCurrentProject(options?: { projectId?: number; skip?: boolean; cwd?: string }): Promise<void> {
+async function unbindKnotProject(cwd: string): Promise<void> {
+  const workspace = await fs.promises.realpath(cwd);
+
+  if (!await acquireLocalAgentLock(5_000)) throw new Error('The HTTP local agent is busy. Retry unbinding after it finishes.');
+
+  try {
+    const config = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!config || !a2aToken(config, 'knot')) throw new Error('Enroll Knot with a dedicated ClawPro access token first.');
+
+    if (config.knotWorkspaceBinding && config.knotWorkspaceBinding.workspace !== workspace) {
+      throw new Error(`The Knot device is bound to a different workspace (${config.knotWorkspaceBinding.workspace}). Run --unbind from that directory.`);
+    }
+
+    const agentId = config.knotRuntime?.agentId ?? process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID;
+    const context: LocalAgentContext = { tool: 'knot', knotAgentId: agentId };
+    const identity = buildAgentIdentityPayload(context);
+    const tag = localAgentTag(context);
+    const instanceId = deriveInstanceId('knot', identity.local_agent_id.toLowerCase());
+    const scope = a2aPluginScope(config.endpoint, instanceId);
+
+    delete config.knotWorkspaceBinding;
+    await saveLocalAgentConfig(config);
+
+    try {
+      await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...identity,
+          host_name: os.hostname(),
+          os: os.platform(),
+          last_status: 'running',
+          default_workspace: '',
+          knot_agent_id: '',
+        }),
+        redirect: 'error',
+      }, { tool: 'knot' });
+    } catch (error) {
+      log.warn(`Knot scope withdrawal report failed: ${redactSecrets(messageOf(error))}`);
+    } finally {
+      await removeA2aPluginsBeforeHandoff(config, A2A_PLUGIN_PREFIX + scope);
+    }
+
+    log.success(`Knot workspace unbound from project: ${workspace}`);
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+async function bindKnotProject(cwd: string, projectId?: number): Promise<void> {
+  const workspace = await fs.promises.realpath(cwd);
+
+  if (!A2aRuntimePathSchema.safeParse(workspace).success
+    || !await fs.promises.stat(workspace).then((info) => info.isDirectory()) || await isUserHomeDir(workspace)) {
+    throw new Error('Knot A2A requires an explicit workspace directory (not HOME).');
+  }
+
+  if (!await acquireLocalAgentLock(5_000)) throw new Error('The HTTP local agent is busy. Retry binding after it finishes.');
+
+  let shouldReportNow = false;
+
+  try {
+    const config = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!config || !a2aToken(config, 'knot')) throw new Error('Enroll Knot with a dedicated ClawPro access token first.');
+
+    if (config.knotRuntime && config.knotRuntime.workspace !== workspace) {
+      throw new Error('Use the registered Knot Bot workspace to bind its project.');
+    }
+
+    const projects = await fetchUserProjects(config, 'knot');
+
+    if (projectId === undefined) {
+      if (projects.length === 0) {
+        log.info('No ClawPro projects are available to this Knot device.');
+      } else {
+        log.info('Available ClawPro projects for this Knot device:');
+
+        for (const item of projects) log.info(`  [${item.id}] ${item.name}`);
+        log.info('Run `teamai bind-project --agent knot --project-id <id>` from this workspace to bind, or `--unbind` to withdraw.');
+      }
+
+      if (config.knotWorkspaceBinding) {
+        log.info(`Current Knot binding: project id=${config.knotWorkspaceBinding.projectId} (${config.knotWorkspaceBinding.workspace})`);
+      }
+
+      return;
+    }
+
+    const project = projects.find((item) => item.id === projectId);
+
+    if (!project) throw new Error('The project is not available to the enrolled Knot device.');
+    const existing = config.knotWorkspaceBinding;
+    const knotAgentId = config.knotRuntime?.agentId ?? process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID;
+
+    if (existing && (existing.workspace !== workspace || existing.projectId !== project.id)) {
+      await removeA2aPluginsBeforeHandoff(config, A2A_PLUGIN_PREFIX + a2aPluginScope(config.endpoint, localA2aInstanceId('knot', knotAgentId)));
+    }
+
+    config.knotWorkspaceBinding = { workspace, projectId: project.id };
+    await saveLocalAgentConfig(config);
+    log.success(`Knot workspace bound to project: ${project.name} [id=${project.id}]`);
+    shouldReportNow = config.knotRuntime?.workspace === workspace && canRunA2aControl(config, 'knot');
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+
+  if (shouldReportNow) {
+    await runKnotA2aControl(workspace, true);
+  }
+}
+
+export async function bindCurrentProject(options?: { projectId?: number; skip?: boolean; unbind?: boolean; cwd?: string; agent?: 'knot' }): Promise<void> {
+  if (options?.agent === 'knot') {
+    if (options.skip) throw new Error('Use `--unbind` to withdraw a Knot workspace binding, or specify `--project-id <id>`.');
+
+    if (options.unbind) {
+      if (options.projectId !== undefined) throw new Error('Do not combine `--unbind` with `--project-id`.');
+      await unbindKnotProject(options.cwd ?? process.cwd());
+
+      return;
+    }
+
+    await bindKnotProject(options.cwd ?? process.cwd(), options.projectId);
+
+    return;
+  }
+
+  if (options?.unbind) {
+    throw new Error('--unbind is only supported with --agent knot.');
+  }
+
   const workspacePath = await resolveWorkspacePath(options?.cwd ?? process.cwd());
 
   if (!workspacePath) {
