@@ -29,7 +29,10 @@ export function calculateSkillHealth(
   const usageScore = Math.min(60, Math.round((totalCount / maxCount) * 60));
 
   // Freshness score: 0-40, decays over 30 days
-  const daysSinceUse = Math.max(0, (Date.now() - lastUsedDate.getTime()) / 86_400_000);
+  // A missing lastUsed reads as an empty string, which `new Date('')` turns
+  // into an invalid date; treat that as fully stale instead of propagating NaN.
+  const lastUsedMs = lastUsedDate.getTime();
+  const daysSinceUse = Number.isNaN(lastUsedMs) ? 30 : Math.max(0, (Date.now() - lastUsedMs) / 86_400_000);
   const freshnessScore = daysSinceUse >= 30 ? 0 : Math.round(40 * (1 - daysSinceUse / 30));
 
   return usageScore + freshnessScore;
