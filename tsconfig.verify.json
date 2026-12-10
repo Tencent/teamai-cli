@@ -1,0 +1,193 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@teamai/provider-core": [
+        "./packages/provider-core/src/index.ts"
+      ],
+      "@teamai/provider-core/*": [
+        "./packages/provider-core/src/*"
+      ],
+      "@teamai/runtime-kit": [
+        "./packages/runtime-kit/src/index.ts"
+      ],
+      "@teamai/runtime-kit/*": [
+        "./packages/runtime-kit/src/*"
+      ],
+      "@teamai/runtime-paseo": [
+        "./packages/runtime-paseo/src/index.ts"
+      ],
+      "@teamai/runtime-paseo/*": [
+        "./packages/runtime-paseo/src/*"
+      ],
+      "@teamai/runtime-protocol": [
+        "./packages/runtime-protocol/src/protocol.ts"
+      ],
+      "@teamai/runtime-protocol/*": [
+        "./packages/runtime-protocol/src/*"
+      ],
+      "@teamai/runtime-sandbox": [
+        "./packages/runtime-sandbox/src/index.ts"
+      ],
+      "@teamai/runtime-sandbox/*": [
+        "./packages/runtime-sandbox/src/*"
+      ],
+      "@teamai/runtime-t3": [
+        "./packages/runtime-t3/src/index.ts"
+      ],
+      "@teamai/runtime-t3/*": [
+        "./packages/runtime-t3/src/*"
+      ],
+      "@teamai/runtime-testing": [
+        "./packages/runtime-testing/src/index.ts"
+      ],
+      "@teamai/runtime-testing/*": [
+        "./packages/runtime-testing/src/*"
+      ],
+      "@teamai/runtime-tools": [
+        "./packages/runtime-tools/src/index.ts"
+      ],
+      "@teamai/runtime-tools/*": [
+        "./packages/runtime-tools/src/*"
+      ],
+      "@teamai/shared": [
+        "./packages/shared/src/index.ts"
+      ],
+      "@teamai/shared/*": [
+        "./packages/shared/src/*"
+      ],
+      "@teamai/tool-agy": [
+        "./packages/tool-agy/src/index.ts"
+      ],
+      "@teamai/tool-agy/*": [
+        "./packages/tool-agy/src/*"
+      ],
+      "@teamai/tool-claude": [
+        "./packages/tool-claude/src/index.ts"
+      ],
+      "@teamai/tool-claude/*": [
+        "./packages/tool-claude/src/*"
+      ],
+      "@teamai/tool-codebuddy": [
+        "./packages/tool-codebuddy/src/index.ts"
+      ],
+      "@teamai/tool-codebuddy/*": [
+        "./packages/tool-codebuddy/src/*"
+      ],
+      "@teamai/tool-codex": [
+        "./packages/tool-codex/src/index.ts"
+      ],
+      "@teamai/tool-codex/*": [
+        "./packages/tool-codex/src/*"
+      ],
+      "@teamai/tool-copilot": [
+        "./packages/tool-copilot/src/index.ts"
+      ],
+      "@teamai/tool-copilot/*": [
+        "./packages/tool-copilot/src/*"
+      ],
+      "@teamai/tool-core": [
+        "./packages/tool-core/src/index.ts"
+      ],
+      "@teamai/tool-core/*": [
+        "./packages/tool-core/src/*"
+      ],
+      "@teamai/tool-cursor": [
+        "./packages/tool-cursor/src/index.ts"
+      ],
+      "@teamai/tool-cursor/*": [
+        "./packages/tool-cursor/src/*"
+      ],
+      "@teamai/tool-definitions": [
+        "./packages/tool-definitions/src/registry.ts"
+      ],
+      "@teamai/tool-definitions/*": [
+        "./packages/tool-definitions/src/*"
+      ],
+      "@teamai/tool-dsh": [
+        "./packages/tool-dsh/src/index.ts"
+      ],
+      "@teamai/tool-dsh/*": [
+        "./packages/tool-dsh/src/*"
+      ],
+      "@teamai/tool-grok": [
+        "./packages/tool-grok/src/index.ts"
+      ],
+      "@teamai/tool-grok/*": [
+        "./packages/tool-grok/src/*"
+      ],
+      "@teamai/tool-hermes": [
+        "./packages/tool-hermes/src/index.ts"
+      ],
+      "@teamai/tool-hermes/*": [
+        "./packages/tool-hermes/src/*"
+      ],
+      "@teamai/tool-joycode": [
+        "./packages/tool-joycode/src/index.ts"
+      ],
+      "@teamai/tool-joycode/*": [
+        "./packages/tool-joycode/src/*"
+      ],
+      "@teamai/tool-kiro": [
+        "./packages/tool-kiro/src/index.ts"
+      ],
+      "@teamai/tool-kiro/*": [
+        "./packages/tool-kiro/src/*"
+      ],
+      "@teamai/tool-launch": [
+        "./packages/tool-launch/src/index.ts"
+      ],
+      "@teamai/tool-launch/*": [
+        "./packages/tool-launch/src/*"
+      ],
+      "@teamai/tool-muse": [
+        "./packages/tool-muse/src/index.ts"
+      ],
+      "@teamai/tool-muse/*": [
+        "./packages/tool-muse/src/*"
+      ],
+      "@teamai/tool-openclaw": [
+        "./packages/tool-openclaw/src/index.ts"
+      ],
+      "@teamai/tool-openclaw/*": [
+        "./packages/tool-openclaw/src/*"
+      ],
+      "@teamai/tool-opencode": [
+        "./packages/tool-opencode/src/index.ts"
+      ],
+      "@teamai/tool-opencode/*": [
+        "./packages/tool-opencode/src/*"
+      ],
+      "@teamai/tool-pi": [
+        "./packages/tool-pi/src/index.ts"
+      ],
+      "@teamai/tool-pi/*": [
+        "./packages/tool-pi/src/*"
+      ],
+      "@teamai/tool-qoder": [
+        "./packages/tool-qoder/src/index.ts"
+      ],
+      "@teamai/tool-qoder/*": [
+        "./packages/tool-qoder/src/*"
+      ],
+      "@teamai/tool-testing": [
+        "./packages/tool-testing/src/index.ts"
+      ],
+      "@teamai/tool-testing/*": [
+        "./packages/tool-testing/src/*"
+      ],
+      "@teamai/tool-trae": [
+        "./packages/tool-trae/src/index.ts"
+      ],
+      "@teamai/tool-trae/*": [
+        "./packages/tool-trae/src/*"
+      ],
+      "@teamai/tool-zcode": [
+        "./packages/tool-zcode/src/index.ts"
+      ],
+      "@teamai/tool-zcode/*": [
+        "./packages/tool-zcode/src/*"
+      ]
+    }
+  }
+}
