@@ -97,6 +97,23 @@ export async function openRegularFileNoLink(file: string): Promise<FileHandle> {
 }
 
 /**
+ * The open handle of `file`, which must be a regular file and not a link to one: a link rejects with
+ * `NotRegularFileError`, and off Windows so does one put there after the check, which the open does not follow.
+ */
+export async function openRegularFileNoLink(file: string): Promise<FileHandle> {
+  const stats = await fs.promises.lstat(file);
+
+  if (stats.isSymbolicLink()) throw new NotRegularFileError(file, stats);
+
+  try {
+    return await openRegularFileWith(file, NONBLOCKING_READ_NO_LINK);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ELOOP') throw new NotRegularFileError(file, await fs.promises.lstat(file));
+    throw error;
+  }
+}
+
+/**
  * The contents of `file`, which must be a regular file and not a link to one: for a folder whose hash or acceptance
  * holds a link's text and not what it points to, so what is read is what was accepted. A link rejects with
  * `NotRegularFileError`, and off Windows so does one put there after the check, which the open does not follow.
