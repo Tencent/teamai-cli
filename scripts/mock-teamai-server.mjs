@@ -9,8 +9,9 @@
  *   node scripts/mock-teamai-server.mjs                 # port 8787, key "dev-key"
  *   PORT=9000 API_KEY=secret node scripts/mock-teamai-server.mjs
  *
- * To drive a status-reporter install, set SEED_INSTALL=<slug> so the first
- * `sync` returns an install_skill command for that slug.
+ * To drive the first `sync` with any commands, set SEED_SYNC_FILE to a JSON
+ * array of them. SEED_INSTALL=<slug> still seeds one install_skill. Set only
+ * one of the two.
  *
  * Then point teamai at it:
  *   teamai login dev-key
@@ -19,14 +20,43 @@
  *     teamai hook-dispatch session-start --tool codebuddy < /dev/null
  */
 
+import fs from 'node:fs';
 import http from 'node:http';
 import { zipSync, strToU8 } from 'fflate';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const API_KEY = process.env.API_KEY ?? 'dev-key';
 const SEED_INSTALL = process.env.SEED_INSTALL ?? '';
+const SEED_SYNC_FILE = process.env.SEED_SYNC_FILE ?? '';
 
-let pendingCommands = SEED_INSTALL
+if (SEED_SYNC_FILE && SEED_INSTALL) {
+  console.error('Set only one of SEED_SYNC_FILE and SEED_INSTALL.');
+  process.exit(1);
+}
+
+function loadSeedCommands() {
+  if (!SEED_SYNC_FILE) return null;
+
+  let parsed;
+
+  try {
+    parsed = JSON.parse(fs.readFileSync(SEED_SYNC_FILE, 'utf8'));
+  } catch (error) {
+    console.error(`SEED_SYNC_FILE ${SEED_SYNC_FILE}: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+
+  if (!Array.isArray(parsed)) {
+    console.error(`SEED_SYNC_FILE ${SEED_SYNC_FILE} must be a JSON array of sync commands.`);
+    process.exit(1);
+  }
+
+  return parsed;
+}
+
+const seededCommands = loadSeedCommands();
+
+let pendingCommands = seededCommands ?? (SEED_INSTALL
   ? [
       {
         id: 1,
@@ -36,7 +66,7 @@ let pendingCommands = SEED_INSTALL
         download_url: `http://127.0.0.1:${PORT}/download?slug=${SEED_INSTALL}&access_token=smh`,
       },
     ]
-  : [];
+  : []);
 
 function buildSkillZip(slug) {
   return zipSync({
@@ -119,5 +149,6 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`mock teamai server on http://127.0.0.1:${PORT} (API_KEY=${API_KEY})`);
 
+  if (SEED_SYNC_FILE) console.log(`seeded sync from ${SEED_SYNC_FILE}: ${pendingCommands.length} command(s)`);
   if (SEED_INSTALL) console.log(`seeded sync install_skill: ${SEED_INSTALL}`);
 });
