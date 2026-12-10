@@ -35,8 +35,8 @@ function launcherOf(from, specifier) {
 
 /** The executable of every tool teamai launches, as `executableOf` in src/launch-registry.ts names it; a test keeps the two equal. */
 export const TOOL_EXECUTABLES = new Set([
-  'claude', 'claude-internal', 'tclaude', 'codex', 'codex-internal', 'tcodex', 'opencode', 'codebuddy', 'workbuddy', 'openclaw',
-  'cursor-agent', 'copilot', 'qodercli', 'kiro-cli', 'pi', 'omp', 'muse', 'hermes', 'agy',
+  'claude', 'claude-internal', 'tclaude', 'codex', 'codex-internal', 'tcodex', 'opencode', 'codebuddy', 'workbuddy', 'workbuddypro', 'openclaw',
+  'cursor-agent', 'copilot', 'qodercli', 'kiro-cli', 'pi', 'omp', 'muse', 'hermes', 'agy', 'grok',
 ]);
 
 /** The first argument of each tool binary call that asks the tool about itself or its sessions, and no model; `--version` for any tool. */

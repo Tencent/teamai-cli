@@ -39,6 +39,10 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
 
+function gitHead(cwd: string): string {
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+}
+
 function makeRepo(withOrigin: boolean, name = 'repo'): string {
   const root = path.join(temp('teamai-1422-src-'), name);
   fs.mkdirSync(root, { recursive: true });
@@ -284,5 +288,28 @@ describe('incremental baseline for a subdirectory import (#1502)', { timeout: 12
 
     const logs = await runExtract(subdir, out, true);
     expect(logs).toContain('no matching source baseline');
+  });
+});
+
+describe('incremental baseline freshness (#2312)', { timeout: 120_000 }, () => {
+  it('re-extracts when the published head is behind the checkout even if the content scan sees no changes', async () => {
+    const repo = makeRepo(false);
+    const out = temp('teamai-2312-out-');
+    await runExtract(repo, out, false);
+    const publishedHead = readManifest(out).headSha;
+    expect(typeof publishedHead).toBe('string');
+
+    // An untracked file dirties the working tree exactly as the clone cache's
+    // LAST_SYNC does, leaving only the sha256 scan to see a change — and this
+    // commit touches no collected source file, so that scan legitimately finds
+    // nothing while the checkout moved past the published baseline.
+    fs.writeFileSync(path.join(repo, 'LAST_SYNC'), 'dirty\n');
+    fs.writeFileSync(path.join(repo, 'README.md'), '# docs\n');
+    git(repo, 'add', 'README.md');
+    git(repo, 'commit', '--quiet', '-m', 'docs only');
+
+    const logs = await runExtract(repo, out, true);
+    expect(logs).not.toContain('no changes, skipped');
+    expect(readManifest(out).headSha).toBe(gitHead(repo));
   });
 });
