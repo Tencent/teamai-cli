@@ -19,9 +19,13 @@ vi.mock('cross-spawn', () => ({
 
 // Returning a path rather than the bare name is what makes the assertions prove
 // the exec went through the resolver: `expect(cmd).toBe('cnb')` would also pass
-// for a direct spawn of the command name, i.e. the bug.
+// for a direct spawn of the command name, i.e. the bug. The real module spreads
+// back in so the Windows exec path keeps its exports: onChildPath reads
+// isBareCommandName of this module when it checks whether the resolved path is
+// a bare name, and a resolveCliPath-only stub leaves it undefined.
 const resolveCliPathMock = vi.fn<(...args: unknown[]) => string | null>(() => RESOLVED_CNB);
-vi.mock('@teamai/shared/cli-path', () => ({
+vi.mock('@teamai/shared/cli-path', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@teamai/shared/cli-path')>()),
   resolveCliPath: (...args: unknown[]) => resolveCliPathMock(...args),
 }));
 
@@ -100,5 +104,25 @@ describe('cnbLogin pins the platform host', () => {
     const { cnbLogin } = await import('../providers/cnb/cnb-cli.js');
     expect(() => cnbLogin()).toThrow(/cnb login failed/);
     expect(crossSpawnSync).not.toHaveBeenCalled();
+  });
+
+  // spawnCommandSync resolves a bare name through onChildPath, which reads
+  // isBareCommandName of this mocked module — an export a resolveCliPath-only
+  // stub leaves undefined, failing every exec-touching case on Windows while
+  // Linux CI (platform guard) and the Windows CI list (these files absent)
+  // stayed green. Forcing the platform keeps that path covered wherever the
+  // suite runs, so a stub that drops an export fails CI everywhere.
+  it('launches through the shared exec on the Windows path too', async () => {
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      const { cnbLogin } = await import('../providers/cnb/cnb-cli.js');
+      cnbLogin();
+      expect(crossSpawnSync).toHaveBeenCalledTimes(1);
+      const [cmd, args] = crossSpawnSync.mock.calls[0];
+      expect(cmd).toBe(RESOLVED_CNB);
+      expect(args).toEqual(['login', '--host', 'cnb.cool']);
+    } finally {
+      platformSpy.mockRestore();
+    }
   });
 });
