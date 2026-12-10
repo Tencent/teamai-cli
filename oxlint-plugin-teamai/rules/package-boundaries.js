@@ -178,7 +178,11 @@ export default defineRule({
             context.report({ node, message: `Only @teamai/tool-definitions imports a tool family: the app reads tools through it, and a family depends on tool-core alone. ${from} -> ${specifier}.` });
           }
 
-          if (PROVIDER.test(folder) && own !== PROVIDER_DEFINITIONS && own !== folder) {
+          // During the provider migration (#1722) the app's registry still lives in src/providers/ and so reaches the
+          // moved provider packages; @teamai/provider-definitions takes that import once the last provider moves.
+          const registrySide = from.startsWith('src/providers/');
+
+          if (PROVIDER.test(folder) && !registrySide && own !== PROVIDER_DEFINITIONS && own !== folder) {
             context.report({ node, message: `Only @teamai/provider-definitions imports a provider package: the app reads providers through it, and a provider depends on provider-core alone. ${from} -> ${specifier}.` });
           }
 
