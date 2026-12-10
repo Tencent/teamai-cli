@@ -77,25 +77,25 @@ it('write regenerates the command reference and a second write is stable', () =>
   const root = checkout();
   const reference = path.join(root, 'skill-data/core/references/commands.md');
   fs.writeFileSync(reference, 'stale commands\n');
-  expect(run(root, '--write').status).toBe(0);
+  expect(run(root, '--write', '--only=skill-commands-exist').status).toBe(0);
   const generated = fs.readFileSync(reference, 'utf8');
   expect(generated).toContain('# teamai command reference');
   expect(generated).toContain('teamai workflow start');
-  expect(run(root, '--write').status).toBe(0);
+  expect(run(root, '--write', '--only=skill-commands-exist').status).toBe(0);
   expect(fs.readFileSync(reference, 'utf8')).toBe(generated);
-  expect(run(root).status).toBe(0);
+  expect(run(root, '--only=skill-commands-exist').status).toBe(0);
 }, 3 * RUN_MS);
 it('check refuses stale support pages in both languages and write repairs them', () => {
   const root = checkout();
   const pages = ['docs/guide/tool-support.md', 'docs/guide/zh-CN/tool-support.md'];
   for (const page of pages) fs.writeFileSync(path.join(root, page), 'stale support\n');
-  const checked = run(root);
+  const checked = run(root, '--only=readme-matrix');
   expect(checked.status).toBe(1);
   for (const page of pages) expect(checked.output).toContain(`Generated documentation is stale: ${page}`);
   for (const page of pages) expect(fs.readFileSync(path.join(root, page), 'utf8')).toBe('stale support\n');
-  expect(run(root, '--write').status).toBe(0);
+  expect(run(root, '--write', '--only=readme-matrix').status).toBe(0);
   for (const page of pages) expect(fs.readFileSync(path.join(root, page), 'utf8')).toContain('Claude');
-  expect(run(root).status).toBe(0);
+  expect(run(root, '--only=readme-matrix').status).toBe(0);
 }, 3 * RUN_MS);
 it('check rejects a README matrix that disagrees with the tool descriptor', () => {
   const root = checkout();
@@ -118,15 +118,21 @@ it('check validates GitHub-style heading and explicit Markdown anchors in every 
   ].join('\n'));
   fs.appendFileSync(path.join(root, 'README.md'), '\n[underscore](docs/anchor-target.md#name_with-underscore)\n[duplicate](docs/anchor-target.md#重复-1)\n');
   const skill = path.join(root, 'skill-data/core/SKILL.md');
+  fs.appendFileSync(target, '\n\n[Same page with query](?view=default#explicit-id)\n');
+  fs.appendFileSync(skill, '\n[Target with query](../../docs/anchor-target.md?view=default#explicit-id)\n');
   fs.appendFileSync(skill, '\n[code and tool](../../docs/anchor-target.md#code-and-tool)\n[id](../../docs/anchor-target.md#explicit-id)\n[name](../../docs/anchor-target.md#explicit-name)\n');
   expect(run(root, '--only=anchors')).toMatchObject({ status: 0 });
 
   fs.appendFileSync(path.join(root, 'README.md'), '\n[missing](docs/anchor-target.md#missing-readme-anchor)\n');
   fs.appendFileSync(skill, '\n[missing](../../docs/anchor-target.md#missing-skill-anchor)\n');
+  fs.appendFileSync(skill, '\n[Missing with query](../../docs/anchor-target.md?view=default#missing-with-query)\n');
+  fs.appendFileSync(target, '\n[Missing on same page](?view=default#missing-on-same-page)\n');
   const page = path.join(root, 'docs/guide/zh-CN/benchmarks.md');
   fs.writeFileSync(page, fs.readFileSync(page, 'utf8').replace('dashboard.md#基准测试benchmarks', 'dashboard.md#benchmarks'));
   const checked = run(root, '--only=anchors');
   expect(checked.status).toBe(1);
+  expect(checked.output).toContain('links ../../docs/anchor-target.md?view=default#missing-with-query, which has no heading for it.');
+  expect(checked.output).toContain('links ?view=default#missing-on-same-page, which has no heading for it.');
   expect(checked.output).toMatch(/README\.md:\d+ links docs\/anchor-target\.md#missing-readme-anchor, which has no heading for it\./u);
   expect(checked.output).toMatch(/skill-data\/core\/SKILL\.md:\d+ links \.\.\/\.\.\/docs\/anchor-target\.md#missing-skill-anchor, which has no heading for it\./u);
   expect(checked.output).toMatch(/docs\/guide\/zh-CN\/benchmarks\.md:\d+ links dashboard\.md#benchmarks, which has no heading for it\./u);

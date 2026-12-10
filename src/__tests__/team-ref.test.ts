@@ -127,9 +127,13 @@ it('round-trips repo.ref through workspace config load and save', async () => {
 describe('team ref scope boundary', () => {
   it('allows a standalone workspace', () => { expect(teamRefBlocker(config(), null)).toBeNull(); });
   it('requires a workspace', () => { expect(teamRefBlocker(null, null)?.message).toBe('--team-ref needs a teamai workspace here. Run teamai init --scope workspace here first.'); });
-  it.each(['same-team', 'inherit'])('refuses user scope through %s', (kind) => {
-    expect(teamRefBlocker(config({ inheritUserScope: kind === 'inherit' }), kind === 'same-team' ? config({ scope: 'user' }) : null)?.message)
-      .toBe('--team-ref pins one workspace, but this team also reaches it through user scope, where every workspace shares one copy. Remove the user-scope install, or turn off inheritUserScope, to pin a workspace.');
+  it.each([
+    ['same-team', '--team-ref cannot pin this workspace because user scope uses the same team repository. Use an isolated workspace install without that user-scope install or user-scope inheritance.'],
+    ['inherit', '--team-ref cannot pin a workspace that inherits user scope. Turn off inheritUserScope in this workspace before retrying.'],
+    ['both', '--team-ref cannot pin this workspace because user scope uses the same team repository. Use an isolated workspace install without that user-scope install or user-scope inheritance.'],
+  ])('refuses user scope through %s', (kind, message) => {
+    expect(teamRefBlocker(config({ inheritUserScope: kind !== 'same-team' }), kind !== 'inherit' ? config({ scope: 'user' }) : null)?.message)
+      .toBe(message);
   });
   it('refuses self mode', () => { expect(teamRefBlocker(config({ repo: { localPath: clone, remote: '.', kind: 'self' } }), null)?.message).toBe("--team-ref does not apply in self mode: the project's own commit decides which team resources it has."); });
   it('refuses HTTP', () => { expect(teamRefBlocker(config({ repo: { localPath: clone, remote: 'https://example.com', kind: 'http' } }), null)?.message).toBe('--team-ref needs a git team repo. This team is served over HTTP.'); });
@@ -157,13 +161,32 @@ it('returns an explicit clone transition without mutating the config', async () 
   expect(await teamRef.transitionTeamRepo(local, { teamRef: 'main' })).toMatchObject({ transition: 'unpinned' });
 });
 
-it('previews the current clone without switching or mutating its config', async () => {
+it('previews the current clone without pulling, fetching, switching or mutating its config', async () => {
   const local = config();
   const before = structuredClone(local);
-  expect(await teamRef.transitionTeamRepo(local, { teamRef: 'trial', dryRun: true })).toMatchObject({ transition: 'none' });
-  expect(local).toEqual(before);
-  expect((await createGit(clone).revparse(['HEAD'])).trim()).toBe(commit);
-  expect((await createGit(clone).raw(['symbolic-ref', '-q', 'HEAD'])).trim()).toBe('refs/heads/main');
+  const seed = path.join(root, 'seed');
+  const seedGit = createGit(seed);
+  const fetchHead = path.join(clone, '.git', 'FETCH_HEAD');
+  await fs.rm(fetchHead, { force: true });
+  const originRefBefore = (await createGit(clone).revparse(['refs/remotes/origin/main'])).trim();
+
+  await fs.writeFile(path.join(seed, 'dry-run-probe.txt'), 'remote ahead\n');
+  await seedGit.add('dry-run-probe.txt');
+  await seedGit.commit('remote ahead for dry-run check');
+  const remoteAhead = (await seedGit.revparse(['HEAD'])).trim();
+
+  try {
+    expect(await teamRef.transitionTeamRepo(local, { dryRun: true })).toMatchObject({ transition: 'none' });
+    expect(await teamRef.transitionTeamRepo(local, { teamRef: 'trial', dryRun: true })).toMatchObject({ transition: 'none' });
+    expect(local).toEqual(before);
+    expect((await createGit(clone).revparse(['HEAD'])).trim()).toBe(commit);
+    expect((await createGit(clone).raw(['symbolic-ref', '-q', 'HEAD'])).trim()).toBe('refs/heads/main');
+    expect((await createGit(clone).revparse(['refs/remotes/origin/main'])).trim()).toBe(originRefBefore);
+    expect(remoteAhead).not.toBe(commit);
+    await expect(fs.access(fetchHead)).rejects.toThrow();
+  } finally {
+    await seedGit.reset(['--hard', commit]);
+  }
 });
 
 describe('team clone switches that would lose local work', () => {

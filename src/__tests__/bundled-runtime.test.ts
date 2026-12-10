@@ -14,7 +14,7 @@ vi.mock('@teamai/shared/log', () => ({
   log: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { ensureBundledRuntimeOnPath, resetBundledRuntimeCache, resolveWorkbuddyNode } from '../bundled-runtime.js';
+import { bundledShellFor, ensureBundledRuntimeOnPath, resetBundledRuntimeCache, resolveWorkbuddyNode } from '../bundled-runtime.js';
 import { log } from '@teamai/shared/log';
 
 /** Lay out a WorkBuddy PortableGit runtime under the test home. */
@@ -221,5 +221,52 @@ describe('resolveWorkbuddyNode', () => {
 
   it('finds nothing without a WorkBuddy runtime', () => {
     expect(resolveWorkbuddyNode('darwin')).toBeNull();
+  });
+});
+
+describe('bundledShellFor', () => {
+  let savedConfigDir: string | undefined;
+  let platformSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    homeState.home = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-shell-'));
+    savedConfigDir = process.env.WORKBUDDY_CONFIG_DIR;
+    delete process.env.WORKBUDDY_CONFIG_DIR;
+    platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    resetBundledRuntimeCache();
+  });
+
+  afterEach(() => {
+    platformSpy.mockRestore();
+    if (savedConfigDir !== undefined) process.env.WORKBUDDY_CONFIG_DIR = savedConfigDir;
+    else delete process.env.WORKBUDDY_CONFIG_DIR;
+    fs.rmSync(homeState.home, { recursive: true, force: true });
+  });
+
+  /** A version dir of the bundled PortableGit, with sh.exe under `rel` when given. */
+  function makeShell(version: string, rel?: string): string {
+    const root = makePortableGit(version);
+    if (rel === undefined) return root;
+    const sh = path.join(root, rel, 'sh.exe');
+    fs.writeFileSync(sh, '');
+    return sh;
+  }
+
+  it('takes the newest version whose sh.exe is unpacked', () => {
+    makeShell('1.2.0');
+    const newest = makeShell('1.3.0', path.join('usr', 'bin'));
+    expect(bundledShellFor('workbuddy')).toBe(newest);
+  });
+
+  it('falls back to the previous complete version when the newest has no sh.exe', () => {
+    const older = makeShell('1.2.0', path.join('usr', 'bin'));
+    makeShell('1.3.0');
+    expect(bundledShellFor('workbuddy')).toBe(older);
+  });
+
+  it('finds nothing when no version carries sh.exe', () => {
+    makeShell('1.2.0');
+    makeShell('1.3.0');
+    expect(bundledShellFor('workbuddy')).toBeNull();
   });
 });

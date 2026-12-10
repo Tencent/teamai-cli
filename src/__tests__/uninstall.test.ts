@@ -1851,6 +1851,11 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
       }
       case 'dsh-hooks': {
         const { reconcileDshHooks, resolveDshHookConfigPath, resolveDshHomePatchPath } = await import('../dsh-hooks.js');
+        // The mount refuses a dangling plugin reference (#2262), so the profile
+        // gets the package dsh would resolve the row against.
+        const pluginDir = path.join(homeDir, '.dsh', 'node_modules', '@deepseek-ai', 'dsh-hooks-claude-code');
+        await fse.outputJson(path.join(pluginDir, 'package.json'), { name: '@deepseek-ai/dsh-hooks-claude-code', main: 'index.js' });
+        await fse.outputFile(path.join(pluginDir, 'index.js'), 'module.exports = {};\n');
         await reconcileDshHooks([], { manifestPath: path.join(homeDir, '.teamai', 'managed-hooks.json') });
         return { kept: resolveDshHomePatchPath(), holdsTeamai: () => actualHooks.hasTeamaiHooks(resolveDshHookConfigPath(), 'dsh') };
       }
@@ -5818,6 +5823,27 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     expect(await fse.readFile(path.join(edited, 'SKILL.md'), 'utf-8')).toContain('My own step.');
     const warnings = vi.mocked(log.warn).mock.calls.map(([message]) => String(message));
     expect(warnings).toContainEqual(expect.stringContaining(`Kept ${edited}:`));
+  });
+
+  it.each(['clean', 'extra file', 'edited'] as const)('cleans up a legacy-named workflow stub (%s)', async (state) => {
+    const { homeDir, repoPath } = await setupFixture(tmpDir);
+    vi.stubEnv('HOME', homeDir);
+    const name = 'teamai-share-learnings';
+    const dir = path.join(homeDir, '.claude', 'skills', name);
+    const stub = path.join(dir, 'SKILL.md');
+    const notes = path.join(dir, 'notes.md');
+    const generated = renderWorkflowSkill({ name, description: 'Share learnings', invoke: 'ask', source: 'default', skill: name }, 'claude');
+    const content = state === 'edited' ? `${generated}\nMy own instructions.\n` : generated;
+    await fse.outputFile(stub, content);
+    if (state === 'extra file') await fse.outputFile(notes, 'My own notes.');
+    mockAutoDetectInit.mockResolvedValue({ localConfig: makeLocalConfig(homeDir, repoPath), teamConfig: makeTeamConfig() });
+
+    await uninstall({ force: true });
+
+    if (state === 'edited') expect(await fse.readFile(stub, 'utf8')).toBe(content);
+    else expect(await fse.pathExists(stub)).toBe(false);
+    if (state === 'extra file') expect(await fse.readFile(notes, 'utf8')).toBe('My own notes.');
+    if (state === 'clean') expect(await fse.pathExists(dir)).toBe(false);
   });
 
   it('names a packaged file the repository started tracking after the plan once, as tracked, not as a file TeamAI did not put there', async () => {

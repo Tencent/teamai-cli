@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import path from 'node:path';
 import YAML from 'yaml';
-import matter from 'gray-matter';
 import { requireInit, detectProjectConfig, loadLocalConfigForScope } from './config.js';
 import { parseRelatedBlock } from './resource-relations.js';
 import type { RelationResourceKind } from './resource-relations.js';
@@ -11,7 +10,7 @@ import { pathExists } from './utils/fs.js';
 import { log, spinner } from '@teamai/shared/log';
 import { markContributed } from './contribute-check.js';
 import { agentSessionFromEnv } from './utils/session-id.js';
-import { splitFrontmatter, stringifyFrontmatter, type FrontmatterValue } from './utils/frontmatter.js';
+import { parseMatter, splitFrontmatter, stringifyFrontmatter, type FrontmatterValue } from './utils/frontmatter.js';
 import { AgentSession } from './session-flow/agent-session.js';
 import { SessionCaptures } from './session-flow/captures.js';
 import type { SessionSubject } from './scorers/label.js';
@@ -304,7 +303,7 @@ async function relationWarningsForLearning(localConfig: LocalConfig, relPath: st
   let rawRelated: FrontmatterValue | undefined;
 
   try {
-    rawRelated = matter(content).data['related'];
+    rawRelated = parseMatter(content).data['related'];
   } catch (e) {
     const { raw } = splitFrontmatter(content);
 
@@ -337,6 +336,7 @@ export async function contribute(
   // Validate file
   if (!options.file) {
     log.error('Usage: teamai contribute --file <path> [--title <title>] [--namespace <ns>]');
+    process.exitCode = 1;
 
     return;
   }
@@ -347,12 +347,14 @@ export async function contribute(
     content = await readRegularFile(options.file, 'utf-8');
   } catch (e) {
     log.error(`Cannot read file: ${options.file} — ${e instanceof Error ? e.message : String(e)}`);
+    process.exitCode = 1;
 
     return;
   }
 
   if (!content.trim()) {
     log.error('Contribution file is empty — nothing to push.');
+    process.exitCode = 1;
 
     return;
   }
@@ -379,6 +381,7 @@ export async function contribute(
 
     if (!cfg) {
       log.error('No workspace teamai config in this directory');
+      process.exitCode = 1;
 
       return;
     }
@@ -463,6 +466,7 @@ export async function contribute(
   } catch (e) {
     spin.fail(`Contribution failed: ${e instanceof Error ? e.message : String(e)}`);
     log.info('You can retry with: teamai contribute --file <path>');
+    process.exitCode = 1;
 
     return;
   }

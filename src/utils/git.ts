@@ -16,6 +16,7 @@ import { GitAnswers } from './git-answers.js';
 import { gitFindsNoRepository, linkedWorktreesStamp, repositoryStamp } from './git-discovery.js';
 import { log } from '@teamai/shared/log';
 import { mergeTeamConfig } from './yaml.js';
+import { longPathArgs, longPathConfig } from '@teamai/shared/git-long-path';
 
 /** What simple-git accepts as a custom binary without its unsafe opt-in. */
 const SIMPLE_GIT_SAFE_BINARY = /^([a-z]:)?([a-z0-9/.\\_~-]+)$/i;
@@ -199,6 +200,10 @@ export function gitBlockTimeoutMs(): number {
   return 30_000;
 }
 
+// The implementation lives in @teamai/shared, so a provider package carries it without importing src/. Re-exported
+// here for the app's existing callers.
+export { longPathArgs, longPathConfig };
+
 /**
  * Create a SimpleGit instance for a given base path.
  *
@@ -212,7 +217,7 @@ export function gitBlockTimeoutMs(): number {
 export function createGit(basePath?: string, abort?: AbortSignal): SimpleGit {
   // Role filtering happens after checkout: an inactive skill's long path can
   // otherwise block the whole pull. Keep this override in the Git process.
-  const config = process.platform === 'win32' ? ['core.longpaths=true'] : [];
+  const config = longPathConfig();
 
   const options: Partial<SimpleGitOptions> = {
     binary: gitBinary(),
@@ -300,7 +305,7 @@ export function createGitWithBlockTimeout(basePath?: string, abort?: AbortSignal
   // with it, until the server dropped it. curl's own stall limit ends the
   // helper, a second after the kill so the kill still decides how the command fails.
   const config = [
-    ...(process.platform === 'win32' ? ['core.longpaths=true'] : []),
+    ...longPathConfig(),
     'http.lowSpeedLimit=1', `http.lowSpeedTime=${Math.ceil(block / 1000) + 1}`,
   ];
 

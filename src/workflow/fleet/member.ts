@@ -11,6 +11,7 @@ import type { HandoffOwner } from '../snapshot.js';
 import type { LocalConfig } from '../../types.js';
 import { errnoCode } from '../../utils/fs.js';
 import { log } from '@teamai/shared/log';
+import { MAX_TIMER_MS } from '@teamai/shared/timer';
 import { shellArgv, startGroupedCommand, STOPPED_EXIT_CODE, type GroupedCommand, type GroupedCommandExit } from '../shell-command.js';
 import { attemptHoldingSession, attemptRun, attemptRuntimePath } from '../runtimes/attempt.js';
 import { stopCancelledAttempts, stopLeftAttempt, stopLeftInProcess } from '../runtimes/cancelled.js';
@@ -665,13 +666,21 @@ async function runClaim(config: LocalConfig, { lock, claim, root, secrets, membe
   // origin took the push and its answer was lost: only the claim's member writes one over a claim. An answered one is
   // the owner's answer to the gate it asks, which only the owner writes over its question.
   const moved = async (error: FleetError): Promise<void> => {
-    if (gone !== undefined || cancelling !== undefined || cutOff !== undefined) return;
+    if (gone !== undefined || cancelling !== undefined) return;
     const now = await readAttemptRecord(config, run, attempt);
 
     // A read that could not reach teamai-reports shows nothing of what landed: the next beat reads again. A record this
     // teamai cannot parse, such as a newer teamai's, no later read parses either, so the step stops.
     if (!now.ok && now.error.code === 'reports_unreachable') return;
     const record = now.ok && now.value !== 'absent' && 'member' in now.value && now.value.member.id === member.id ? now.value : undefined;
+
+    // A step this member already cut off is stopping: nothing it reads changes what it does, but the owner's cancel still
+    // waits for the answer only this member writes.
+    if (cutOff !== undefined) {
+      if (record?.state === 'cancelling') cancelling = record;
+
+      return;
+    }
 
     if (record?.state === 'claimed' || record?.state === 'asking') {
       latest = record;
@@ -836,7 +845,7 @@ async function runClaim(config: LocalConfig, { lock, claim, root, secrets, membe
       const left = cutOffIn();
 
       if (left > 0) {
-        watch = setTimeout(watchProgress, left);
+        watch = setTimeout(watchProgress, Math.min(left, MAX_TIMER_MS));
 
         return;
       }
@@ -908,6 +917,11 @@ async function runClaim(config: LocalConfig, { lock, claim, root, secrets, membe
     if (cutOff !== undefined) {
       const saved = await save(`[teamai] ${lease.step} so far (run ${run}, attempt ${attempt})`);
       const kept = 'to' in saved ? `Its work so far is on ${ref}.` : `Its work since its last push is not on ${ref}: ${saved.error}`;
+
+      // The owner cancelled the claim while this member was cutting it off: the cancel is answered, which no one else
+      // writes, so its owner does not wait on it.
+      if (cancelling !== undefined) return await answered(config, cancelling, { pushed: 'to' in saved ? saved.to : latest.pushed, isStopped: await isStepStopped() });
+
       await sayStepStopped();
 
       return { error: { code: 'fleet_member_gone', message: `${cutOff} ${kept}` } };

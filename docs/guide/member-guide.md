@@ -42,6 +42,8 @@ Binding the new token can invalidate the old one at the backend. This option cha
 
 Then enroll each workspace you want synced: run `teamai bind-project` once there. Binding it to a ClawPro project is optional — add `--skip` to stay unbound, and no prompt asks again. A worktree inherits its main checkout's choice. The HTTP agent leaves a workspace where this never ran alone, saying so once per session; a workspace enrolled but still pending a project keeps asking in each new chat (and after a pause) until it is bound or skipped, and a non-interactive `teamai bind-project` lists the account's projects so a setup script can act on them.
 
+For a Knot A2A device on Linux, enroll with `teamai init --http <endpoint> --agent knot --token <agent-access-token>`. Run `teamai bind-project --agent knot` from the Bot's approved workspace to list available projects, then bind that exact directory with `teamai bind-project --agent knot --project-id <id>` (or withdraw with `--unbind`).
+
 Running it again with the same endpoint and key keeps them. Moving to another endpoint or key needs `--force`, and without it nothing is changed:
 
 ```text
@@ -108,6 +110,8 @@ teamai push --role pm
 ```
 
 A new skill, rule, or agent asks which directory it goes to. The choices come from your role and the active projects. An open pull request is updated in place.
+
+Push screens what it delivers for secrets (#2023). A file whose content matches a precise secret shape (vendor token prefixes, PEM blocks, JWTs, bearer headers) refuses the push; a loose `key=value` pair or a value of a local environment secret warns and pushes anyway. The report names the file, the line and the matched label, and prints either way; `--allow-secrets` pushes past a refusal on purpose.
 
 ### Check status
 

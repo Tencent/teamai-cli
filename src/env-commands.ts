@@ -508,6 +508,7 @@ export async function envAdd(
   // On Windows a key typed in another case is this variable: it is updated, not added a second time.
   const existingIdx = envConfig.variables.findIndex(v => sameEntryKey(v.key, key));
   const isUpdate = existingIdx !== -1;
+  let duplicates = 0;
 
   if (isUpdate) {
     envConfig.variables[existingIdx].value = value;
@@ -554,6 +555,10 @@ export async function envAdd(
           + `so pull does not deliver it. ${moveTo(files)}`,
       );
     }
+
+    // A key declared twice fails every read of the file (namespace resolution reports it as `duplicate`),
+    // and in legacy mode the shell keeps the last line, so an update has to leave one declaration.
+    duplicates = dropDuplicateVariables(envConfig.variables, key);
   } else {
     const newVar: EnvVariable = { key, value };
 
@@ -564,8 +569,12 @@ export async function envAdd(
     envConfig.variables.push(newVar);
   }
 
+  const duplicatesNote = duplicates === 0
+    ? ''
+    : `, and ${options.dryRun ? 'would remove' : 'removed'} ${declarationCount(duplicates)}`;
+
   if (options.dryRun) {
-    log.info(`[dry-run] Would ${isUpdate ? 'update' : 'add'} env variable${where}: ${key}=${value}`);
+    log.info(`[dry-run] Would ${isUpdate ? 'update' : 'add'} env variable${where}: ${key}=${value}${duplicatesNote}`);
 
     return;
   }
@@ -574,7 +583,7 @@ export async function envAdd(
   await envHandler.writeEnvYaml(envYamlPath, envConfig);
 
   const action = isUpdate ? 'Updated' : 'Added';
-  log.success(`${action} env variable${where}: ${key}=${value}`);
+  log.success(`${action} env variable${where}: ${key}=${value}${duplicatesNote}`);
   log.info('Run `teamai push` to sync to team repo.');
 }
 
@@ -691,7 +700,7 @@ export async function envRemove(
     return;
   }
 
-  envConfig.variables.splice(idx, 1);
+  envConfig.variables = envConfig.variables.filter(v => !sameEntryKey(v.key, key));
   await envHandler.writeEnvYaml(envYamlPath, envConfig);
 
   log.success(`Removed env variable${where}: ${key}`);
@@ -754,6 +763,20 @@ function dropDuplicateSecrets(secrets: WrittenSecretDeclaration[], key: string, 
   for (let i = 0; i < secrets.length; i++) {
     if (!sameEntryKey(secrets[i].key, key) || ++seen <= keep) continue;
     secrets.splice(i--, 1);
+    removed++;
+  }
+
+  return removed;
+}
+
+/** Remove the declarations of `key` after the first of them, which the update just set; answers how many. */
+function dropDuplicateVariables(variables: EnvVariable[], key: string): number {
+  let seen = 0;
+  let removed = 0;
+
+  for (let i = 0; i < variables.length; i++) {
+    if (!sameEntryKey(variables[i].key, key) || ++seen <= 1) continue;
+    variables.splice(i--, 1);
     removed++;
   }
 

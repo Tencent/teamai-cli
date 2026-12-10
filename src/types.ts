@@ -460,7 +460,7 @@ export const SOURCE_PULL_TTL_MS = 24 * 60 * 60 * 1000;
 export const TEAMAI_SOURCES_DIR = path.join(getUserHome(), '.teamai', 'sources');
 
 /** Git hosting provider. `git` is the transport-only fallback for arbitrary hosts. */
-export const ProviderNameSchema = z.enum(['tgit', 'github', 'cnb', 'gitlab', 'gitcode', 'git']);
+export const ProviderNameSchema = z.enum(['tgit', 'github', 'cnb', 'gitlab', 'gitcode', 'codeup', 'git']);
 
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
@@ -714,6 +714,17 @@ export const DEFAULT_TOOL_PATHS = {
     mcpProject: '.mcp.json',
     userScope: { rules: '.workbuddy/rules', agents: '.workbuddy/agents' },
   },
+  // WorkBuddy Pro mirrors WorkBuddy's layout under its own `.workbuddypro/` root.
+  workbuddypro: {
+    skills: '.workbuddypro/skills',
+    rules: '.codebuddy/rules',
+    settings: '.workbuddypro/settings.json',
+    claudemd: 'AGENTS.md',
+    agents: '.workbuddypro/agents',
+    mcp: '.workbuddypro/mcp.json',
+    mcpProject: '.mcp.json',
+    userScope: { rules: '.workbuddypro/rules', agents: '.workbuddypro/agents' },
+  },
   // OpenCode reads project config from <root>/.opencode/ but user config from
   // ~/.config/opencode/ — a different prefix, hence userScope. Skills are also
   // read natively from .claude/skills, but we write .opencode/skills so an
@@ -755,6 +766,17 @@ export const DEFAULT_TOOL_PATHS = {
     mcp: '.gemini/config/mcp_config.json',
     mcpProject: '.agents/plugins/teamai/mcp_config.json',
     userScope: { skills: '.gemini/config/skills', rules: '.gemini/config/rules', agents: '.gemini/config/agents' },
+  },
+  // Grok reads user files from ~/.grok and project files from <root>/.grok.
+  // MCP servers share config.toml with the rest of the tool's settings.
+  grok: {
+    skills: '.grok/skills',
+    rules: '.grok/rules',
+    agents: '.grok/agents',
+    settings: '.grok/hooks/teamai.json',
+    mcp: '.grok/config.toml',
+    mcpProject: '.grok/config.toml',
+    userScope: { skills: '.grok/skills', rules: '.grok/rules', agents: '.grok/agents', settings: '.grok/hooks/teamai.json' },
   },
 } satisfies Record<ToolId, z.infer<typeof ToolPathsSchema>>;
 
@@ -3806,6 +3828,9 @@ export function isDataBranch(branch: string): branch is DataBranch {
 
 /** Worktree directory (under .teamai) used to stage knowledge PRs off the active tree. */
 export const KNOWLEDGE_WORKTREE_DIRNAME = 'knowledge-wt';
+
+/** Lock filename (beside the knowledge-wt checkout) guarding concurrent knowledge PR writes. */
+export const KNOWLEDGE_LOCK_FILENAME = '.knowledge-lock';
 
 /**
  * Every worktree directory teamai creates. A side branch's `.gitignore` lists
