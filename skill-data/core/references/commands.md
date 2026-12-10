@@ -498,6 +498,8 @@ Generated: do not edit by hand. Regenerate with
 
 - `teamai bind-project` — Enroll the current workspace in HTTP local-agent sync and bind it to a ClawPro project. A workspace where this never ran is left alone
   - `--project-id <id>` — Project ID from /projects/mine
+  - `--agent <name>` — Bind the exact current directory for an enrolled Knot device
+  - `--unbind` — Unbind the current Knot workspace from its ClawPro project and withdraw A2A scope
   - `--skip` — Enroll the current workspace without a project (never prompt again)
 
 ## contribute

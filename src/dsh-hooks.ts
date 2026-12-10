@@ -8,6 +8,8 @@
  */
 
 import path from 'node:path';
+import { createRequire } from 'node:module';
+import { readdirSync } from 'node:fs';
 import YAML from 'yaml';
 import { reconcileHooks } from './hooks.js';
 import type { BuiltinHookOverride } from './builtin-hooks.js';
@@ -21,6 +23,38 @@ export const DSH_HOOK_CONFIG_FILE = 'hooks.json';
 export const DSH_PATCH_FILE = 'cordis.patch.yml';
 export const DSH_HOOK_PLUGIN_ID = 'teamai-hooks-claude-code';
 export const DSH_HOOK_PLUGIN_PACKAGE = '@deepseek-ai/dsh-hooks-claude-code';
+
+/**
+ * Whether the hook-bridge plugin resolves from dsh's own installation. dsh loads
+ * `$DSH_HOME/cordis.patch.yml` on every boot and resolves its patch rows against
+ * the active profile's dependencies (its boot log names the profile it loaded
+ * the plugin from), so a row naming the plugin is a dangling reference when no
+ * profile has the package (a stock desktop install ships neither it nor its
+ * peer). teamai probes the profiles under dsh's home rather than its own module
+ * graph, so a member who installed the plugin in the profile they use keeps it.
+ */
+export function dshHookPluginResolvable(): boolean {
+  const home = toolHome('dsh');
+  const roots = [home];
+
+  try {
+    for (const entry of readdirSync(path.join(home, 'profiles'), { withFileTypes: true })) {
+      if (entry.isDirectory()) roots.push(path.join(home, 'profiles', entry.name));
+    }
+  } catch {
+    // No profiles directory: dsh's own home is the only root.
+  }
+
+  return roots.some((root) => {
+    try {
+      createRequire(path.join(root, 'package.json')).resolve(DSH_HOOK_PLUGIN_PACKAGE);
+
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
 
 /**
  * Whether DeepSeek Harness is installed: its home (`toolHome('dsh')`) exists.
@@ -182,6 +216,18 @@ export async function reconcileDshHooks(
   }
 
   await writeIfChanged(patchPath, DSH_LEGACY_PATCH);
+
+  // dsh applies the home patch on every boot; mounting the bridge there without
+  // the plugin present leaves a dangling reference it must resolve at startup (#2262).
+  if (!dshHookPluginResolvable()) {
+    log.warn(`${DSH_HOOK_PLUGIN_PACKAGE} does not resolve from ${toolHome('dsh')}, so teamai left `
+      + `${homePatchPath} unchanged and DeepSeek Harness does not load teamai's hooks. Install the plugin `
+      + `and its peer @deepseek-ai/dsh-hook-protocol into the dsh profile you use (a version line matching `
+      + 'your dsh), then run `teamai hooks inject` again.');
+
+    return;
+  }
+
   const mounted = await mountDshHooks(configPath);
 
   if (mounted === null) {

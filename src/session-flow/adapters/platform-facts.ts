@@ -20,6 +20,7 @@ export const SESSION_PLATFORM_FACTS = {
   cursor: BUILT_IN_FACTS.cursor.platforms.cursor,
   opencode: BUILT_IN_FACTS.opencode.platforms.opencode,
   agy: BUILT_IN_FACTS.agy.platforms.agy,
+  grok: BUILT_IN_FACTS.grok.platforms.grok,
   pi: BUILT_IN_FACTS.pi.platforms.pi,
   omp: BUILT_IN_FACTS.pi.platforms.omp,
   muse: BUILT_IN_FACTS.muse.platforms.muse,

@@ -71,11 +71,11 @@ describe('promptForSelfModeAgents — interactive Auto option', () => {
     expect(result).toEqual(['cursor']);
   });
 
-  it('offers exactly 11 options (Auto + 10 tools)', async () => {
+  it('offers exactly 12 options (Auto + 11 tools)', async () => {
     vi.mocked(askSelection).mockResolvedValueOnce([0]);
     await promptForSelfModeAgents({});
     const [, itemCount] = vi.mocked(askSelection).mock.calls[0];
-    expect(itemCount).toBe(11);
+    expect(itemCount).toBe(12);
   });
 
   it('offers Muse Code with its ~/.config/muse root', async () => {

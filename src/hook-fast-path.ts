@@ -106,8 +106,11 @@ export function argvVerdict(argv: readonly string[], env: NodeJS.ProcessEnv, pla
   // `--matcher TodoWrite` is the entry an earlier release installed, until the next pull removes it.
   if (env[ATTEMPT_ENV] || FULL_DISPATCH_TOOLS.has(tool) || matcher === 'TodoWrite') return { kind: 'full' };
 
-  // A Claude-format hook may belong to Cursor or Copilot CLI, which the full dispatch tells apart (claude-hook-host.ts).
-  if (tool === 'claude' && (env.CURSOR_VERSION?.trim() || env.COPILOT_PROJECT_DIR?.trim())) return { kind: 'full' };
+  // A Claude-format hook may belong to Cursor, Copilot, or Grok, which the full dispatch tells apart (claude-hook-host.ts).
+  // Grok also runs Cursor's entries when that feature is on, so those leave the fast path too.
+  if (tool === 'claude' && (env.CURSOR_VERSION?.trim() || env.COPILOT_PROJECT_DIR?.trim() || env.GROK_HOOK_EVENT?.trim())) return { kind: 'full' };
+
+  if (tool === 'cursor' && env.GROK_HOOK_EVENT?.trim()) return { kind: 'full' };
 
   return { kind: 'payload', hook: { event: fastEvent, tool, matcher: matcher ?? '*' } };
 }
