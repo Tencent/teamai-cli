@@ -36,6 +36,9 @@ describe('teamai/launch-through-workflows', () => {
   rule.invalid('rejects a tool binary given a subcommand it may not run', `crossSpawn('opencode', ['run', prompt]);`);
   rule.valid('allows asking a tool binary its version', `probeBinary('claude', ['--version'], executor); probeBinary('opencode');`, { filename: 'src/pkg/env-detect.ts' });
   rule.valid('allows serving and reading opencode sessions', `crossSpawn('opencode', ['serve', '--port', port]); execCommand('opencode', ['session', 'list']);`);
+  rule.valid('allows asking Codex for the catalog it ships', `execCommand('codex', ['debug', 'models', '--bundled']);`);
+  rule.invalid('rejects a Codex debug subcommand that can drive a model', `execCommand('codex', ['debug', 'app-server']);`);
+  rule.invalid('rejects a Codex debug call whose subcommand it cannot read', `execCommand('codex', ['debug', subcommand]);`);
   rule.valid('allows a call that names a tool and starts no process', `toolHome('agy'); reconcileHooks('claude', []);`);
   rule.invalid('rejects a tool binary run through a method of a process helper', `await this.execute('claude', ['-p', prompt]);`);
   rule.valid('allows a workflow driver to run a tool binary', `spawn('claude', ['-p', prompt]);`, { filename: 'src/workflow/drivers/local/feature.ts' });

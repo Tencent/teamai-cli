@@ -2282,6 +2282,39 @@ describe('Codex delivered model candidates', () => {
     expect((fs.statSync(catalog).mode & 0o777)).toBe(0o600);
   });
 
+  it.skipIf(process.platform === 'win32')('gives every entry the instructions the installed Codex ships, never a one-liner', async () => {
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, 'codex'), [
+      '#!/bin/sh',
+      `printf '%s' '${JSON.stringify({
+        models: [
+          { slug: 'gpt-6.2-sol', base_instructions: 'Instructions for the newest family.' },
+          { slug: 'gpt-5.5', base_instructions: 'Instructions for the family this id names.' },
+        ],
+      })}'`,
+      '',
+    ].join('\n'), { mode: 0o755 });
+    vi.stubEnv('PATH', bin);
+
+    await reconcile('codex', [model('managed-a'), model('gpt-5.5-turbo')], true, undefined, root);
+
+    const entries = JSON.parse(fs.readFileSync(path.join(root, 'teamai-model-catalog.json'), 'utf8')).models;
+    expect(entries[1].base_instructions).toBe('Instructions for the family this id names.');
+    expect(entries[0].base_instructions).toContain('# How you work');
+  });
+
+  it('falls back to the bundled Codex prompt when no Codex build answers', async () => {
+    vi.stubEnv('PATH', path.join(root, 'empty-bin'));
+
+    await reconcile('codex', [model('managed-a')], true, undefined, root);
+
+    const [entry] = JSON.parse(fs.readFileSync(path.join(root, 'teamai-model-catalog.json'), 'utf8')).models;
+    expect(entry.base_instructions).toContain('# How you work');
+    expect(entry.base_instructions).toContain('# Tool Guidelines');
+    expect(entry.base_instructions.length).toBeGreaterThan(10_000);
+  });
+
   it('keeps a member gateway active while registering the delivered provider and catalog', async () => {
     const config = path.join(root, 'config.toml');
     fs.writeFileSync(config, [
