@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { promisify } from 'node:util';
@@ -39,7 +39,7 @@ import { getMachineId, deriveInstanceId, deriveLocalAgentId } from './machine-id
 import { EXCLUDED_RULE_NAMES } from './builtin-rules.js';
 import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename } from './resources/rule-format.js';
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
-import { resolveTeamaiEntryScript } from './builtin-hooks.js';
+import { resolveCliEntry, resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
 import { grokModelOf, isGrokModelKey, readGrokConfig, setGrokDefault, spliceGrokModel, type GrokConfig, type GrokModel } from './grok-models.js';
 import {
@@ -103,7 +103,9 @@ import {
   resolveGitExclude,
   resolveToolRootDir,
   CLAUDE_TOOL_ID,
+  CODEX_TOOL_ID,
   DEFAULT_CLAUDE_ROOT,
+  RELOCATABLE_TOOLS,
   getTokenPath,
   TEAMAI_CLAUDEMD_START,
   TEAMAI_CLAUDEMD_END,
@@ -145,6 +147,19 @@ import { parseYaml } from '@teamai/shared/yaml';
 import { getHermesConfigPath } from './hermes-config.js';
 import { resolveOpenclawConfigPath } from './openclaw-home.js';
 import { realHost, toolHome } from './tool-home.js';
+import {
+  codexContainerHash,
+  codexManagedContainer,
+  codexProviderBaseUrl,
+  codexString,
+  hasInlineModelProviders,
+  parseCodex,
+  renderTeamaiProviderBlock,
+  setCodexProviderBlock,
+  setTopLevelString,
+  teamaiProviderTable,
+} from './models/codex-config.js';
+import { CODEX_BASE_INSTRUCTIONS } from './models/codex-instructions.js';
 import YAML from 'yaml';
 import { signalChild } from '@teamai/shared/process-group';
 
@@ -176,8 +191,24 @@ const LOCAL_AGENT_FETCH_TIMEOUT_MS = 15_000;
  */
 const LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS = 3_000;
 
+/**
+ * Soft total budget for foreground session-start sync + inline command execution.
+ * Kept safely below the 8s handler timeout and 9s hard exit so remaining commands
+ * are handed off cleanly to the detached worker instead of being killed mid-flight.
+ */
+const SESSION_START_SOFT_BUDGET_MS = 5_500;
+
+/** Minimum remaining foreground budget required before starting a network download. */
+const MIN_FOREGROUND_DOWNLOAD_BUDGET_MS = 1_500;
+
 /** Active per-fetch timeout; overridden to the hook value inside foreground hooks. */
 let activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+/** Commands a foreground hook wrote aside; spawned after this process releases the sync lock. */
+let deferredApplyFile: string | undefined;
+
+/** Inventory a foreground session-start wrote aside; reported after this process releases the sync lock. */
+let deferredInventoryFile: string | undefined;
 
 type LocalAgentScope = 'instance' | 'user' | 'project';
 
@@ -368,6 +399,18 @@ const ModelDeliveryEntryRecordSchema = z.object({
   hash: z.string().min(1),
 }).catchall(JsonValueSchema);
 
+const CodexTopLevelBackupSchema = z.object({
+  model: z.string().nullable(),
+  model_provider: z.string().nullable(),
+  model_catalog_json: z.string().nullable(),
+});
+
+const CodexTopLevelRecordSchema = z.object({
+  owned: z.boolean(),
+  previous: CodexTopLevelBackupSchema.optional(),
+  writtenHashes: z.record(z.string(), z.string()).optional(),
+});
+
 const ModelDeliveryFileRecordSchema = z.object({
   agent: ModelConfigToolSchema,
   provider: z.string().min(1),
@@ -380,6 +423,10 @@ const ModelDeliveryFileRecordSchema = z.object({
   rowHadConfig: z.boolean().optional(),
   /** Grok: the `[models] default` teamai set; any other value there is the member's choice. */
   defaultModel: z.string().min(1).optional(),
+  /** Codex candidate file named by `model_catalog_json`. */
+  catalogFile: z.string().optional(),
+  /** Whether teamai owns Codex's top-level model selection, and what it replaced. */
+  codexTopLevel: CodexTopLevelRecordSchema.optional(),
 }).catchall(JsonValueSchema);
 
 const ModelDeliveryCredentialRecordSchema = z.object({
@@ -471,6 +518,12 @@ function messageOf(cause: unknown): string {
 }
 
 function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
+  // codex-internal and tcodex normalize to codex, but this phase only writes the
+  // real Codex home. Reject them before that fold so their config stays untouched.
+  if (tool === 'codex-internal' || tool === 'tcodex') return undefined;
+
+  if (tool === 'codex') return 'codex';
+
   const normalized = normalizeAgentType(tool ?? '');
 
   if (normalized === 'codebuddy' || normalized === 'codebuddy-internal') return 'codebuddy';
@@ -764,6 +817,16 @@ async function memberToolRoots(workspacePath?: string): Promise<Record<string, s
 /** Claude Code's user root on this machine, honoring a relocated CLAUDE_CONFIG_DIR. */
 async function claudeUserRoot(): Promise<string> {
   return resolveToolRootDir(CLAUDE_TOOL_ID, DEFAULT_CLAUDE_ROOT, await memberToolRoots());
+}
+
+/** Codex's user root: CODEX_HOME, else the root `teamai init` recorded, else ~/.codex. */
+async function codexUserRoot(): Promise<string> {
+  const { envVar, defaultRoot } = RELOCATABLE_TOOLS[CODEX_TOOL_ID];
+  const fromEnv = envVar ? process.env[envVar]?.trim() : undefined;
+
+  if (fromEnv) return fromEnv;
+
+  return resolveToolRootDir(CODEX_TOOL_ID, defaultRoot, await memberToolRoots());
 }
 
 /**
@@ -1655,7 +1718,6 @@ export async function execPluginCommand(
   timeoutMs: number,
   a2a?: { deviceToken?: string; hermesRuntime?: HermesA2aRuntime },
 ): Promise<void> {
-  const { spawn } = await import('node:child_process');
   const hermesRuntime = a2a?.hermesRuntime;
   let hermesEnv: NodeJS.ProcessEnv | undefined;
 
@@ -1843,7 +1905,6 @@ async function scheduleA2aPlugins(
 
 async function spawnPluginReconcile(env: Record<string, string>): Promise<void> {
   if (!process.argv[1]) return;
-  const { spawn } = await import('node:child_process');
 
   const child = spawn(process.execPath, [process.argv[1], 'source', 'reconcile-plugins'], {
     detached: process.platform !== 'win32',
@@ -2855,7 +2916,7 @@ async function scanModelsFromDisk(tool: string, workspacePath?: string): Promise
   const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
   const agentKind = modelAgentKind(tool);
 
-  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok')) {
+  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok' || agentKind === 'codex')) {
     if (workspacePath) return [];
     const record = manifest.deliveredModels?.[agentKind];
 
@@ -3047,8 +3108,12 @@ export type ReportPayload = AgentIdentityPayload & {
   workspaces?: Array<ReportedWorkspace & ReportedScopeResources>;
 };
 
-/** The body of a local-agent sync. */
-export type SyncPayload = AgentIdentityPayload & { status: string; workspaces?: ReportedWorkspace[] };
+/** The body of a local-agent sync. `workspaces` stays the full list; `active_workspace` is the hook's cwd. */
+export type SyncPayload = AgentIdentityPayload & {
+  status: string;
+  active_workspace?: string;
+  workspaces?: ReportedWorkspace[];
+};
 
 /**
  * Identity fields shared by the local-agent report/sync payloads.
@@ -3488,6 +3553,10 @@ export async function buildSyncPayload(
   const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
   const currentTool = normalizeAgentType(context.tool ?? 'workbuddy');
   const targetPaths = selectToolWorkspaces(config, currentPath, currentTool);
+
+  // The list stays complete so the server can replace its snapshot. This field
+  // tells it to diff and return commands for the workspace this hook is in.
+  if (currentPath) payload.active_workspace = currentPath;
 
   if (targetPaths.length > 0) {
     payload.workspaces = targetPaths.map((wsPath) => {
@@ -5093,6 +5162,22 @@ async function removeWorkspaceModels(): Promise<string[]> {
     }
   }
 
+  const deliveredCodex = manifest.deliveredModels?.codex;
+
+  if (deliveredCodex && Object.keys(deliveredCodex.files).length > 0) {
+    try {
+      await reconcileCodexModels([], true, deliveredCodex, await codexUserRoot(), async (record) => {
+        await writeJsonAtomic(getModelManifestPath(), {
+          ...manifest,
+          deliveredModels: { ...manifest.deliveredModels, codex: record },
+        });
+      });
+    } catch (e) {
+      left.push(...Object.keys(deliveredCodex.files));
+      log.warn(`Could not remove teamai's Codex models from ${Object.keys(deliveredCodex.files).join(', ')}: ${messageOf(e)}`);
+    }
+  }
+
   return left;
 }
 
@@ -5247,6 +5332,26 @@ function claudeEnvForModel(model: DeliveredModel): ClaudeGatewayEnv {
 }
 
 /**
+ * Drop the Codex provider and candidate catalog the agent delivered into `codexRoot`.
+ * For `teamai init` moving the Codex root: a leftover `model_provider = "teamai"`
+ * or catalog path would stop Codex from starting. No-op when nothing was delivered.
+ */
+export async function releaseCodexModelConfig(codexRoot: string): Promise<void> {
+  const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
+  const previous = manifest.deliveredModels?.codex;
+
+  if (!previous || Object.keys(previous.files).length === 0) return;
+
+  await reconcileCodexModels([], true, previous, codexRoot, async (record) => {
+    await writeJsonAtomic(getModelManifestPath(), {
+      ...manifest,
+      deliveredModels: { ...manifest.deliveredModels, codex: record },
+    });
+  });
+  log.info(`Removed the delivered Codex model config from ${codexRoot}`);
+}
+
+/**
  * Drop the gateway env and model profile the agent delivered into `claudeRoot`,
  * and forget them in the manifest. For `teamai init` moving the Claude root:
  * the credentials would otherwise stay in a profile nothing syncs any more.
@@ -5280,11 +5385,15 @@ async function reconcileClaudeModels(
   const env = { ...rawEnv };
 
   if (models.length === 0) {
-    const canRemoveGateway = Object.entries(previousHashes).every(
-      ([key, hash]) => entryHash(env[key]) === hash,
+    // A key the member already removed is not a value. Hashing it throws, and
+    // there is nothing left to delete.
+    const recorded = Object.entries(previousHashes);
+
+    const canRemoveGateway = recorded.every(
+      ([key, hash]) => env[key] === undefined || entryHash(env[key]) === hash,
     );
 
-    if (canRemoveGateway && Object.keys(previousHashes).length > 0) {
+    if (canRemoveGateway && recorded.some(([key]) => env[key] !== undefined)) {
       for (const key of Object.keys(previousHashes)) delete env[key];
       settings.env = env;
       await writeModelJson(settingsPath, settings);
@@ -5361,13 +5470,16 @@ async function reconcileClaudeModels(
   ));
 
   if (!canManage) {
-    manifest.claudeEnv = {};
-
-    return;
+    // A success ack tells the server this model is delivered, so it stops sending
+    // the command. Fail instead: the member's gateway stays put, and a later sync
+    // can write it once those keys are gone.
+    throw new Error(
+      'apply_model_config: skipped claude gateway: settings.json already has a user-owned Anthropic config',
+    );
   }
 
   for (const [key, hash] of Object.entries(previousHashes)) {
-    if (entryHash(env[key]) === hash) delete env[key];
+    if (env[key] !== undefined && entryHash(env[key]) === hash) delete env[key];
   }
 
   Object.assign(env, desired);
@@ -5394,7 +5506,7 @@ async function applyModelConfig(
   // OpenClaw, Hermes and DSH read delivered models only in their home config,
   // so a workspace command writes that file, as their skills already land where
   // the tool reads them. No project scope to honour, nothing to refuse.
-  const scope = agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh'
+  const scope = agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'codex'
     ? 'user' : normalizeScope(command.scope);
 
   const workspacePath = scope === 'project'
@@ -5417,7 +5529,7 @@ async function applyModelConfig(
 
   // The record is saved through `commit`, after the writes land: a failed record write rolls the files back instead
   // of leaving the member with models the manifest does not know teamai delivered.
-  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok') => async (record: ModelDeliveryRecord): Promise<void> => {
+  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok' | 'codex') => async (record: ModelDeliveryRecord): Promise<void> => {
     await writeJsonAtomic(getModelManifestPath(), {
       ...manifest,
       deliveredModels: { ...manifest.deliveredModels, [kind]: record },
@@ -5452,6 +5564,18 @@ async function applyModelConfig(
       : path.join(toolHome('grok'), 'config.toml');
 
     await reconcileGrokModels(models, fullSnapshot, manifest.deliveredModels?.grok, file, saveDelivered('grok'), workspacePath !== undefined);
+
+    return;
+  }
+
+  if (agentKind === 'codex') {
+    // An explicit profile switch takes precedence over server delivery. Keep
+    // both the Agent config and delivery manifest intact for a later restore.
+    const { isModelProfileManaged } = await import('./models/switch.js');
+
+    if (await isModelProfileManaged('codex')) return;
+
+    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.codex, await codexUserRoot(), saveDelivered('codex'));
 
     return;
   }
@@ -6449,15 +6573,75 @@ async function executeCommand(
   return commandVersion(command, kind);
 }
 
+interface ProcessCommandsOptions {
+  /** Soft wall-clock deadline (epoch ms); remaining commands hand off cleanly once reached. */
+  softDeadlineMs?: number;
+  /** Whether remaining commands can be handed off to the detached background worker. */
+  allowDefer?: boolean;
+}
+
+interface ProcessCommandsResult {
+  modelConfigApplied: boolean;
+  deferredCommands: LocalAgentCommand[];
+  executedProjectCopyChange: boolean;
+}
+
+/** The name of a caught error that stands for a timeout or abort. */
+const TransientTimeoutNameSchema = z.object({ name: z.enum(['TimeoutError', 'AbortError']) });
+
+/**
+ * Whether `cause` represents a transient local fetch timeout / abort (e.g.
+ * `AbortSignal.timeout`) rather than a deterministic installation error.
+ * Transient timeouts must NOT be acked as `failed`, which would otherwise
+ * pollute backend status and trigger retry storms on subsequent syncs.
+ */
+function isTransientTimeoutError(cause: unknown): boolean {
+  return TransientTimeoutNameSchema.safeParse(cause).success;
+}
+
+/** A download URL that names something to fetch. */
+const DownloadUrlSchema = z.string().refine((url) => url.trim().length > 0);
+
+/** Whether executing `command` requires a network download (`downloadResource`). */
+function commandRequiresDownload(command: LocalAgentCommand): boolean {
+  return commandAction(command) === 'install'
+    && commandKind(command) !== null
+    && DownloadUrlSchema.safeParse(command.download_url).success;
+}
+
+/**
+ * Order commands for foreground session-start execution: fast local-only commands
+ * (model config, MCP, hook rules, uninstalls) run first so they are immediately
+ * ready for the session; network downloads run afterward and hand off cleanly if
+ * the foreground budget runs low. Relative order within each bucket is preserved.
+ */
+function orderCommandsForForeground(commands: LocalAgentCommand[]): LocalAgentCommand[] {
+  const localOnly: LocalAgentCommand[] = [];
+  const downloads: LocalAgentCommand[] = [];
+
+  for (const command of commands) {
+    if (commandRequiresDownload(command)) downloads.push(command);
+    else localOnly.push(command);
+  }
+
+  return [...localOnly, ...downloads];
+}
+
 async function processCommands(
   config: LocalAgentConfig,
   commands: LocalAgentCommand[],
   context: LocalAgentContext,
-): Promise<boolean> {
+  options?: ProcessCommandsOptions,
+): Promise<ProcessCommandsResult> {
   const tag = localAgentTag(context);
   let modelConfigApplied = false;
+  let executedProjectCopyChange = false;
+  const deferredCommands: LocalAgentCommand[] = [];
+  const savedFetchTimeoutMs = activeFetchTimeoutMs;
 
-  for (const command of commands) {
+  for (let i = 0; i < commands.length; i++) {
+    const command = commands[i];
+
     // Keep these special types aligned with executeCommand's direct branches.
     // Resource commands are recognized generically by commandKind/action;
     // everything else is a future protocol extension and must be skipped.
@@ -6474,21 +6658,54 @@ async function processCommands(
       continue;
     }
 
+    if (options?.softDeadlineMs !== undefined) {
+      const remainingMs = options.softDeadlineMs - Date.now();
+      const needsDownload = commandRequiresDownload(command);
+      const minRequiredMs = needsDownload ? MIN_FOREGROUND_DOWNLOAD_BUDGET_MS : 250;
+
+      if (options.allowDefer && remainingMs < minRequiredMs) {
+        deferredCommands.push(...commands.slice(i));
+        log.debug(
+          `${tag} foreground budget low (${remainingMs}ms left); handing off ${deferredCommands.length} remaining command(s) to background`,
+        );
+        break;
+      }
+
+      if (remainingMs > 0) {
+        activeFetchTimeoutMs = Math.max(500, Math.min(savedFetchTimeoutMs, remainingMs));
+      }
+    }
+
     try {
       const version = await executeCommand(config, command, context);
       await ackCommand(config, tag, command, 'success', version, undefined, context.tool ?? 'workbuddy');
 
       if (command.type === 'apply_model_config') modelConfigApplied = true;
+
+      if (changesProjectCopies(command)) executedProjectCopyChange = true;
       log.debug(`${tag} command ${command.id} (${command.type ?? ''}) succeeded`);
 
       // Uninstall succeeded — skip remaining commands; the hook process exits naturally.
       if (command.type === 'uninstall_teamai') {
         log.debug(`${tag} uninstall_teamai completed — remaining commands skipped`);
 
-        return modelConfigApplied;
+        return { modelConfigApplied, deferredCommands, executedProjectCopyChange };
       }
     } catch (e) {
       const error = messageOf(e);
+
+      if (isTransientTimeoutError(e)) {
+        log.error(`${tag} command ${command.id} timed out: ${error} (skipping failed ack)`);
+
+        if (options?.allowDefer) {
+          deferredCommands.push(...commands.slice(i));
+          log.debug(`${tag} handing off timed-out command ${command.id} and ${deferredCommands.length - 1} remaining command(s) to background`);
+          break;
+        }
+
+        continue;
+      }
+
       log.error(`${tag} command ${command.id} failed: ${error}`);
 
       try {
@@ -6496,10 +6713,12 @@ async function processCommands(
       } catch (ackError) {
         log.debug(`${tag} failed to ack command ${command.id}: ${messageOf(ackError)}`);
       }
+    } finally {
+      activeFetchTimeoutMs = savedFetchTimeoutMs;
     }
   }
 
-  return modelConfigApplied;
+  return { modelConfigApplied, deferredCommands, executedProjectCopyChange };
 }
 
 /** Whether `command` installs or removes a project skill, rule or prompt, which the `local-agent` block lists (#915). */
@@ -6517,14 +6736,26 @@ export async function reportAndSyncLocalAgent(context: LocalAgentContext): Promi
     return false;
   }
 
+  deferredApplyFile = undefined;
+  deferredInventoryFile = undefined;
+
   try {
     return await syncLocalAgent(context);
   } finally {
     await releaseLock(localAgentLockPath());
+    const handoff = deferredApplyFile;
+    const inventory = deferredInventoryFile;
+    deferredApplyFile = undefined;
+    deferredInventoryFile = undefined;
+
+    if (handoff) spawnForegroundCommandApply(handoff);
+
+    if (inventory) spawnInventoryReport(inventory);
   }
 }
 
 async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
+  const runStartedAt = Date.now();
   const config = await loadLocalAgentConfig();
 
   if (!config) return false;
@@ -6600,8 +6831,28 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   const tool = context.tool ?? 'workbuddy';
   let reportedInstanceId: string | undefined;
 
+  // A foreground fetch dies at 3s. Reporting every workspace's skills, rules and
+  // MCPs holds the server for longer than that, so the report is aborted and the
+  // sync this session needs never starts. Prompt-submit leaves the inventory to
+  // a later pass. Session-start hands it to a detached process once this one
+  // releases the lock; that process keeps the full fetch budget and does not
+  // block the IDE. A session-start that is not inside the foreground cap still
+  // reports here, as do post-tool-use and stop.
+  const deferInventoryReport = context.event?.type === 'prompt_submit'
+    || (activeFetchTimeoutMs === LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS && context.event?.type === 'session_start');
+
+  if (!skipReport && deferInventoryReport && context.event?.type === 'session_start') {
+    try {
+      deferredInventoryFile = await writeInventoryHandoff(context);
+      log.debug(`${tag} inventory report handed to a background process`);
+    } catch (error) {
+      deferredInventoryFile = undefined;
+      log.debug(`${tag} could not hand the inventory report off (${messageOf(error)})`);
+    }
+  }
+
   try {
-    if (!skipReport) {
+    if (!skipReport && !deferInventoryReport) {
       const reportPayload = await buildReportPayload(config, context);
 
       const report = await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
@@ -6611,6 +6862,8 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
       reportedInstanceId = report?.instance_id;
       log.debug(`${tag} report OK`);
+    } else if (!skipReport && deferInventoryReport) {
+      log.debug(`${tag} inventory report deferred; sync still runs`);
     }
 
     const syncPayload = await buildSyncPayload(config, context);
@@ -6644,10 +6897,49 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
     if (commands.length > 0) {
       log.debug(`${tag} sync returned ${commands.length} command(s): ${commands.map((c) => `${c.type}#${c.id}`).join(', ')}`);
-      changedProjectCopies = commands.some(changesProjectCopies);
-      const modelConfigApplied = await processCommands(config, commands, context);
+    }
 
-      if (modelConfigApplied && !skipReport) {
+    if (commands.length > 0 && shouldDeferForegroundCommands(context.event?.type)) {
+      try {
+        deferredApplyFile = await writeForegroundCommandHandoff(commands, context);
+        log.debug(`${tag} handed ${commands.length} command(s) to a background apply`);
+      } catch (error) {
+        deferredApplyFile = undefined;
+        log.debug(`${tag} could not hand commands off (${messageOf(error)}); applying them here`);
+      }
+    }
+
+    if (!deferredApplyFile && commands.length > 0) {
+      const isForegroundSessionStart = context.event?.type === 'session_start'
+        && activeFetchTimeoutMs === LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS;
+
+      const orderedCommands = isForegroundSessionStart ? orderCommandsForForeground(commands) : commands;
+
+      const result = await processCommands(
+        config,
+        orderedCommands,
+        context,
+        isForegroundSessionStart
+          ? {
+              softDeadlineMs: runStartedAt + SESSION_START_SOFT_BUDGET_MS,
+              allowDefer: canSpawnForegroundHandoff(),
+            }
+          : undefined,
+      );
+
+      changedProjectCopies = result.executedProjectCopyChange;
+
+      if (result.deferredCommands.length > 0) {
+        try {
+          deferredApplyFile = await writeForegroundCommandHandoff(result.deferredCommands, context);
+          log.debug(`${tag} handed ${result.deferredCommands.length} remaining command(s) to a background apply`);
+        } catch (error) {
+          deferredApplyFile = undefined;
+          log.debug(`${tag} could not hand remaining commands off (${messageOf(error)})`);
+        }
+      }
+
+      if (result.modelConfigApplied && !skipReport && !deferInventoryReport) {
         const reportPayload = await buildReportPayload(config, context);
         await localAgentFetch(config, tag, 'report', {
           method: 'POST',
@@ -6657,13 +6949,273 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       }
     }
 
-    log.debug(`${tag} sync OK (${commands.length} command(s))`);
+    log.debug(`${tag} sync OK (${commands.length} command(s), handed_off=${deferredApplyFile ? 'yes' : 'no'})`);
+
+    if (!deferredApplyFile || changedProjectCopies) {
+      await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
+    }
+
+    return true;
   } catch (e) {
     const error = messageOf(e);
     log.error(`${tag} sync FAILED: ${error}`);
     await appendErrorLog({ error, context });
   }
 
+  if (!deferredApplyFile) await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
+
+  return false;
+}
+
+function canSpawnForegroundHandoff(): boolean {
+  const entry = resolveCliEntry();
+
+  if (!entry) return false;
+  const base = path.basename(entry);
+
+  return base === 'index.js' || base === 'index.ts' || base === 'teamai';
+}
+
+/**
+ * Prompt-submit still has about 4.5s, so its installs wait until the hook has
+ * returned. Session-start runs local commands inline and hands off remaining
+ * downloads when approaching SESSION_START_SOFT_BUDGET_MS.
+ */
+function shouldDeferForegroundCommands(eventType?: string): boolean {
+  if (eventType === 'session_start') return false;
+
+  if (activeFetchTimeoutMs !== LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS) return false;
+
+  return canSpawnForegroundHandoff();
+}
+
+async function writeForegroundCommandHandoff(
+  commands: LocalAgentCommand[],
+  context: LocalAgentContext,
+): Promise<string> {
+  const dir = getLocalAgentHome();
+  await ensureDir(dir);
+  const file = path.join(dir, `foreground-commands-${process.pid}-${Date.now()}.json`);
+
+  await writeJsonAtomic(file, {
+    commands,
+    context: {
+      cwd: context.cwd,
+      tool: context.tool,
+      status: context.status,
+      eventType: context.event?.type,
+    },
+  });
+
+  return file;
+}
+
+const InventoryReportHandoffSchema = z.object({
+  cwd: z.string().optional(),
+  tool: z.string().optional(),
+  status: z.string().optional(),
+  eventType: z.string().optional(),
+});
+
+async function writeInventoryHandoff(context: LocalAgentContext): Promise<string> {
+  const dir = getLocalAgentHome();
+  await ensureDir(dir);
+  const file = path.join(dir, `inventory-report-${process.pid}-${Date.now()}.json`);
+
+  await writeJsonAtomic(file, {
+    cwd: context.cwd,
+    tool: context.tool,
+    status: context.status,
+    eventType: context.event?.type,
+  });
+
+  return file;
+}
+
+function spawnInventoryReport(file: string): void {
+  const entry = resolveCliEntry();
+
+  if (!entry) return;
+
+  const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, TEAMAI_LOCAL_AGENT_INVENTORY_REPORT: file },
+  });
+
+  child.on('error', () => {});
+  detachChild(child);
+}
+
+/**
+ * Report the inventory a foreground session-start set aside. Runs in its own
+ * process, after that hook released the lock, with the full fetch budget.
+ */
+export async function reportDeferredInventory(file: string): Promise<void> {
+  const payload = InventoryReportHandoffSchema.safeParse(await readJson(file));
+  await remove(file).catch(() => undefined);
+
+  if (!payload.success) return;
+
+  const context: LocalAgentContext = {
+    cwd: payload.data.cwd,
+    tool: payload.data.tool,
+    status: payload.data.status,
+    // SAFETY: the handoff is written from context.event.type, which is a DashboardEvent type.
+    event: payload.data.eventType
+      ? { type: payload.data.eventType } as DashboardEvent
+      : undefined,
+  };
+
+  const tag = localAgentTag(context);
+  activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+  if (!await acquireLocalAgentLock(10_000)) {
+    log.debug(`${tag} inventory report skipped: could not acquire the HTTP source lock`);
+
+    return;
+  }
+
+  try {
+    const config = await loadLocalAgentConfig();
+
+    if (!config) return;
+    const body = await buildReportPayload(config, context);
+    await localAgentFetch(config, tag, 'report', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }, { tool: context.tool ?? 'workbuddy' });
+    log.debug(`${tag} inventory report OK`);
+  } catch (error) {
+    log.error(`${tag} inventory report FAILED: ${messageOf(error)}`);
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+function spawnForegroundCommandApply(file: string): void {
+  const entry = resolveCliEntry();
+
+  if (!entry) return;
+
+  const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, TEAMAI_LOCAL_AGENT_APPLY_FILE: file },
+  });
+
+  child.on('error', () => {});
+  detachChild(child);
+}
+
+const HandoffMcpConfigSchema = z.object({
+  transport: z.string(),
+  url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  timeout: z.number().optional(),
+  requires: z.array(z.string()).optional(),
+});
+
+const HandoffCommandSchema = z.object({
+  id: z.number(),
+  type: OptionalText,
+  scope: OptionalText,
+  workspace_path: OptionalText,
+  download_url: OptionalText,
+  skill_slug: OptionalText,
+  skill_version: OptionalText,
+  rule_slug: OptionalText,
+  rule_version: OptionalText,
+  rule_type: OptionalText,
+  handle_type: OptionalText,
+  claudemd_slug: OptionalText,
+  claudemd_version: OptionalText,
+  resource_slug: OptionalText,
+  resource_version: OptionalText,
+  slug: OptionalText,
+  name: OptionalText,
+  version: OptionalText,
+  display_name: OptionalText,
+  cmd: OptionalText,
+  event: OptionalText,
+  matcher: OptionalText,
+  timeout: z.number().optional(),
+  mcp_config: HandoffMcpConfigSchema.optional(),
+});
+
+const ForegroundCommandHandoffSchema = z.object({
+  commands: z.array(HandoffCommandSchema),
+  context: z.object({
+    cwd: z.string().optional(),
+    tool: z.string().optional(),
+    status: z.string().optional(),
+    eventType: z.string().optional(),
+  }),
+});
+
+/** Run commands a foreground hook saved so the hook process could return inside its budget. */
+export async function applyForegroundCommandHandoff(file: string): Promise<void> {
+  const payload = ForegroundCommandHandoffSchema.safeParse(await readJson(file));
+  await remove(file).catch(() => undefined);
+
+  if (!payload.success) return;
+
+  if (!await acquireLocalAgentLock(10_000)) {
+    log.debug('[local-agent] background apply skipped: could not acquire the HTTP source lock');
+
+    return;
+  }
+
+  const savedFetchTimeoutMs = activeFetchTimeoutMs;
+  activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+  try {
+    const config = await loadLocalAgentConfig();
+
+    if (!config) return;
+    const commands: LocalAgentCommand[] = payload.data.commands;
+
+    const context: LocalAgentContext = {
+      cwd: payload.data.context.cwd,
+      tool: payload.data.context.tool,
+      status: payload.data.context.status,
+      // SAFETY: the handoff is written from context.event.type, which is a DashboardEvent type.
+      event: payload.data.context.eventType
+        ? { type: payload.data.context.eventType } as DashboardEvent
+        : undefined,
+    };
+
+    const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
+    const tag = localAgentTag(context);
+    const { modelConfigApplied, executedProjectCopyChange } = await processCommands(config, commands, context);
+
+    if (modelConfigApplied) {
+      const reportPayload = await buildReportPayload(config, context);
+      await localAgentFetch(config, tag, 'report', {
+        method: 'POST',
+        body: JSON.stringify(reportPayload),
+      }, { tool: context.tool ?? 'workbuddy' });
+      log.debug(`${tag} model config report OK`);
+    }
+
+    await finishLocalAgentSync(config, context, currentPath, executedProjectCopyChange);
+  } finally {
+    activeFetchTimeoutMs = savedFetchTimeoutMs;
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+async function finishLocalAgentSync(
+  config: LocalAgentConfig,
+  context: LocalAgentContext,
+  currentPath: string | undefined,
+  changedProjectCopies: boolean,
+): Promise<void> {
   // Every session start, and after project installs and uninstalls, failed ones included (a failure may have
   // written part of its copies), also when the sync failed: the manifest and the flags decide, not the backend.
   // Also when the sync failed: what an install wrote is on disk either way. Also after an uninstall_teamai:
@@ -6672,8 +7224,6 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   await moveAgentHooksToBridge(config);
   await protectWorkspaceMcpConfigs(config, currentPath);
   await keepLocalAgentGitExclude(config, context.event?.type === 'session_start' || changedProjectCopies);
-
-  return true;
 }
 
 /**
@@ -9287,6 +9837,362 @@ export async function reconcileDshModels(
   return record;
 }
 
+// ─── Codex: config.toml [model_providers.teamai] + teamai-model-catalog.json ──
+
+const CodexCatalogModelSchema = z.object({
+  slug: z.string().min(1),
+  display_name: z.string().optional(),
+}).catchall(JsonValueSchema);
+
+function codexCatalogEntry(model: DeliveredModel, priority: number): JsonObject {
+  const entry: JsonObject = {
+    slug: model.model_id,
+    display_name: model.name,
+    supported_reasoning_levels: [
+      { effort: 'low', description: 'Low' },
+      { effort: 'medium', description: 'Medium' },
+      { effort: 'high', description: 'High' },
+    ],
+    default_reasoning_level: 'medium',
+    shell_type: 'shell_command',
+    visibility: 'list',
+    supported_in_api: true,
+    priority,
+    base_instructions: CODEX_BASE_INSTRUCTIONS,
+    support_verbosity: false,
+    truncation_policy: { mode: 'tokens', limit: 10_000 },
+    experimental_supported_tools: [],
+  };
+
+  if (model.context_window !== undefined) entry.context_window = model.context_window;
+  const input = declaredInput(model);
+
+  if (input !== undefined) entry.input_modalities = input;
+
+  return entry;
+}
+
+function withoutCatalogPriority(entry: JsonObject): JsonObject {
+  const copy: JsonObject = { ...entry };
+
+  delete copy.priority;
+
+  return copy;
+}
+
+function catalogEntryHash(entry: JsonObject): string {
+  return modelHash(withoutCatalogPriority(entry));
+}
+
+function readCodexCatalog(file: string, raw: string | null): JsonObject[] {
+  if (raw === null || raw.trim() === '') return [];
+
+  let parsed: JsonValue;
+
+  try {
+    parsed = parseJson(raw);
+  } catch (error) {
+    throw failModelFile(file, `it does not parse as JSON (${messageOf(error)})`);
+  }
+
+  const document = z.object({ models: z.array(CodexCatalogModelSchema) }).safeParse(parsed);
+
+  if (!document.success) throw failModelFile(file, 'its model catalog must be an object with a models array');
+  const bySlug = new Set<string>();
+
+  return document.data.models.map((entry) => {
+    if (bySlug.has(entry.slug)) throw failModelFile(file, `model "${entry.slug}" appears more than once`);
+    bySlug.add(entry.slug);
+
+    return JsonObjectSchema.parse(entry);
+  });
+}
+
+function codexTopLevelStillOurs(parsed: ReturnType<typeof parseCodex>, record: FileRecord | undefined, catalogPath: string): boolean {
+  const top = record?.codexTopLevel;
+
+  if (!top?.owned) return false;
+  const provider = codexString(parsed, 'model_provider');
+  const catalog = codexString(parsed, 'model_catalog_json');
+
+  if (provider !== 'teamai') return false;
+  const hashes = top.writtenHashes ?? {};
+
+  if (hashes.model_provider !== undefined && contentHash(provider) !== hashes.model_provider) return false;
+
+  if (hashes.model_catalog_json !== undefined) return catalog !== undefined && contentHash(catalog) === hashes.model_catalog_json;
+
+  return catalog === undefined || catalog === catalogPath;
+}
+
+function codexCanTakeTopLevel(parsed: ReturnType<typeof parseCodex>, record: FileRecord | undefined, catalogPath: string): boolean {
+  if (codexTopLevelStillOurs(parsed, record, catalogPath)) return true;
+  const provider = codexString(parsed, 'model_provider');
+  const catalog = codexString(parsed, 'model_catalog_json');
+
+  return provider === undefined && (catalog === undefined || catalog === catalogPath);
+}
+
+interface CodexPlan {
+  writes: PlannedWrite[];
+  record?: FileRecord;
+}
+
+async function planCodex(context: ReconcileContext & { catalogFile: string }): Promise<CodexPlan> {
+  const { file, catalogFile } = context;
+  const raw = await readFileSafe(file);
+  const bom = raw?.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const source = raw === null ? '' : raw.slice(bom.length);
+
+  if (source.trim() !== '' && hasInlineModelProviders(source)) {
+    throw failModelFile(file, 'model_providers is an inline table, which cannot gain a teamai provider');
+  }
+
+  let parsed: ReturnType<typeof parseCodex>;
+
+  try {
+    parsed = source.trim() === '' ? {} : parseCodex(source);
+  } catch (error) {
+    throw failModelFile(file, `it does not parse as TOML (${messageOf(error)})`);
+  }
+
+  const provider = teamaiProviderTable(parsed);
+  const previousContainerHash = context.previousRecord?.containerHash;
+
+  const ownedProvider = provider !== undefined
+    && previousContainerHash !== undefined
+    && codexContainerHash(provider) === previousContainerHash;
+
+  const desired = context.cleanupOnly ? [] : context.models;
+  const desiredIds = new Set(desired.map((model) => model.model_id));
+  const baseUrl = desired[0] ? codexProviderBaseUrl(desired[0].base_url) : undefined;
+  const apiKey = desired[0]?.api_key;
+
+  if (provider && desired.length > 0 && !ownedProvider) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'settings teamai did not write');
+  }
+
+  if (provider && desired.length === 0 && !ownedProvider) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'settings changed after teamai wrote them');
+  }
+
+  if (
+    desired.length === 0
+    && context.previousRecord?.codexTopLevel?.owned
+    && codexString(parsed, 'model_provider') === 'teamai'
+    && !codexTopLevelStillOurs(parsed, context.previousRecord, catalogFile)
+  ) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'top-level model settings changed after teamai wrote them');
+  }
+
+  const existing = readCodexCatalog(catalogFile, await readFileSafe(catalogFile));
+  const delivered: JsonObject[] = [];
+  const keptUser: JsonObject[] = [];
+  const nextEntries: EntryRecord = {};
+
+  for (const entry of existing) {
+    const slug = String(entry.slug);
+    const prior = context.previousEntries[slug];
+    const managed = prior !== undefined && catalogEntryHash(entry) === prior.hash;
+
+    if (managed) {
+      if (desired.length === 0 || (context.fullSnapshot && !desiredIds.has(slug))) continue;
+
+      if (!desiredIds.has(slug)) {
+        delivered.push(entry);
+        nextEntries[slug] = prior;
+      }
+
+      continue;
+    }
+
+    if (desiredIds.has(slug)) {
+      const wanted = desired.find((model) => model.model_id === slug);
+      const fresh = wanted ? codexCatalogEntry(wanted, 0) : undefined;
+
+      if (!wanted || !fresh || !isDeepStrictEqual(withoutCatalogPriority(entry), withoutCatalogPriority(fresh))) {
+        throw conflictModelFile(catalogFile, MANAGED_PROVIDER, `a model "${slug}" this delivery does not manage`);
+      }
+
+      continue;
+    }
+
+    keptUser.push(entry);
+  }
+
+  for (const model of desired) {
+    const fresh = codexCatalogEntry(model, 0);
+
+    delivered.push(fresh);
+    nextEntries[model.model_id] = { provider: model.provider, name: model.name, hash: catalogEntryHash(fresh) };
+  }
+
+  const nextModels = [...delivered, ...keptUser].map((entry, priority) => ({ ...entry, priority }));
+  const catalogNext = nextModels.length === 0 ? null : `${JSON.stringify({ models: nextModels }, null, 2)}\n`;
+  const takeTop = desired.length > 0 && codexCanTakeTopLevel(parsed, context.previousRecord, catalogFile);
+  const restoreTop = desired.length === 0 && codexTopLevelStillOurs(parsed, context.previousRecord, catalogFile);
+  const keepCatalogPointer = restoreTop && keptUser.length > 0;
+  let next = source;
+
+  if (desired.length > 0 && baseUrl !== undefined && apiKey !== undefined) {
+    if (takeTop) {
+      const currentModel = codexString(parsed, 'model');
+      const chosen = currentModel !== undefined && desiredIds.has(currentModel) ? currentModel : desired[0]?.model_id;
+
+      next = setTopLevelString(next, 'model', chosen);
+      next = setTopLevelString(next, 'model_provider', 'teamai');
+      next = setTopLevelString(next, 'model_catalog_json', catalogFile);
+    }
+
+    next = setCodexProviderBlock(next, renderTeamaiProviderBlock(baseUrl, apiKey));
+  } else if (ownedProvider || provider === undefined) {
+    next = setCodexProviderBlock(next, undefined);
+    const previous = context.previousRecord?.codexTopLevel?.previous;
+
+    if (restoreTop && previous) {
+      next = setTopLevelString(next, 'model', previous.model ?? undefined);
+      next = setTopLevelString(next, 'model_provider', previous.model_provider ?? undefined);
+      next = setTopLevelString(next, 'model_catalog_json', keepCatalogPointer ? catalogFile : previous.model_catalog_json ?? undefined);
+    }
+  }
+
+  let checked: ReturnType<typeof parseCodex>;
+
+  try {
+    checked = next.trim() === '' ? {} : parseCodex(next);
+  } catch (error) {
+    throw failModelFile(file, `the edited config does not parse (${messageOf(error)})`);
+  }
+
+  if (desired.length > 0 && baseUrl !== undefined && apiKey !== undefined) {
+    const written = teamaiProviderTable(checked);
+
+    if (codexContainerHash(codexManagedContainer(baseUrl, apiKey)) !== (written ? codexContainerHash(written) : undefined)) {
+      throw failModelFile(file, 'the edited provider does not match the delivered gateway');
+    }
+
+    if (takeTop) {
+      const currentModel = codexString(parsed, 'model');
+      const chosen = currentModel !== undefined && desiredIds.has(currentModel) ? currentModel : desired[0]?.model_id;
+
+      if (codexString(checked, 'model') !== chosen || codexString(checked, 'model_provider') !== 'teamai' || codexString(checked, 'model_catalog_json') !== catalogFile) {
+        throw failModelFile(file, 'the edited top-level model settings do not match the delivery');
+      }
+    }
+  }
+
+  const pointsAtCatalog = codexString(checked, 'model_catalog_json') === catalogFile;
+  const deleteCatalog = catalogNext === null && !pointsAtCatalog;
+  const tomlChanged = next !== source;
+  const previousCatalog = await readFileSafe(catalogFile);
+  const catalogChanged = catalogNext !== previousCatalog;
+  const writes: PlannedWrite[] = [];
+
+  if (deleteCatalog) {
+    if (tomlChanged) writes.push(await planWrite(file, next.trim() === '' ? null : bom + next, true));
+
+    if (previousCatalog !== null) writes.push(await planWrite(catalogFile, null, true));
+  } else {
+    if (catalogChanged) writes.push(await planWrite(catalogFile, catalogNext, true));
+
+    if (tomlChanged) writes.push(await planWrite(file, next.trim() === '' ? null : bom + next, true));
+  }
+
+  if (Object.keys(nextEntries).length === 0 || baseUrl === undefined || apiKey === undefined) {
+    return { writes };
+  }
+
+  const currentModel = takeTop ? codexString(checked, 'model') : undefined;
+  const previousTop = context.previousRecord?.codexTopLevel;
+  const containerHash = codexContainerHash(codexManagedContainer(baseUrl, apiKey));
+
+  if (containerHash === undefined) throw failModelFile(file, 'the delivered provider could not be recorded');
+
+  const top: NonNullable<FileRecord['codexTopLevel']> = takeTop
+    ? (() => {
+      const previous = previousTop?.owned ? previousTop.previous : {
+        model: codexString(parsed, 'model') ?? null,
+        model_provider: codexString(parsed, 'model_provider') ?? null,
+        model_catalog_json: codexString(parsed, 'model_catalog_json') ?? null,
+      };
+
+      const owned: NonNullable<FileRecord['codexTopLevel']> = {
+        owned: true,
+        writtenHashes: {
+          model_provider: contentHash('teamai'),
+          model_catalog_json: contentHash(catalogFile),
+        },
+      };
+
+      if (previous !== undefined) owned.previous = previous;
+
+      if (currentModel !== undefined && owned.writtenHashes) owned.writtenHashes.model = contentHash(currentModel);
+
+      return owned;
+    })()
+    : { owned: false };
+
+  return {
+    writes,
+    record: {
+      agent: 'codex',
+      provider: MANAGED_PROVIDER,
+      entries: nextEntries,
+      containerHash,
+      catalogFile,
+      codexTopLevel: top,
+    },
+  };
+}
+
+/** Codex reads delivered models from its user config, wherever CODEX_HOME or toolRoots points. */
+export async function reconcileCodexModels(
+  models: readonly DeliveredModel[],
+  fullSnapshot: boolean,
+  previous: ModelDeliveryRecord | undefined,
+  root: string,
+  commit?: ModelDeliveryCommit,
+): Promise<ModelDeliveryRecord> {
+  checkModels(models);
+  const cleanupOnly = models.length === 0;
+
+  if (cleanupOnly && !fullSnapshot) return previous ?? { version: 1, files: {} };
+
+  const current = path.join(root, 'config.toml');
+  const targets = new Map<string, boolean>();
+
+  for (const [file, record] of Object.entries(previous?.files ?? {})) {
+    if (record.agent === 'codex') targets.set(file, true);
+  }
+
+  if (!cleanupOnly) targets.set(current, false);
+
+  const writes: PlannedWrite[] = [];
+  const files: ModelDeliveryRecord['files'] = {};
+
+  for (const [file, wasManaged] of targets) {
+    const plan = await planCodex({
+      file,
+      catalogFile: path.join(path.dirname(file), 'teamai-model-catalog.json'),
+      models,
+      cleanupOnly: wasManaged || cleanupOnly,
+      fullSnapshot,
+      previousEntries: previous?.files[file]?.entries ?? {},
+      previousRecord: previous?.files[file],
+    });
+
+    writes.push(...plan.writes);
+
+    if (plan.record) files[file] = plan.record;
+  }
+
+  const record: ModelDeliveryRecord = { version: 1, files };
+
+  await commitWrites(writes, record, commit);
+
+  return record;
+}
+
 interface ModelFileEntry { name?: string; value: ModelDeliveryValue }
 
 /** Read back the managed candidates still present in the files. */
@@ -9315,7 +10221,9 @@ export async function scanDeliveredModels(
     let entries: Map<string, ModelFileEntry>;
 
     try {
-      entries = agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : agent === 'grok' ? grokFileEntries(file, raw) : dshFileEntries(file, raw);
+      entries = agent === 'codex'
+        ? await codexFileEntries(file, raw, fileRecord)
+        : agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : agent === 'grok' ? grokFileEntries(file, raw) : dshFileEntries(file, raw);
     } catch {
       continue;
     }
@@ -9343,6 +10251,41 @@ export async function scanDeliveredModels(
   }
 
   return found.sort((left, right) => left.model_id.localeCompare(right.model_id));
+}
+
+async function codexFileEntries(file: string, raw: string, record: FileRecord): Promise<Map<string, ModelFileEntry>> {
+  const entries = new Map<string, ModelFileEntry>();
+  let parsed: ReturnType<typeof parseCodex>;
+
+  try {
+    parsed = parseCodex(raw);
+  } catch {
+    return entries;
+  }
+
+  const provider = teamaiProviderTable(parsed);
+
+  if (!provider || record.containerHash === undefined || codexContainerHash(provider) !== record.containerHash || !record.catalogFile) {
+    return entries;
+  }
+
+  let models: JsonObject[];
+
+  try {
+    models = readCodexCatalog(record.catalogFile, await readFileSafe(record.catalogFile));
+  } catch {
+    return entries;
+  }
+
+  for (const model of models) {
+    const name = z.string().safeParse(model.display_name).data;
+    const found: ModelFileEntry = { value: withoutCatalogPriority(model) };
+
+    if (name !== undefined) found.name = name;
+    entries.set(String(model.slug), found);
+  }
+
+  return entries;
 }
 
 function openclawFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {

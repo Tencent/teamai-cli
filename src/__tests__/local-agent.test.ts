@@ -1070,6 +1070,37 @@ describe('local-agent: per-workspace enrollment', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/projects/mine'))).toBe(false);
   });
 
+  it('syncs a prompt without reporting the inventory, and a session start still reports', async () => {
+    const projectDir = path.join(tmpDir, 'prompt-sync-only');
+    await fse.ensureDir(projectDir);
+    const canonical = fs.realpathSync.native(projectDir);
+    await setupConfig({
+      [canonical]: { projectId: 1, projectName: 'one', boundAt: '2026-01-01T00:00:00.000Z', ideType: 'claude' },
+    });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      calls.push(new URL(String(url)).pathname);
+      return new Response(JSON.stringify({ ok: true, instance_id: 'local-claude-test' }));
+    }));
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    const event = (type: 'prompt_submit' | 'session_start') => ({
+      type, timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool: 'claude' as const,
+    });
+
+    const prompted = await reportAndSyncLocalAgent({ cwd: canonical, tool: 'claude', event: event('prompt_submit') });
+
+    expect(prompted).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(false);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+
+    calls.length = 0;
+    const started = await reportAndSyncLocalAgent({ cwd: canonical, tool: 'claude', event: event('session_start') });
+
+    expect(started).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+  });
+
   it('keeps syncing a workspace an earlier release delivered to, enrolling it as pending', async () => {
     await setupConfig();
     const projectDir = await gitDir('delivered-before-upgrade');
@@ -2624,6 +2655,26 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(wbPayload.workspaces![0].path).toBe(fse.realpathSync(wsWb));
     expect(wbPayload.workspaces![0].ide_type).toBe('workbuddy');
   });
+
+  it('buildSyncPayload keeps every workspace of the tool and names the current one', async () => {
+    const current = path.join(tmpDir, 'sync-current');
+    const other = path.join(tmpDir, 'sync-other');
+    await fse.ensureDir(current);
+    await fse.ensureDir(other);
+    await setupConfig({
+      [current]: { projectId: 50, projectName: 'current', boundAt: 'x', ideType: 'codebuddy' },
+      [other]: { projectId: 51, projectName: 'other', boundAt: 'x', ideType: 'codebuddy' },
+    });
+
+    const { buildSyncPayload, loadLocalAgentConfig } = await import('../local-agent.js');
+    const config = await loadLocalAgentConfig();
+    const payload = await buildSyncPayload(config!, { tool: 'codebuddy', cwd: current });
+    const currentReal = fse.realpathSync(current);
+    const otherReal = fse.realpathSync(other);
+
+    expect(payload.active_workspace).toBe(currentReal);
+    expect(payload.workspaces?.map((entry) => entry.path).sort()).toEqual([currentReal, otherReal].sort());
+  });
 });
 
 describe('local-agent: CloudStudio sandbox suppression', () => {
@@ -3291,6 +3342,205 @@ describe('local-agent: cmds[] migration', () => {
       clock.mockRestore();
       await releaseLock(lockPath);
     }
+  });
+
+  it('foreground session-start installs commands before the hook returns', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [{
+            id: 77, type: 'install_hook_rule', handle_type: 'hook', slug: 'fg-inline',
+            event: 'Stop', cmd: 'echo hi', scope: 'user',
+          }],
+        }));
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+      expect(acks.find((ack) => ack.id === 77)?.status).toBe('success');
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeUndefined();
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('foreground session-start syncs without the inventory report and finishes that report later', async () => {
+    await setupConfig();
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      calls.push(new URL(String(input)).pathname);
+
+      return new Response(JSON.stringify({ ok: true, cmds: [] }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, reportDeferredInventory } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+      expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+      expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(false);
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('inventory-report-'));
+      expect(handoff).toBeDefined();
+      calls.length = 0;
+      await reportDeferredInventory(path.join(dir, handoff!));
+      expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(true);
+      expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(false);
+      expect(await fse.pathExists(path.join(dir, handoff!))).toBe(false);
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('foreground prompt-submit hands commands to a later apply instead of installing inside the hook budget', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [{
+            id: 78, type: 'install_hook_rule', handle_type: 'hook', slug: 'fg-handoff',
+            event: 'Stop', cmd: 'echo hi', scope: 'user',
+          }],
+        }));
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, applyForegroundCommandHandoff } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'UserPromptSubmit' }, 'claude');
+      expect(acks).toEqual([]);
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeDefined();
+      await applyForegroundCommandHandoff(path.join(dir, handoff!));
+      expect(acks.find((ack) => ack.id === 78)?.status).toBe('success');
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('foreground session-start runs local commands first, skips failed ack on download timeout, and hands off remaining downloads to background', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    const skillZipBytes = await makeSkillZip('slow-skill');
+    let downloadAttempts = 0;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [
+            {
+              id: 1611, type: 'install_skill', slug: 'slow-skill', version: '1.0.0',
+              download_url: 'https://downloads.example.com/slow-skill.zip', scope: 'user',
+            },
+            {
+              id: 242, type: 'install_rule_rule', slug: 'slow-rule', version: '1.0.0',
+              download_url: 'https://downloads.example.com/slow-rule.md', scope: 'user',
+            },
+            {
+              id: 79, type: 'install_hook_rule', handle_type: 'hook', slug: 'fast-local-hook',
+              event: 'Stop', cmd: 'echo hi', scope: 'user',
+            },
+          ],
+        }));
+      }
+      if (url.includes('/slow-skill.zip')) {
+        downloadAttempts++;
+        if (downloadAttempts === 1) {
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        }
+        return new Response(new Uint8Array(skillZipBytes), { status: 200 });
+      }
+      if (url.includes('/slow-rule.md')) {
+        return new Response('# Slow Rule\n', { status: 200 });
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, applyForegroundCommandHandoff } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+
+      // Local-only hook command was prioritized and completed inline.
+      expect(acks.find((ack) => ack.id === 79)?.status).toBe('success');
+      // Timed-out download MUST NOT be acked as failed (prevents retry storm).
+      expect(acks.find((ack) => ack.id === 1611)).toBeUndefined();
+      expect(acks.find((ack) => ack.id === 242)).toBeUndefined();
+
+      // Remaining downloads (#1611 and #242) were cleanly handed off to the background worker.
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeDefined();
+
+      // Background worker runs with full timeout budget and finishes both commands.
+      await applyForegroundCommandHandoff(path.join(dir, handoff!));
+      expect(acks.find((ack) => ack.id === 1611)?.status).toBe('success');
+      expect(acks.find((ack) => ack.id === 242)?.status).toBe('success');
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('does not ack failed on transient download timeout even in background handoff, while still acking failed on HTTP 404', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/timeout.zip')) {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }
+      if (url.includes('/missing.zip')) {
+        return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+
+    const dir = path.join(tmpDir, '.teamai', 'local-agent');
+    await fse.ensureDir(dir);
+    const handoffFile = path.join(dir, 'foreground-commands-test-timeout.json');
+    await fse.writeJson(handoffFile, {
+      commands: [
+        { id: 901, type: 'install_skill', slug: 'timeout-skill', version: '1.0.0', download_url: 'https://downloads.example.com/timeout.zip', scope: 'user' },
+        { id: 902, type: 'install_skill', slug: 'missing-skill', version: '1.0.0', download_url: 'https://downloads.example.com/missing.zip', scope: 'user' },
+      ],
+      context: { cwd: tmpDir, tool: 'claude', status: 'running', eventType: 'session_start' },
+    });
+
+    const { applyForegroundCommandHandoff } = await import('../local-agent.js');
+    await applyForegroundCommandHandoff(handoffFile);
+
+    expect(acks.find((ack) => ack.id === 901)).toBeUndefined();
+    expect(acks.find((ack) => ack.id === 902)?.status).toBe('failed');
   });
 
   it.each(['none', 'legacy config', 'environment'])('remove-http disables the source with %s fallback but keeps an unreadable hook\'s record (#993)', async (fallback) => {
