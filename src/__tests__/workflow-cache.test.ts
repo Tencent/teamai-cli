@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { LocalConfig } from '../types.js';
+import { getBusinessRoot, managedMcpWorkspaceId, type LocalConfig } from '../types.js';
 import { loadCachedWorkflow } from '../workflow/cache.js';
 import type { SyncWorkflowResult } from '../workflow/cache.js';
 import { formatDiagnostic } from '../workflow/parse.js';
@@ -54,6 +54,10 @@ function cachedText(config: LocalConfig): string {
   return cacheFiles(config).map((file) => fs.readFileSync(file, 'utf8')).join('\n');
 }
 
+function workflowCachePath(config: LocalConfig, name: string): string {
+  return path.join(config.dataHome ?? '', 'workspaces', managedMcpWorkspaceId(getBusinessRoot(config)), 'workflows', 'cache', `${name}.json`);
+}
+
 const VALID = `schemaVersion: v1alpha1
 name: build
 description: Compile the project.
@@ -91,6 +95,16 @@ afterEach(() => {
 });
 
 describe('workflow cache', () => {
+  it('refuses a shipped default when its cache file is unreadable, instead of running the default', async () => {
+    const config = testConfig();
+    const file = workflowCachePath(config, 'teamai-share-learnings');
+
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'not json at all');
+
+    expect(await loadCachedWorkflow(config, 'teamai-share-learnings')).toBeNull();
+  });
+
   it('stores the team revision when the knowledge path is a symlink alias', async () => {
     const directConfig = testConfig();
     const linkedKnowledge = path.join(path.dirname(directConfig.repo.localPath), 'knowledge-link');

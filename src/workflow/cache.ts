@@ -131,6 +131,20 @@ async function readCache(config: LocalConfig, name: string): Promise<CachedWorkf
   }
 }
 
+/** The cache file of `name` when it exists but cannot be read as that workflow, undefined when it is absent or valid. */
+async function corruptCache(config: LocalConfig, name: string): Promise<string | undefined> {
+  const file = cachePath(config, name);
+  const raw = await readRegularFile(file, 'utf8').catch(() => null);
+
+  if (raw === null) return undefined;
+
+  try {
+    return isCachedWorkflow(JSON.parse(raw), name) ? undefined : file;
+  } catch {
+    return file;
+  }
+}
+
 /**
  * The cache entry of a name that two namespaces the member receives both define, or that one place defines twice, as a
  * file and as a folder (`duplicate`; an entry without a reason is one written before folders): the sync's diagnostic,
@@ -181,7 +195,19 @@ export async function loadCachedWorkflow(config: LocalConfig, name: string): Pro
   if (aliases.length === 1) return { ...aliases[0], source: 'team' };
   const shipped = (await shippedWorkflows()).get(name);
 
-  return shipped && aliases.length === 0 && await readConflict(config, name) === undefined ? { ...shipped, source: 'default' } : null;
+  if (shipped && aliases.length === 0 && await readConflict(config, name) === undefined) {
+    const corrupt = await corruptCache(config, name);
+
+    if (corrupt !== undefined) {
+      log.warn(`[workflows] ${corrupt} cannot be read as workflow ${name}; run teamai pull to rebuild the cache.`);
+
+      return null;
+    }
+
+    return { ...shipped, source: 'default' };
+  }
+
+  return null;
 }
 
 /** `definition`'s alias when a start by that alias runs it, else undefined: another workflow has the alias as its name or alias. */
@@ -220,10 +246,11 @@ export async function listCachedWorkflows(config: LocalConfig): Promise<Resolved
   const shipped = [...(await shippedWorkflows()).values()];
   const taken = new Set(team.flatMap(({ definition }) => [definition.name, ...(definition.alias ? [definition.alias] : [])]));
   const conflicted = new Set((await Promise.all(shipped.map(async ({ definition }) => (await readConflict(config, definition.name) === undefined ? [] : [definition.name])))).flat());
+  const corrupted = new Set((await Promise.all(shipped.map(async ({ definition }) => (await corruptCache(config, definition.name) === undefined ? [] : [definition.name])))).flat());
 
   return [
     ...team.map((entry) => ({ ...entry, source: 'team' as const })),
-    ...shipped.flatMap((entry) => (taken.has(entry.definition.name) || conflicted.has(entry.definition.name) ? [] : [{ ...entry, source: 'default' as const }])),
+    ...shipped.flatMap((entry) => (taken.has(entry.definition.name) || conflicted.has(entry.definition.name) || corrupted.has(entry.definition.name) ? [] : [{ ...entry, source: 'default' as const }])),
   ].sort((left, right) => (left.definition.name < right.definition.name ? -1 : 1));
 }
 
