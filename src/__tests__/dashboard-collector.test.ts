@@ -1779,6 +1779,20 @@ describe('local request log', () => {
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0])).toMatchObject({ id: 'current', timestamp: current.timestamp });
   });
+
+  it('reclaims a request log lock whose holder died, so request cost logging resumes', async () => {
+    const requestsPath = path.join(tmpDir, '.teamai', 'dashboard', 'requests.jsonl');
+    const lockPath = `${requestsPath}.lock`;
+    fs.mkdirSync(path.dirname(requestsPath), { recursive: true });
+    // A lock left by a killed holder names an owner whose process no longer exists.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid ?? 0, startedAt: new Date().toISOString(), owner: 'other' }));
+
+    const record = { id: 'resumed', timestamp: '2026-09-01T00:00:00Z', model: 'claude-sonnet-5', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, costMicros: 1, priceVersion: 'v1' };
+    await reconcileRequestLog([record], new Date('2026-09-09T00:00:00Z'));
+
+    expect(requestLog().map((line) => line.id)).toEqual(['resumed']);
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
 });
 
 // ─── readLastAssistantOutput ──────────────────────────────
