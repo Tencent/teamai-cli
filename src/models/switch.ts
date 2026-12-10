@@ -39,6 +39,9 @@ const CLAUDE_ENV_KEYS = [
 
 const CLAUDE_PROVIDER_KEYS = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'] as const;
 
+/** Claude settings.env keys TeamAI manages when it switches model profiles. */
+export const CLAUDE_SETTINGS_MODEL_KEYS = [...CLAUDE_ENV_KEYS, ...CLAUDE_PROVIDER_KEYS] as const;
+
 /** The message of a caught error, which fs, JSON and YAML raise as an `Error`. */
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);

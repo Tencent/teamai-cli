@@ -951,14 +951,13 @@ scope: 'user',
       expect(log.info).toHaveBeenCalledWith('Run `teamai push` to sync to team repo.');
     });
 
-    it('preserves the roles and projects of a variable it updates', async () => {
-      // `roles:`/`projects:` are hand-edited in env.yaml — `env add` has no flag
-      // for them — so updating a scoped variable's value must not silently
-      // unscope it and ship it to the whole team.
+    it('preserves the roles, projects, and agents of a variable it updates', async () => {
+      // These keys are hand-edited in env.yaml, so updating a variable's value
+      // must not silently remove its scope or Claude settings delivery.
       await fse.writeFile(
         path.join(repoPath, 'env', 'env.yaml'),
         YAML.stringify({
-          variables: [{ key: 'CHECKOUT_URL', value: 'old', roles: ['frontend'], projects: ['checkout'] }],
+          variables: [{ key: 'CHECKOUT_URL', value: 'old', roles: ['frontend'], projects: ['checkout'], agents: ['claude'] }],
         }),
       );
 
@@ -970,6 +969,7 @@ scope: 'user',
         value: 'new',
         roles: ['frontend'],
         projects: ['checkout'],
+        agents: ['claude'],
       });
     });
 
