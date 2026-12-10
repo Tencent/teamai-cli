@@ -308,6 +308,16 @@ describe('the shipped skill-data content', () => {
     expect(paths(shippedSkillDigestsMock().PACKAGED_SKILL_DIGESTS)).toEqual(paths(PACKAGED_SKILL_DIGESTS));
   });
 
+  it('records the v0.30.x skills/teamai/SKILL.md digest so pull overwrites it after the v0.31.0 stub change', async () => {
+    // v0.31.0 rewrote the packaged skills/teamai/SKILL.md stub. Upgrades from a
+    // project pulled by an earlier release keep the old official stub on disk;
+    // unless that digest is recorded, isOwnedFile treats it as user-modified and
+    // pull neither overwrites it nor re-excludes it, leaving it untracked.
+    const { PACKAGED_SKILL_DIGESTS } = await import('../packaged-skill-digests.js');
+    expect(PACKAGED_SKILL_DIGESTS.get('teamai')?.get('SKILL.md'))
+      .toContain('917433bc40d9b59cd5f209c1a5dd7c130f55ee0ff8d65a5fd685e2a5d0e1f490');
+  });
+
 
 });
 
