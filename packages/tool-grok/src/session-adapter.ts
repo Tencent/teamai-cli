@@ -36,7 +36,7 @@ const SummaryFile = z.object({
 });
 
 const UpdateLine = z.object({
-  timestamp: z.string().optional().catch(undefined),
+  timestamp: z.union([z.string(), z.number().transform((seconds) => new Date(seconds * 1_000))]).optional().catch(undefined),
   params: z.object({
     update: z.object({
       sessionUpdate: z.enum(['user_message_chunk', 'agent_message_chunk']),
@@ -48,11 +48,11 @@ const UpdateLine = z.object({
   }),
 });
 
-function iso(value: string | undefined): string {
+function iso(value: string | Date | undefined): string {
   if (value === undefined || value === '') return new Date(0).toISOString();
-  const parsed = Date.parse(value.replace(/(\.\d{3})\d+/, '$1'));
+  const date = value instanceof Date ? value : new Date(value.replace(/(\.\d{3})\d+/, '$1'));
 
-  return Number.isNaN(parsed) ? new Date(0).toISOString() : new Date(parsed).toISOString();
+  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
 }
 
 function titleOf(generated: string | undefined, summary: string | undefined, sessionId: string): string {
