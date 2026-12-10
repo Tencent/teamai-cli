@@ -152,6 +152,18 @@ describe('roles admin — the exit code of a refusal', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('add: writes each namespace once when --namespaces repeats one, as projects add does', async () => {
+    await writeManifest(['hai']);
+
+    await rolesAdd('qa', { namespaces: 'qa,common,qa' });
+
+    expect(process.exitCode).toBe(0);
+    const qa = YAML.parse(await fse.readFile(manifestPath(), 'utf8')).roles[1];
+    expect(qa.resources.skills).toEqual(['qa', 'common']);
+    expect(qa.resources.knowledge).toEqual(['qa', 'common']);
+    expect(qa.resources.agents).toEqual(['qa', 'common']);
+  });
+
   it('remove: 1 when the manifest cannot be read', async () => {
     await fse.ensureDir(path.dirname(manifestPath()));
     await fse.writeFile(manifestPath(), 'version: 1\nroles: [\n');
@@ -213,6 +225,42 @@ describe('roles admin — the exit code of a refusal', () => {
 
     expect(errors()).toContain('Cannot remove all namespaces');
     expect(process.exitCode).toBe(1);
+  });
+
+  it('update: 1 when --remove-namespaces names no namespace of the role, instead of reporting a change that did not happen', async () => {
+    await writeManifest(['hai'], ['common', 'hai']);
+
+    await rolesUpdate('hai', { removeNamespaces: 'ghost' });
+
+    expect(errors()).toContain('Role "hai" has no namespace "ghost"');
+    expect(process.exitCode).toBe(1);
+    expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
+  });
+
+  it('update: removes a namespace named in another case, as a declaration matches its directory', async () => {
+    await writeManifest(['hai'], ['common', 'hai']);
+
+    await rolesUpdate('hai', { removeNamespaces: 'HAI' });
+
+    expect(process.exitCode).toBe(0);
+    const roles = YAML.parse(await fse.readFile(manifestPath(), 'utf8')).roles;
+    expect(roles[0].resources.skills).toEqual(['common']);
+  });
+
+  it.each([{ skills: ['common'] }, { skills: [] }])('update: preserves resource selections on a description-only edit ($skills)', async ({ skills }) => {
+    const resources = { knowledge: ['reference'], skills, agents: ['review'], env: ['dev'] };
+    await fse.ensureDir(path.dirname(manifestPath()));
+    await fse.writeFile(manifestPath(), YAML.stringify({
+      version: 1,
+      roles: [{ id: 'hai', description: 'Old description', resources }],
+    }));
+
+    await rolesUpdate('hai', { description: 'New description' });
+
+    const updated = YAML.parse(await fse.readFile(manifestPath(), 'utf8'));
+    expect(updated.roles[0].description).toBe('New description');
+    expect(updated.roles[0].resources).toEqual(resources);
+    expect(process.exitCode).toBe(0);
   });
 
   it('stays 0 when the change goes through', async () => {

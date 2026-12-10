@@ -4316,12 +4316,13 @@ export async function reconcileHooksToAllTools(
         await reconcileBridged(tool);
 
         if (opts.removeAll) {
-          const { removeOpenClawHooks, removeOpenClawHookEntry, removeOpenClawTeamHooks } = await import('./openclaw-hooks.js');
+          const { removeOpenClawA2aControl, removeOpenClawHooks, removeOpenClawHookEntry, removeOpenClawTeamHooks } = await import('./openclaw-hooks.js');
           const wsDir = await openclawWorkspaceDir();
 
           if (wsDir) await removeOpenClawHooks(path.join(wsDir, 'hooks'));
           await removeOpenClawHookEntry();
           await removeOpenClawTeamHooks();
+          await removeOpenClawA2aControl();
         } else {
           const { injectOpenClawHooks } = await import('./openclaw-hooks.js');
           await injectOpenClawHooks(tool);
@@ -4539,6 +4540,8 @@ export async function reconcileHooksToAllTools(
           if (opts.teamHookChildRoots) options.teamHookChildRoots = opts.teamHookChildRoots;
           await reconcileHooks(settingsPath, tool, fileDefs, options);
         }
+
+        reconciledMainTools.add(tool);
       }
 
       // With the team hooks unresolved, the ones installed there are kept.
@@ -5186,6 +5189,8 @@ export async function sweepLegacyProjectHooks(
 export type TeamHooksReconcile = {
   /** The tools whose hook files a write failure left as they were; absent when none. */
   unwritten?: string[];
+  /** The tools the reconcile actually reached and applied hooks to, so a caller can report what it wrote instead of "all". */
+  reconciled?: string[];
 } & (
   | { ok: true; defs: HookDef[] }
   | { ok: false; builtins: BuiltinsOnly }
@@ -5494,9 +5499,55 @@ export async function reconcileTeamHooksForConfig(
   if (!opts.removeAll) await installProjectGitHook(localConfig);
   const failed = unwritten.length > 0 ? { unwritten } : {};
 
-  if (builtinsOnly) return { ok: false, builtins: builtinsOnly, ...failed };
+  const applied = [...reconciledMainTools];
+  const appliedField = applied.length > 0 ? { reconciled: applied } : {};
 
-  return { ok: true, defs: teamDefs, ...failed };
+  if (builtinsOnly) return { ok: false, builtins: builtinsOnly, ...failed, ...appliedField };
+
+  return { ok: true, defs: teamDefs, ...failed, ...appliedField };
+}
+
+/**
+ * Gate the team hooks of every workspace this checkout sits in, so the workspace's gate leaves
+ * this nested checkout out (#15): a `git worktree` of a workspace's repo has no config of its own,
+ * registers as a scope of its own, and would otherwise run the workspace's team hooks as well as
+ * its own. The workspace is reconciled again on its own config, whose children now name this
+ * checkout (`readWorkspaceChildren`), which re-renders its gate with this checkout excluded.
+ * Returns the workspaces regated; one that cannot be read or resolved is skipped, as its next pull
+ * regates it again. Nothing runs in the user scope, in self mode, or outside a workspace's root.
+ */
+export async function regateEnclosingWorkspaceHooks(
+  teamConfig: TeamaiConfig,
+  localConfig: LocalConfig,
+  opts: { silent?: boolean } = {},
+): Promise<string[]> {
+  if (localConfig.scope !== 'project' || !localConfig.projectRoot || isSelfMode(localConfig)) return [];
+  const { detectProjectConfig } = await import('./config.js');
+  const { readWorkspaceChildren } = await import('./workspace-children.js');
+  const { registeredWorkspaceRoots } = await import('./utils/partition.js');
+  const root = path.resolve(localConfig.projectRoot);
+  const regated: string[] = [];
+
+  const enclosingRoots = (await registeredWorkspaceRoots(getDataHome(localConfig)))
+    .filter((enclosing) => path.resolve(enclosing) !== root)
+    .filter((enclosing) => isWithin(root, enclosing) || isWithin(enclosing, root));
+
+  for (const enclosing of enclosingRoots) {
+    try {
+      const workspace = await detectProjectConfig(enclosing, undefined, { dryRun: true, selfHeal: false });
+
+      if (!workspace || workspace.scope !== 'project' || !workspace.projectRoot) continue;
+      const children = await readWorkspaceChildren(workspace);
+
+      if (!children.children?.roots.some((child) => path.resolve(child) === root)) continue;
+      await reconcileTeamHooksForConfig(teamConfig, children, { auto: true, silent: opts.silent ?? true });
+      regated.push(enclosing);
+    } catch (e) {
+      log.debug(`[workspace] Could not keep the team hooks of ${enclosing} out of ${root}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  return regated;
 }
 
 /**

@@ -211,7 +211,7 @@ program
   .argument('[repo]', 'Team repo (owner/repo or full URL). Pass "." for self mode (the current git repo is the team repo).')
   .option('--repo <repo>', 'Team repo (alias of the positional argument)')
   .option('--http <url>', 'Git-free HTTP team repo (read-only consumer; only needs an API key)')
-  .option('--provider <name>', 'Git provider for the team repo on this machine: tgit, github, cnb, gitlab, gitcode, or git. Skips auto-detection. `git` uses your existing Git auth and needs no platform token, but opens no PR/MR.')
+  .option('--provider <name>', 'Git provider for the team repo on this machine: tgit, github, cnb, gitlab, gitcode, codeup, or git. Skips auto-detection. `git` uses your existing Git auth and needs no platform token, but opens no PR/MR.')
   .option('--self', 'Self mode: the current git repo is the team repo (equivalent to `teamai init .`). Knowledge lives on main under .teamai/; reports go to the teamai-reports orphan branch.')
   .option('--token <key>', 'API key for HTTP team repo / status reporting (stored 0600, never committed). Also reads TEAMAI_API_TOKEN. With --http and a single --agent, an sk- token is kept for that agent only, next to the other agents\' tokens (--force keeps them too); while that agent\'s current token still works it is kept and the new one is not used unless --replace-token is passed. Without --agent on a machine where one agent already holds a token, that agent takes it, or — keeping its working one — the new token serves the tools without a token of their own.')
   .option('--replace-token', 'With --http and --token, use the supplied token without checking the old one. Only an sk- token changes: a shared key already replaced the old one, so the option has nothing to do for it. Other agents keep their tokens; the backend may invalidate this agent\'s old token.')
@@ -724,6 +724,52 @@ sourceCmd
   .action(async () => {
     const { runPluginReconcileWorker } = await import('./local-agent.js');
     await runPluginReconcileWorker();
+  });
+
+sourceCmd
+  .command('a2a-control', { hidden: true })
+  .description('Poll the HTTP source for A2A configuration')
+  .option('--agent <name>', 'Agent receiving A2A configuration')
+  .option('--workspace <path>', 'Knot Bot workspace (defaults to cwd)')
+  .option('--knot-agent-id <id>', 'Register the verified Knot Bot ID with this device')
+  .option('--watch', 'Run the registered Knot workspace controller until the device is removed')
+  .option('--report', 'Report the device and refresh any bound workspace inventory')
+  .action(async (options: { agent?: string; workspace?: string; knotAgentId?: string; report?: boolean; watch?: boolean }) => {
+    const { runOpenClawA2aControl, runHermesA2aControl, runKnotA2aControl, watchKnotA2aControl } = await import('./local-agent.js');
+
+    if (options.agent === 'knot') {
+      const workspace = options.workspace ?? process.cwd();
+
+      if (options.watch) {
+        if (options.report || options.knotAgentId !== undefined) {
+          sourceCmd.error('Enroll the Knot device before starting --watch.');
+        }
+
+        if (!await watchKnotA2aControl(workspace)) process.exitCode = 1;
+
+        return;
+      }
+
+      if (options.knotAgentId !== undefined && !options.report) {
+        sourceCmd.error('--knot-agent-id requires --report.');
+      }
+
+      if (!await runKnotA2aControl(workspace, options.report === true, options.knotAgentId)) process.exitCode = 1;
+
+      return;
+    }
+
+    if (options.knotAgentId !== undefined || options.watch) {
+      sourceCmd.error('--knot-agent-id and --watch require --agent knot.');
+    }
+
+    if (options.agent && options.agent !== 'openclaw' && options.agent !== 'hermes') {
+      sourceCmd.error('A2A control only supports OpenClaw, Hermes and Knot.');
+    }
+
+    const run = options.agent === 'hermes' ? runHermesA2aControl : runOpenClawA2aControl;
+
+    if (!await run(options.report === true)) process.exitCode = 1;
   });
 
 sourceCmd
@@ -1521,11 +1567,13 @@ program
     // handler, or a pending socket from an aborted fetch keeping the event loop
     // alive. 7s leaves margin below the 10s cap while sitting comfortably above
     // the 4.5s foreground handler budget, so it never truncates legitimate work.
+    // Session-start installs the current workspace before it returns, so its
+    // net sits above that handler's 8s budget and still under the 10s cap.
     // The detached `--bg-only` child is unref'd and not awaited by the host, so
     // it is exempt and keeps its full budget to finish real syncs/downloads.
     // A hook the fast path fell through from read its STDIN before this timer
     // started, bounded by the same 1s EOF deadline (utils/hook-stdin.ts).
-    const HOOK_HARD_EXIT_MS = 7_000;
+    const HOOK_HARD_EXIT_MS = event === 'session-start' ? 9_000 : 7_000;
     // Git (`--tool git`) has no hook timeout to stay under, and a cut here
     // would stop the inline delivery mid-write; its handler bounds itself.
     let hardExit: NodeJS.Timeout | undefined;
@@ -1555,12 +1603,16 @@ program
   .command('bind-project')
   .description('Enroll the current workspace in HTTP local-agent sync and bind it to a ClawPro project. A workspace where this never ran is left alone')
   .option('--project-id <id>', 'Project ID from /projects/mine')
+  .addOption(new Option('--agent <name>', 'Bind the exact current directory for an enrolled Knot device').choices(['knot']))
+  .option('--unbind', 'Unbind the current Knot workspace from its ClawPro project and withdraw A2A scope')
   .option('--skip', 'Enroll the current workspace without a project (never prompt again)')
   .action(async (cmdOpts) => {
     const { bindCurrentProject } = await import('./local-agent.js');
     await bindCurrentProject({
       projectId: cmdOpts.projectId !== undefined ? parseIntOption('--project-id', String(cmdOpts.projectId), 1) : undefined,
       skip: !!cmdOpts.skip,
+      unbind: !!cmdOpts.unbind,
+      agent: cmdOpts.agent,
     });
   });
 
@@ -1938,7 +1990,7 @@ const codebaseCommand = program
   .option('--deep-enrich', 'Generate deep knowledge docs from extracted evidence. In the team repo it starts the default workflow teamai-codebase-deep-enrich on the driver workflows.driver names, else local, which publishes the docs; an --output teamwiki is written by this process')
   .addOption(new Option('--fix', 'Deprecated: teamwiki lint has no autofix; runs lint in report-only mode').hideHelp())
   .option('--status', 'Show knowledge-base git baseline (headSha / repoUrl / branch)')
-  .addOption(new Option('--severity <level>', 'Minimum severity to report: high|medium|low|info').default('info').hideHelp())
+  .addOption(new Option('--severity <level>', 'Minimum severity to report: high|medium|low|info').choices(['high', 'medium', 'low', 'info']).default('info').hideHelp())
   .option('--json', 'Output report as JSON (suitable for CI)')
   .addOption(new Option('--output <path>', 'Use <path>/teamwiki, as written by `teamai import --output <path>`, instead of the team repo\'s').hideHelp())
   .action(async (cmdOpts) => {
@@ -2160,7 +2212,9 @@ program
         }
 
         const { reviewCmd } = await import('./review-cmd.js');
-        await reviewCmd({ ...globalOpts, ...cmdOpts, idArg });
+        const exitCode = await reviewCmd({ ...globalOpts, ...cmdOpts, idArg });
+
+        if (exitCode !== undefined) process.exitCode = exitCode;
     });
 
 // ─── Unified hook dispatch (replaces individual hook subcommands) ────
@@ -2230,7 +2284,7 @@ program
   .description('Run deep AI knowledge generation for an imported repo, as codebase --deep-enrich does, without publishing: the default workflow teamai-codebase-deep-enrich, on the team repo\'s teamwiki or another --wiki-root, which needs no teamai init')
   .requiredOption('--project <slug>', 'Project slug (directory name in evidence/code/)')
   .option('--wiki-root <path>', 'Teamwiki root path')
-  .option('--max-modules <n>', 'Max modules to process (cost control)', parseInt)
+  .option('--max-modules <n>', 'Max modules to process (cost control)', (value) => parseIntOption('--max-modules', value, 0))
   .action(async (cmdOpts: { project: string; wikiRoot?: string; maxModules?: number }) => {
     const { hiddenDeepEnrichTarget, startDeepEnrich } = await import('./codebase-cmd.js');
     const { DetachedTeamRepoError } = await import('./utils/git.js');
