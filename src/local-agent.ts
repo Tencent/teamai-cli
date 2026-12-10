@@ -3451,7 +3451,7 @@ function parseKnotSkillDisplayName(content: string, fallback: string): string {
 
 export async function scanKnotA2aSkills(workspace: string): Promise<Array<ReportedResource & { content_sha256: string }>> {
   const root = path.join(workspace, '.agent', 'skills');
-  const maxSkillBytes = 16 * 1024;
+  const maxSkillBytes = 1024 * 1024;
 
   if (await fs.promises.realpath(root).catch(() => null) !== root) return [];
 
@@ -3478,10 +3478,18 @@ export async function scanKnotA2aSkills(workspace: string): Promise<Array<Report
       const opened = await handle.stat();
 
       if (opened.dev !== info.dev || opened.ino !== info.ino) continue;
-      const buffer = Buffer.alloc(maxSkillBytes + 1);
-      const { bytesRead } = await handle.read(buffer);
+      const limit = info.size + 1;
+      const buffer = Buffer.alloc(limit);
+      let total = 0;
 
-      bytes = buffer.subarray(0, bytesRead);
+      while (total < limit) {
+        const { bytesRead } = await handle.read(buffer, total, limit - total, total);
+
+        if (bytesRead === 0) break;
+        total += bytesRead;
+      }
+
+      bytes = buffer.subarray(0, total);
     } finally {
       await handle.close();
     }

@@ -211,9 +211,11 @@ describe('local-agent: Knot A2A control', () => {
   it.skipIf(process.platform === 'win32')('derives distinct local_agent_id per Knot Bot, lists/binds/unbinds projects, and parses skill names', async () => {
     const workspace = path.join(tmpDir, 'knot-loop');
     const skill = '---\nname: Code Review\n---\n# Review\n';
-    const oversized = 'x'.repeat(16 * 1024 + 10);
+    const largeSkill = `---\nname: Large Query\n---\n${'y'.repeat(140 * 1024)}\n`;
+    const oversized = 'x'.repeat(1024 * 1024 + 10);
     const bin = path.join(tmpDir, 'bin');
     await fse.outputFile(path.join(workspace, '.agent', 'skills', 'review', 'SKILL.md'), skill);
+    await fse.outputFile(path.join(workspace, '.agent', 'skills', 'large-query', 'SKILL.md'), largeSkill);
     await fse.outputFile(path.join(workspace, '.agent', 'skills', 'huge', 'SKILL.md'), oversized);
     await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "Version: v0.38.2\\n"\n', { mode: 0o700 });
     await setupConfig({}, undefined, 'https://control.example.com');
@@ -231,12 +233,20 @@ describe('local-agent: Knot A2A control', () => {
     expect(idA).not.toBe(idB);
 
     const scanned = await scanKnotA2aSkills(workspace);
-    expect(scanned).toEqual([{
-      slug: 'review',
-      display_name: 'Code Review',
-      source: 'local',
-      content_sha256: createHash('sha256').update(skill).digest('hex'),
-    }]);
+    expect(scanned).toEqual([
+      {
+        slug: 'large-query',
+        display_name: 'Large Query',
+        source: 'local',
+        content_sha256: createHash('sha256').update(largeSkill).digest('hex'),
+      },
+      {
+        slug: 'review',
+        display_name: 'Code Review',
+        source: 'local',
+        content_sha256: createHash('sha256').update(skill).digest('hex'),
+      },
+    ]);
     expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('huge'));
 
     const calls: Array<{ route: string; body?: Record<string, unknown> }> = [];
