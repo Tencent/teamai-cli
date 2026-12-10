@@ -959,10 +959,8 @@ export async function initHttp(
   // and only here: by Step 6 the local agent may read back the config this init saved.
   const { assertNoLocalAgentReplacement, initLocalAgentHttp, prepareLocalAgentHttpEndpointReplacement } = await import('./local-agent.js');
 
-  validateLocalAgentTokenReplacement({ token: options.token, replaceToken: options.replaceToken });
-
   if (requestedAgents.length === 1 && requestedAgents[0] === 'knot') {
-    const token = options.token?.trim();
+    const token = options.token?.trim() || process.env.TEAMAI_API_TOKEN?.trim();
 
     if (!token?.startsWith('sk-')) throw new Error('Knot requires a dedicated ClawPro device access token (sk-).');
 
@@ -976,6 +974,8 @@ export async function initHttp(
 
     return;
   }
+
+  validateLocalAgentTokenReplacement({ token: options.token, replaceToken: options.replaceToken });
 
   if (!options.force) {
     await assertNoLocalAgentReplacement({ endpoint: url, token: options.token, filterAgents: requestedAgents });

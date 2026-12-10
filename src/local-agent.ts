@@ -10,7 +10,7 @@ import { copyRegularFile, copyRegularTree, openRegularFile, openRegularFileNoLin
 import { z } from 'zod';
 import { log } from '@teamai/shared/log';
 import { detachChild, probeBinary } from '@teamai/shared/exec';
-import { signalPid } from '@teamai/shared/process-group';
+import { identityOf, isSameProcess, ProcessIdentitySchema, signalPid } from '@teamai/shared/process-group';
 import { parseFrontmatter } from './utils/frontmatter.js';
 import {
   ensureDir,
@@ -3586,14 +3586,13 @@ export async function runKnotA2aControl(workspacePath: string, refreshReport: bo
   return (await runKnotA2aControlDetailed(workspacePath, refreshReport, enrollAgentId)) === 'ok';
 }
 
-const KnotWatcherRecordSchema = z.strictObject({
-  pid: z.number().int().positive(),
+const KnotWatcherRecordSchema = ProcessIdentitySchema.extend({
   endpoint: z.string(),
   agentId: z.string(),
   workspace: z.string(),
 });
 
-async function stopStaleKnotWatcher(metaPath: string, expected: { endpoint: string; agentId: string; workspace: string }): Promise<boolean> {
+export async function stopStaleKnotWatcher(metaPath: string, expected: { endpoint: string; agentId: string; workspace: string }): Promise<boolean> {
   const existing = KnotWatcherRecordSchema.safeParse(await readJson<JsonValue>(metaPath)).data;
 
   if (!existing || existing.pid <= 1 || existing.pid === process.pid) return false;
@@ -3601,6 +3600,8 @@ async function stopStaleKnotWatcher(metaPath: string, expected: { endpoint: stri
   if (existing.endpoint === expected.endpoint && existing.agentId === expected.agentId && existing.workspace === expected.workspace) {
     return false;
   }
+
+  if (await isSameProcess(existing) !== 'same') return false;
 
   return signalPid(existing.pid, 'SIGTERM') === 'sent';
 }
@@ -3653,7 +3654,7 @@ export async function watchKnotA2aControl(workspacePath: string): Promise<boolea
   process.once('SIGINT', onStop);
 
   try {
-    await writeJsonAtomic(metaPath, { pid: process.pid, ...expected });
+    await writeJsonAtomic(metaPath, { ...(await identityOf(process.pid)), startedAt: new Date().toISOString(), ...expected });
     log.info('Knot workspace controller is running.');
 
     while (!stopController.signal.aborted) {
@@ -7593,6 +7594,7 @@ async function configureLocalAgentHttp(endpoint: string, options: InitLocalAgent
   const userGroupName = existing?.userGroupName;
 
   const keepKnotEnrollment = sameEndpoint && agentTokens.knot && agentTokens.knot === existing?.agentTokens?.knot;
+  const clearedKnotEnrollment = Boolean(existing?.knotRuntime || existing?.knotWorkspaceBinding) && !keepKnotEnrollment;
   const knotRuntime = keepKnotEnrollment ? existing?.knotRuntime : undefined;
   const knotWorkspaceBinding = keepKnotEnrollment ? existing?.knotWorkspaceBinding : undefined;
 
@@ -7621,6 +7623,22 @@ async function configureLocalAgentHttp(endpoint: string, options: InitLocalAgent
 
   await ensureDir(getLocalAgentHome());
   await saveLocalAgentConfig(config);
+
+  if (clearedKnotEnrollment) {
+    await stopStaleKnotWatcher(path.join(getLocalAgentHome(), 'knot-a2a-worker.json'), {
+      endpoint: '', agentId: '', workspace: '',
+    });
+
+    const cleared = existing?.knotWorkspaceBinding
+      ? `Knot runtime and project binding (project id=${existing.knotWorkspaceBinding.projectId}, ${existing.knotWorkspaceBinding.workspace})`
+      : `Knot runtime registration (${existing?.knotRuntime?.agentId ?? 'unknown'})`;
+
+    log.warn(
+      `Cleared the previous ${cleared} because the Knot device credential changed. `
+      + 'Re-enroll with `teamai source a2a-control --agent knot --workspace <dir> --knot-agent-id <id> --report` '
+      + 'and re-bind with `teamai bind-project --agent knot`.',
+    );
+  }
 
   if (token) {
     await writeTokenFile(getTokenPath(), perAgent ? agentTokens[agent!] : token);

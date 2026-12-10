@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import fse from 'fs-extra';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { identityOf, signalChild } from '@teamai/shared/process-group';
 import { agentHookDescription } from '../hooks.js';
 import { keepCodexHookTrust, trustCodexHooks } from '../codex-trust.js';
 import { TEAMAI_CLAUDEMD_START } from '../types.js';
@@ -306,6 +307,100 @@ describe('local-agent: Knot A2A control', () => {
     expect(await runKnotA2aControl(workspace, true)).toBe(false);
     expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('reporting the bound Knot workspace'));
     expect(vi.mocked(log.warn)).not.toHaveBeenCalledWith(expect.stringContaining('sk-secret-value'));
+  });
+
+  it('accepts TEAMAI_API_TOKEN for Knot enrollment on init and source add-http', async () => {
+    const endpoint = 'https://control.example.com';
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    const { initHttp } = await import('../init.js');
+    const { sourceAddHttp } = await import('../source.js');
+
+    vi.stubEnv('TEAMAI_API_TOKEN', 'sk-env-knot-init');
+    await initHttp(endpoint, { agent: 'knot' });
+    expect(await fse.readJson(configFile)).toMatchObject({
+      endpoint,
+      agentTokens: { knot: 'sk-env-knot-init' },
+    });
+
+    vi.stubEnv('TEAMAI_API_TOKEN', 'sk-env-knot-rotated');
+    await sourceAddHttp(endpoint, { agent: 'knot', replaceToken: true });
+    expect(await fse.readJson(configFile)).toMatchObject({
+      endpoint,
+      agentTokens: { knot: 'sk-env-knot-rotated' },
+    });
+
+    vi.stubEnv('TEAMAI_API_TOKEN', 'hk-not-device-token');
+    await expect(initHttp(endpoint, { agent: 'knot' })).rejects.toThrow('sk-');
+  });
+
+  it('warns when rotating the Knot token clears runtime registration and project binding', async () => {
+    const endpoint = 'https://control.example.com';
+    const workspace = path.join(tmpDir, 'knot-rotate');
+    await setupConfig({}, undefined, endpoint);
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, {
+      ...await fse.readJson(configFile),
+      agentTokens: { knot: 'sk-old-knot' },
+      knotRuntime: { agentId: 'bot-old', workspace },
+      knotWorkspaceBinding: { workspace, projectId: 5 },
+    });
+    const { initLocalAgentHttp, loadLocalAgentConfig } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    await initLocalAgentHttp({ endpoint, token: 'sk-rotated-knot', filterAgents: ['knot'], replaceToken: true });
+    const updated = await loadLocalAgentConfig();
+
+    expect(updated?.agentTokens?.knot).toBe('sk-rotated-knot');
+    expect(updated?.knotRuntime).toBeUndefined();
+    expect(updated?.knotWorkspaceBinding).toBeUndefined();
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('project id=5'));
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('Re-enroll'));
+  });
+
+  it.skipIf(process.platform === 'win32')('verifies process identity before signaling a stale Knot watcher', async () => {
+    const metaPath = path.join(tmpDir, '.teamai', 'local-agent', 'knot-a2a-worker.json');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+
+    try {
+      expect(child.pid).toBeTypeOf('number');
+      const pid = child.pid!;
+      const { stopStaleKnotWatcher } = await import('../local-agent.js');
+      const next = { endpoint: 'https://control.example.com', agentId: 'bot-new', workspace: tmpDir };
+
+      // Legacy record without start identity must not be signaled.
+      await fse.outputJson(metaPath, { pid, endpoint: 'https://old.example.com', agentId: 'bot-old', workspace: tmpDir });
+      expect(await stopStaleKnotWatcher(metaPath, next)).toBe(false);
+      expect(child.exitCode).toBeNull();
+
+      // Mismatched start identity (simulated reused pid) must not be signaled.
+      const identity = await identityOf(pid);
+      await fse.outputJson(metaPath, {
+        ...identity,
+        ...(identity.startTicks !== undefined ? { startTicks: identity.startTicks + 1 } : { startedAt: '2000-01-01T00:00:00.000Z' }),
+        endpoint: 'https://old.example.com',
+        agentId: 'bot-old',
+        workspace: tmpDir,
+      });
+      expect(await stopStaleKnotWatcher(metaPath, next)).toBe(false);
+      expect(child.exitCode).toBeNull();
+
+      // Verified same process is signaled cleanly.
+      await fse.outputJson(metaPath, {
+        ...identity,
+        startedAt: new Date().toISOString(),
+        endpoint: 'https://old.example.com',
+        agentId: 'bot-old',
+        workspace: tmpDir,
+      });
+      expect(await stopStaleKnotWatcher(metaPath, next)).toBe(true);
+      await exited;
+    } finally {
+      if (child.exitCode === null) {
+        signalChild(child, 'SIGKILL');
+        await exited;
+      }
+    }
   });
 });
 
