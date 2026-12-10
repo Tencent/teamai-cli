@@ -179,6 +179,7 @@ import { ToolUnavailableError, type SessionReadRef } from '@teamai/tool-core/ses
 import { ClaudeCodeAdapter } from '@teamai/tool-core/formats/claude-code';
 import { sessionStoreDir } from '../locate.js';
 import { CodexAdapter } from '@teamai/tool-core/formats/codex';
+import { encodeCwdClaude } from '@teamai/tool-core/sessions/fs';
 import { BUILT_IN_TOOLS } from '@teamai/tool-definitions';
 import { HOST_PROCESSES } from '@teamai/shared/exec';
 import type { SessionHost } from '@teamai/tool-core/sessions/platform';
@@ -358,6 +359,35 @@ describe('session list --all', () => {
   });
 });
 
+describe('session list in the default listing', () => {
+  it.each([['--publish', 'never'], ['--idle', '1h'], ['--within', '2d'], ['--scorers', '[]']])(
+    'refuses %s without --finished',
+    async (flag, value) => {
+      await runSession('list', flag, value, '--repo-root', repoRoot, '--cwd', '/tmp/nowhere');
+
+      expect(errored).toEqual(['Error: --publish, --idle, --within and --scorers only apply to the --finished listing. Add --finished.']);
+      expect(out).toEqual([]);
+      expect(process.exitCode).toBe(1);
+    },
+  );
+
+  it('refuses --json without --finished or --suite, as an error envelope', async () => {
+    await runSession('list', '--json', '--repo-root', repoRoot, '--cwd', '/tmp/nowhere');
+
+    expect(JSON.parse(out.join(''))).toEqual({ error: { code: 'invalid_arguments', message: '--json prints the --finished or --suite listing, so it takes --finished or --suite <dir>. Add one of them.' } });
+    expect(errored).toHaveLength(1);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('refuses them on the --suite listing too, rather than dropping them there', async () => {
+    await runSession('list', '--suite', 'benchmarks/fix-auth', '--publish', 'never', '--repo-root', repoRoot, '--cwd', '/tmp/nowhere');
+
+    expect(errored).toEqual(['Error: --publish, --idle, --within and --scorers only apply to the --finished listing. Add --finished.']);
+    expect(out).toEqual([]);
+    expect(process.exitCode).toBe(1);
+  });
+});
+
 describe('session pull --all', () => {
   it('rebuilds the index of every repo including _unattributed', async () => {
     await seed('github.com/org/alpha', 'alice', 'a-1', 'payment', 'payment alpha');
@@ -499,6 +529,15 @@ describe('session push --all', () => {
       mkSession({ sessionId: `s-${i}`, title: `task ${i}`, updatedAt: `2026-01-0${(i % 8) + 1}T00:00:00.000Z` }),
     );
   }
+
+  it.each(['', '  '])('refuses a blank --session id (%j) before listing a batch', async (id) => {
+    const adapter = fakeAdapter(manySessions(2));
+    await runSession('push', '--source', 'fakeplat', '--session', id, '--repo-root', repoRoot, '--dry-run');
+
+    expect(process.exitCode).toBe(1);
+    expect(errored.join(' ')).toContain('--session requires a non-empty session id');
+    expect(adapter.listConversations).not.toHaveBeenCalled();
+  });
 
   it.each(['2junk', '0', '9007199254740992'])('rejects an invalid push limit %s before reading sessions', async (limit) => {
     const adapter = fakeAdapter(manySessions(2));
@@ -1412,12 +1451,12 @@ describe('session migrate --json', () => {
 
   it('names a Claude Code session whose first lines do not parse unreadable, not not_found', async () => {
     const sid = '11111111-2222-3333-4444-555555555555';
-    const projDir = path.join(mocks.home, '.claude', 'projects', '-run-dir');
+    const projDir = path.join(mocks.home, '.claude', 'projects', encodeCwdClaude(repoRoot));
     fs.mkdirSync(projDir, { recursive: true });
     fs.writeFileSync(path.join(projDir, `${sid}.jsonl`), '{"truncated\nnot json either\n');
     mocks.adaptersByPlatform['claude-code'] = new ClaudeCodeAdapter('claude-code', sessionStoreDir('claude-code', { kind: 'recorded', toolRoots: undefined }));
 
-    await runSession('migrate', sid, '-s', 'claude-code', '-t', 'tgtplat', '--cwd', '/run/dir', '--json');
+    await runSession('migrate', sid, '-s', 'claude-code', '-t', 'tgtplat', '--cwd', repoRoot, '--json');
 
     const { error } = envelope();
     expect(error?.code).toBe('unreadable');
