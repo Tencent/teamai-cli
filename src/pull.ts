@@ -4178,6 +4178,8 @@ export async function pull(
   //      the next pull instead of writing env from a clone we could not lock.
   if (userScope) {
     if (!contended.has(userScope)) await reconcileClaudeSettingsEnv(userScope, options, teamEnvs);
+  } else if (projectMode && !inheritUserScope) {
+    await reconcileClaudeSettingsEnvPastSkippedUser(reconcileProject, options, teamEnvs);
   } else {
     await reconcileClaudeSettingsEnv(reconcileProject, options, teamEnvs);
   }
@@ -5120,6 +5122,34 @@ async function reconcileAutoCompactPastSkippedUser(projectConfig: LocalConfig | 
   try {
     // oxlint-disable-next-line teamai/config-load-options -- the function returns before acquiring the lock when options.dryRun is true
     await reconcileAutoCompact((await loadLocalConfigForScope('user')) ?? projectConfig, options);
+  } finally {
+    await releaseLock(lock);
+  }
+}
+
+/**
+ * The Claude settings.env step of a workspace pull that skipped the user scope.
+ * Its host settings still follow the user scope when one is set up, so read
+ * that config and its env under the user sync lock. A contended lock defers
+ * the step to the next pull.
+ */
+async function reconcileClaudeSettingsEnvPastSkippedUser(
+  projectConfig: LocalConfig | null,
+  options: GlobalOptions,
+  teamEnvs: Map<LocalConfig, TeamEnv>,
+): Promise<void> {
+  if (options.dryRun) return;
+  const lock = path.join(getTeamaiHomeDir(), SYNC_LOCK_FILENAME);
+
+  if (!(await acquireLock(lock))) {
+    log.debug('[claude-settings-env] skipped: another teamai process holds the user scope\'s sync lock; the next pull retries');
+
+    return;
+  }
+
+  try {
+    // oxlint-disable-next-line teamai/config-load-options -- the function returns before acquiring the lock when options.dryRun is true
+    await reconcileClaudeSettingsEnv((await loadLocalConfigForScope('user')) ?? projectConfig, options, teamEnvs);
   } finally {
     await releaseLock(lock);
   }
