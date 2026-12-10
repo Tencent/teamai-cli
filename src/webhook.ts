@@ -168,11 +168,18 @@ export async function listWebhooks(): Promise<WebhookEndpoint[]> {
  * Test webhook by sending a test event.
  */
 export async function testWebhook(url?: string, options: { dryRun?: boolean } = {}): Promise<void> {
+  if (url?.trim() === '') {
+    log.error('--url requires a non-blank webhook URL.');
+    process.exitCode = 1;
+
+    return;
+  }
+
   const config = await loadWebhookConfig(undefined, { dryRun: options.dryRun });
 
-  const endpoints = url
-    ? config.endpoints.filter((ep) => ep.url === url)
-    : config.endpoints;
+  const endpoints = url === undefined
+    ? config.endpoints
+    : config.endpoints.filter((ep) => ep.url === url);
 
   if (options.dryRun) {
     log.info(`[dry-run] Would send a test webhook to ${endpoints.length} endpoint(s).`);

@@ -289,21 +289,24 @@ describe('webhook', () => {
       );
     });
 
-    it('refuses a URL no configured endpoint matches instead of reporting no endpoints', async () => {
+    it.each([
+      { url: 'https://example.com/other', error: 'No webhook endpoint matches https://example.com/other.' },
+      { url: '', error: '--url requires a non-blank webhook URL.' },
+      { url: '   ', error: '--url requires a non-blank webhook URL.' },
+    ])('refuses an invalid target URL ($url) without sending a request', async ({ url, error }) => {
       const { testWebhook } = await import('../webhook.js');
       const { log } = await import('@teamai/shared/log');
-      mockAutoDetectInit.mockResolvedValueOnce(singleEndpointConfig(0));
       const previousExitCode = process.exitCode;
 
       try {
         process.exitCode = 0;
-        await testWebhook('https://example.com/other');
+        await testWebhook(url);
         expect(process.exitCode).toBe(1);
       } finally {
         process.exitCode = previousExitCode;
       }
 
-      expect(log.error).toHaveBeenCalledWith('No webhook endpoint matches https://example.com/other.');
+      expect(log.error).toHaveBeenCalledWith(error);
       expect(log.warn).not.toHaveBeenCalledWith('No webhook endpoints configured.');
       expect(mockFetch).not.toHaveBeenCalled();
     });
