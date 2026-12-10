@@ -1,21 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { execCommand } from '@teamai/shared/exec';
-import { findOnPath } from '@teamai/shared/lookpath';
-import { log } from '@teamai/shared/log';
-import { z } from 'zod';
-import { CODEX_TOOL_ID } from '../types.js';
-
 /**
- * Codex turns a catalog entry's `base_instructions` into the literal system prompt, so an entry
- * that carries a sentence replaces the whole built-in prompt. `codex debug models --bundled` prints
- * the catalog the installed build ships, each model mirroring its own instructions, and one whose
- * slug the delivered id starts with is what Codex itself would give that model. The copy below is
- * `codex-rs/models-manager/prompt.md` from openai/codex 189bd94, which Codex gives a slug it has no
- * metadata for, and answers when no build can be asked.
+ * Codex turns a catalog entry's `base_instructions` into the literal system prompt, so an entry that
+ * carries a sentence replaces the whole built-in prompt. This is `codex-rs/models-manager/prompt.md`
+ * from openai/codex 189bd94, which Codex itself gives a slug it has no metadata for. Asking the
+ * installed build for its own copy would cost a process inside the foreground hook's budget, so a
+ * delivery reads this one.
  */
-const BUNDLED_BASE_INSTRUCTIONS = `You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.
+export const CODEX_BASE_INSTRUCTIONS = `You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI. You are expected to be precise, safe, and helpful.
 
 Your capabilities:
 
@@ -291,56 +281,3 @@ When steps have been completed, use \`update_plan\` to mark each finished step a
 
 If all steps are complete, ensure you call \`update_plan\` to mark all steps as \`completed\`.
 `;
-
-const BundledModelSchema = z.object({
-  slug: z.string().min(1),
-  base_instructions: z.string().min(1),
-});
-
-const BundledCatalogSchema = z.object({ models: z.array(BundledModelSchema) });
-
-type BundledModel = z.infer<typeof BundledModelSchema>;
-
-async function readBundledModels(): Promise<BundledModel[] | null> {
-  if (!findOnPath('codex')) return null;
-
-  // The command sets up its helpers under $CODEX_HOME/tmp; a throwaway home keeps the member's as it was.
-  const codexHome = await mkdtemp(path.join(os.tmpdir(), 'teamai-codex-models-'));
-  const { toolCommandEnv } = await import('../launch-registry.js');
-
-  try {
-    const { stdout, code } = await execCommand('codex', ['debug', 'models', '--bundled'], {
-      env: { ...process.env, ...toolCommandEnv(CODEX_TOOL_ID, { kind: 'at', dir: codexHome }) },
-      timeoutMs: 10_000,
-    });
-
-    if (code !== 0) return null;
-
-    const catalog = BundledCatalogSchema.safeParse(JSON.parse(stdout));
-
-    return catalog.success && catalog.data.models.length > 0 ? catalog.data.models : null;
-  } catch (e) {
-    log.debug(`Codex bundled model catalog unavailable: ${e instanceof Error ? e.message : String(e)}`);
-
-    return null;
-  } finally {
-    await rm(codexHome, { recursive: true, force: true });
-  }
-}
-
-/** One reader per delivery, so the installed build is asked once however many models are delivered. */
-export function codexBaseInstructionsReader(): (modelId: string) => Promise<string> {
-  let bundled: Promise<BundledModel[] | null> | null = null;
-
-  return async (modelId) => {
-    bundled ??= readBundledModels();
-
-    const models = await bundled;
-
-    const family = models
-      ?.filter((model) => modelId.startsWith(model.slug))
-      .sort((left, right) => right.slug.length - left.slug.length)[0];
-
-    return family?.base_instructions ?? BUNDLED_BASE_INSTRUCTIONS;
-  };
-}

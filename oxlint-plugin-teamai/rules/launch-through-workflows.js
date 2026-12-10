@@ -39,9 +39,9 @@ export const TOOL_EXECUTABLES = new Set([
   'cursor-agent', 'copilot', 'qodercli', 'kiro-cli', 'pi', 'omp', 'muse', 'hermes', 'agy', 'grok',
 ]);
 
-/** The arguments each tool binary call starts with that ask the tool about itself or its sessions, and no model; `--version` for any tool. */
+/** The first argument of each tool binary call that asks the tool about itself or its sessions, and no model; `--version` for any tool. */
 /** @type {Record<string, string[]>} */
-const NO_AI = { claude: ['plugin'], opencode: ['serve', 'session'], codex: ['debug models'] };
+const NO_AI = { claude: ['plugin'], opencode: ['serve', 'session'] };
 
 /** The functions that start a process from a command and its arguments: node's, cross-spawn's, execa's, and teamai's wrappers. */
 const SPAWNERS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'crossSpawn', 'execa', 'execaSync', 'execCommand', 'probeBinary', 'execute']);
@@ -89,16 +89,10 @@ export default defineRule({
 
         if (executable === undefined || !TOOL_EXECUTABLES.has(executable)) return;
         const args = node.arguments[1];
-
         // probeBinary asks for `--version` when it is given no arguments.
-        /** @type {Array<string | undefined>} */
-        const texts = args === undefined && spawner === 'probeBinary' ? ['--version'] : args?.type === 'ArrayExpression' ? args.elements.slice(0, 2).map(literalText) : [];
+        const first = args === undefined && spawner === 'probeBinary' ? '--version' : args?.type === 'ArrayExpression' ? literalText(args.elements[0]) : undefined;
 
-        const head = texts.filter((text) => text !== undefined);
-
-        const allowed = NO_AI[executable] ?? [];
-
-        if (head[0] === '--version' || allowed.includes(head[0] ?? '') || (head.length === 2 && allowed.includes(head.join(' ')))) return;
+        if (first !== undefined && (first === '--version' || (NO_AI[executable] ?? []).includes(first))) return;
         context.report({ node, message: `Only a workflow driver runs the AI tool ${executable}. Run this AI work as a workflow step instead (docs/designs/ai-through-workflows.md).` });
       },
     };

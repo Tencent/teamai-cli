@@ -159,7 +159,7 @@ import {
   setTopLevelString,
   teamaiProviderTable,
 } from './models/codex-config.js';
-import { codexBaseInstructionsReader } from './models/codex-instructions.js';
+import { CODEX_BASE_INSTRUCTIONS } from './models/codex-instructions.js';
 import YAML from 'yaml';
 import { signalChild } from '@teamai/shared/process-group';
 
@@ -9844,7 +9844,7 @@ const CodexCatalogModelSchema = z.object({
   display_name: z.string().optional(),
 }).catchall(JsonValueSchema);
 
-function codexCatalogEntry(model: DeliveredModel, priority: number, baseInstructions: string): JsonObject {
+function codexCatalogEntry(model: DeliveredModel, priority: number): JsonObject {
   const entry: JsonObject = {
     slug: model.model_id,
     display_name: model.name,
@@ -9858,7 +9858,7 @@ function codexCatalogEntry(model: DeliveredModel, priority: number, baseInstruct
     visibility: 'list',
     supported_in_api: true,
     priority,
-    base_instructions: baseInstructions,
+    base_instructions: CODEX_BASE_INSTRUCTIONS,
     support_verbosity: false,
     truncation_policy: { mode: 'tokens', limit: 10_000 },
     experimental_supported_tools: [],
@@ -9938,7 +9938,7 @@ interface CodexPlan {
   record?: FileRecord;
 }
 
-async function planCodex(context: ReconcileContext & { catalogFile: string; baseInstructions: (modelId: string) => Promise<string> }): Promise<CodexPlan> {
+async function planCodex(context: ReconcileContext & { catalogFile: string }): Promise<CodexPlan> {
   const { file, catalogFile } = context;
   const raw = await readFileSafe(file);
   const bom = raw?.startsWith('\uFEFF') ? '\uFEFF' : '';
@@ -10008,7 +10008,7 @@ async function planCodex(context: ReconcileContext & { catalogFile: string; base
 
     if (desiredIds.has(slug)) {
       const wanted = desired.find((model) => model.model_id === slug);
-      const fresh = wanted ? codexCatalogEntry(wanted, 0, await context.baseInstructions(slug)) : undefined;
+      const fresh = wanted ? codexCatalogEntry(wanted, 0) : undefined;
 
       if (!wanted || !fresh || !isDeepStrictEqual(withoutCatalogPriority(entry), withoutCatalogPriority(fresh))) {
         throw conflictModelFile(catalogFile, MANAGED_PROVIDER, `a model "${slug}" this delivery does not manage`);
@@ -10021,7 +10021,7 @@ async function planCodex(context: ReconcileContext & { catalogFile: string; base
   }
 
   for (const model of desired) {
-    const fresh = codexCatalogEntry(model, 0, await context.baseInstructions(model.model_id));
+    const fresh = codexCatalogEntry(model, 0);
 
     delivered.push(fresh);
     nextEntries[model.model_id] = { provider: model.provider, name: model.name, hash: catalogEntryHash(fresh) };
@@ -10169,13 +10169,11 @@ export async function reconcileCodexModels(
 
   const writes: PlannedWrite[] = [];
   const files: ModelDeliveryRecord['files'] = {};
-  const baseInstructions = codexBaseInstructionsReader();
 
   for (const [file, wasManaged] of targets) {
     const plan = await planCodex({
       file,
       catalogFile: path.join(path.dirname(file), 'teamai-model-catalog.json'),
-      baseInstructions,
       models,
       cleanupOnly: wasManaged || cleanupOnly,
       fullSnapshot,
