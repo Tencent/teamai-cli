@@ -147,7 +147,18 @@ export async function ensureCnbInstalled(): Promise<void> {
  * Parallels the GitHub provider's GITHUB_TOKEN / GH_TOKEN handling.
  */
 export function getCnbToken(): string | null {
-  return process.env.CNB_TOKEN ?? process.env.CNB_ACCESS_TOKEN ?? null;
+  // Trim and treat blank as absent, like getGitLabToken() and githubEnvToken():
+  // CI often declares CNB_TOKEN with an unset secret, and an empty value would
+  // otherwise shadow a valid CNB_ACCESS_TOKEN (`??` skips only null), while a
+  // token read from a CRLF file ends in \r, which git rejects in the clone URL
+  // ("URL rejected: Malformed input to a URL function") before any auth runs.
+  for (const raw of [process.env.CNB_TOKEN, process.env.CNB_ACCESS_TOKEN]) {
+    const token = raw?.trim();
+
+    if (token) return token;
+  }
+
+  return null;
 }
 
 /** Authenticated if an env token is present, or `cnb status` reports logged-in. */
