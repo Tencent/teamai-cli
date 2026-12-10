@@ -1288,6 +1288,18 @@ async function buildProjectRulesHookChecks(ctx: DoctorContext): Promise<Check[]>
 
   const { isDshInstalled } = await import('./dsh-hooks.js');
 
+  // The healthy-path check below is gated on dsh being enabled, so an installed
+  // but unregistered dsh would otherwise be invisible to every surface (#2262).
+  if (isAgentExcluded(localConfig, 'dsh') && await isDshInstalled()) {
+    checks.push({
+      name: 'DeepSeek Harness is registered with teamai',
+      source: 'local',
+      check: async () => false,
+      fix: 'DeepSeek Harness is installed but not registered with teamai (it is outside enabledAgents), so it receives '
+        + 'none of the skills, rules or hooks. Add it at init (`--agent dsh`) or in the config\'s enabledAgents, then run `teamai pull`.',
+    });
+  }
+
   if (!isAgentExcluded(localConfig, 'dsh') && await isDshInstalled()) {
     const { isDshHooksMounted, resolveDshHomePatchPath, resolveDshHookConfigPath } = await import('./dsh-hooks.js');
     const configPath = resolveDshHookConfigPath();
