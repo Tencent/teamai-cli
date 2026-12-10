@@ -227,12 +227,18 @@ export async function startingAlias(config: LocalConfig, { name, alias }: { name
 /**
  * Where a start of workflow `name` from `config`'s directory runs, and what it runs: a team version in `config`'s scope,
  * else, from a project, one in the user scope, whose generated skills show in every directory, else teamai's default in
- * `config`'s scope. `workflow` is null when none of them runs.
+ * `config`'s scope. `workflow` is null when none of them runs, and when a cache file of `config`'s own scope holds the
+ * name unreadable, which the user scope's version of the name never stands in for.
  */
 export async function resolveStart(config: LocalConfig, name: string): Promise<{ config: LocalConfig; workflow: ResolvedWorkflow | null }> {
   const here = await loadCachedWorkflow(config, name);
 
   if (here?.source === 'team' || config.scope !== 'project') return { config, workflow: here };
+
+  // The user scope's version of a name stands in for one a project lacks, never for one of its own the project cannot
+  // read; `loadCachedWorkflow` warned about that file already, so the refusal stays in the project's scope.
+  if (here === null && (await readCacheEntry(config, name)).kind === 'unreadable') return { config, workflow: null };
+
   const user = await loadLocalConfigForScope('user', undefined, { dryRun: true });
   const there = user ? await loadCachedWorkflow(user, name) : null;
 
