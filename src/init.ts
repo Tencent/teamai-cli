@@ -10,14 +10,14 @@ import { codexTrustPolicy, deliveredHookFiles, describeUnappliedTeamHooks, hasTe
 import { configureGitUser, resolveAnchors, initRepo, isGitRepo, getRemoteUrl, getConfiguredRemoteUrl, remotesMatch, redactGitCredentials, pullRepoFastForward, DetachedTeamRepoError, pushRepoDirectly, autoPushViaMR, gitBlockTimeoutMs, createGitWithBlockTimeout } from './utils/git.js';
 import { withTimeout } from './utils/async.js';
 import { getProvider, detectProvider, detectProviderForInit, RepoNotFoundError, OrganizationNotFoundError, RepoCreatePermissionError } from './providers/index.js';
-import { parseGenericGitExistingRemote } from './providers/git/repo-url.js';
+import { parseGenericGitExistingRemote } from './providers/git/index.js';
 import { probeSelfHostedGitLab } from './providers/gitlab/probe.js';
 import { ensureDir, writeFile, writeFileAtomic, pathExists, readFileSafe, remove } from './utils/fs.js';
 import { queueOwner, sameQueueOwner, setAsideQueueOnModeSwitch } from './utils/pending-learnings.js';
 import { dropAllSearchIndexes } from './utils/search-index.js';
 import { reportsBranch } from './utils/reports-branch.js';
 import { learningsBranch } from './utils/learnings-branch.js';
-import { validateLocalAgentTokenReplacement } from './local-agent.js';
+import { assertHttpEndpoint, validateLocalAgentTokenReplacement } from './local-agent.js';
 
 /**
  * The member's AI tool, which an answer step, a prompt step and teamai's own AI calls run on: the first of `agents`,
@@ -213,6 +213,7 @@ function settingsReinitKeeps(file: LocalConfig | null, remote: string) {
 import { log, spinner } from '@teamai/shared/log';
 import {
   CLAUDE_TOOL_ID,
+  CODEX_TOOL_ID,
   detectToolRoot,
   isAgentExcluded,
   RELOCATABLE_TOOLS,
@@ -292,7 +293,7 @@ function validateGitInitAgentIds(agentIds: string[], teamTools: readonly string[
 }
 
 function warnAboutUncheckedHttpAgentIds(agentIds: string[]): void {
-  const unknown = unknownAgentIds(agentIds, []);
+  const unknown = unknownAgentIds(agentIds.filter((id) => id !== 'knot'), []);
 
   if (unknown.length === 0) return;
   log.warn(
@@ -406,6 +407,11 @@ async function releasePreviousToolRoots(
       if (tool === CLAUDE_TOOL_ID) {
         const { releaseClaudeModelConfig } = await import('./local-agent.js');
         await releaseClaudeModelConfig(path.dirname(oldSettings));
+      }
+
+      if (tool === CODEX_TOOL_ID) {
+        const { releaseCodexModelConfig } = await import('./local-agent.js');
+        await releaseCodexModelConfig(path.dirname(oldSettings));
       }
     }
 
@@ -939,6 +945,17 @@ export async function initHttp(
 ): Promise<void> {
   const { resolveApiKey, saveApiKey, getApiKeyPath } = await import('./api-key.js');
 
+  // Before any write: a bad endpoint would otherwise be stored as the team
+  // remote and reported as a finished init.
+  try {
+    assertHttpEndpoint(url);
+  } catch (e) {
+    log.error((e instanceof Error ? e.message : String(e)));
+    process.exitCode = 1;
+
+    return;
+  }
+
   log.info('Initializing teamai (HTTP read-only consumer)...');
   const requestedAgents = normalizeAgentList(options.agent);
   warnAboutUncheckedHttpAgentIds(requestedAgents);
@@ -946,7 +963,23 @@ export async function initHttp(
   // Step 6 below points the local agent at this endpoint; refuse a replacement
   // now, before anything is written (resolving the scope may migrate a config),
   // and only here: by Step 6 the local agent may read back the config this init saved.
-  const { assertNoLocalAgentReplacement, initLocalAgentHttp } = await import('./local-agent.js');
+  const { assertNoLocalAgentReplacement, initLocalAgentHttp, prepareLocalAgentHttpEndpointReplacement } = await import('./local-agent.js');
+
+  if (requestedAgents.length === 1 && requestedAgents[0] === 'knot') {
+    const token = options.token?.trim() || process.env.TEAMAI_API_TOKEN?.trim();
+
+    if (!token?.startsWith('sk-')) throw new Error('Knot requires a dedicated ClawPro device access token (sk-).');
+
+    if (options.dryRun) {
+      log.info('[dry-run] Would configure the Knot device credentials.');
+
+      return;
+    }
+
+    await initLocalAgentHttp({ endpoint: url, token, filterAgents: ['knot'], force: options.force, replaceToken: options.replaceToken });
+
+    return;
+  }
 
   validateLocalAgentTokenReplacement({ token: options.token, replaceToken: options.replaceToken });
 
@@ -1007,6 +1040,12 @@ export async function initHttp(
   }
 
   const replacedFile = existingLocalConfig && await readConfigFile(existingConfigPath);
+
+  if (!options.dryRun && (options.token?.trim() || resolveApiKey())) {
+    await prepareLocalAgentHttpEndpointReplacement({
+      endpoint: url, token: options.token, force: options.force, replaceToken: options.replaceToken, filterAgents: requestedAgents,
+    });
+  }
 
   // Step 1: API key. Persist --token when given (one command sets endpoint+key),
   // otherwise fall back to TEAMAI_API_TOKEN / an existing ~/.teamai/apikey.
@@ -2258,6 +2297,9 @@ export async function init(options: GlobalOptions & {
   // Step 3: Clone or link repo
   const defaultLocalPath = path.join(teamaiHome, 'team-repo');
   const localPath = expandHome(defaultLocalPath);
+  const dataHomeExisted = await pathExists(teamaiHome);
+  const projectsDir = path.join(getUserHome(), '.teamai', 'projects');
+  const projectsDirExisted = path.resolve(path.dirname(teamaiHome)) !== path.resolve(projectsDir) || await pathExists(projectsDir);
   // The clone init uses is another install's than the config beside it, whether
   // it clones it now or reuses one an earlier init left: settle that install
   // now, as the config save below would, instead of leaving its config to run
@@ -2553,16 +2595,36 @@ export async function init(options: GlobalOptions & {
   }
 
   // Refuse to initialize a team in self mode as a standalone team repo (#1500).
-  if (await isSelfModeTeam(localPath)) {
+  const refuseInit = async (message: string): Promise<void> => {
     if (clonedThisRun) {
       await remove(localPath);
     }
 
-    log.error(
+    if (!dataHomeExisted && await pathExists(teamaiHome)) {
+      const entries = await fs.promises.readdir(teamaiHome).catch(() => null);
+
+      if (entries?.length === 0) {
+        await remove(teamaiHome);
+      }
+    }
+
+    if (!projectsDirExisted && await pathExists(projectsDir)) {
+      const left = await fs.promises.readdir(projectsDir).catch(() => null);
+
+      if (left?.length === 0) {
+        await remove(projectsDir);
+      }
+    }
+
+    log.error(message);
+    process.exit(1);
+  };
+
+  if (await isSelfModeTeam(localPath)) {
+    await refuseInit(
       `${repoInput} is a repo in self mode: its config is .teamai/teamai.yaml. ` +
         'Clone the repository and run `teamai init --self` in it.',
     );
-    process.exit(1);
 
     return;
   }
@@ -2575,6 +2637,16 @@ export async function init(options: GlobalOptions & {
   // Remote teamai.yaml.scope (if present) is ignored — local install location
   // is decided only by --scope / default (issue #250).
   const teamConfig = await loadTeamConfig(localPath, null);
+  const teamYaml = await readFileSafe(path.join(localPath, 'teamai.yaml'));
+
+  if (!teamConfig && teamYaml?.trim()) {
+    await refuseInit(
+      `${repoInput} has a teamai.yaml that does not validate, so init stops instead of replacing it. ` +
+        'Fix teamai.yaml in the team repo as the error above says, then run init again.',
+    );
+
+    return;
+  }
 
   if (!validateGitInitAgentIds(requestedAgents, await teamToolIds(localPath, teamConfig))) {
     process.exit(1);

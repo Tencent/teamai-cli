@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { descriptorOf, TOOL_ORDER } from '../../src/tool-registry.js';
+import { isCodexTool } from '../../src/utils/tool-names.js';
 import type { ToolId } from '../../src/tools.js';
 import { z } from 'zod';
 import { defaultToolHome, envToolHome, instanceHomeDir, toolHome } from '../../src/tool-home.js';
@@ -247,14 +248,8 @@ const TEAMAI_LEFTOVERS: readonly (readonly [string, string])[] = [
   ['home/.teamai', 'dir'],
   ['home/.teamai/projects', 'dir'],
   ['home/.teamai/debug.log', 'any'],
-  // What the hooks of a session leave today, in a world that ran them.
-  ['home/.teamai/dashboard', 'dir'],
-  ['home/.teamai/dashboard/session-owners.jsonl', 'any'],
-  ['home/.teamai/dashboard/events.jsonl', 'any'],
-  ['home/.teamai/dashboard/requests.jsonl', 'any'],
   // The skills a session used, kept across log truncation (usage-tracker.ts `updateKnownSkills`).
   ['home/.teamai/known-skills.json', 'any'],
-  ['home/.teamai/state.json', 'any'],
 ];
 
 /**
@@ -479,6 +474,11 @@ export interface LedgerRules {
   knownLeftover(entry: string): string | undefined;
   /** Directories left with everything in them: session ids name what is in them, or the tool installs them. */
   readonly knownLeftoverDirs: readonly string[];
+  /**
+   * Homes of the Codex tool model delivery writes, placed as this install reads them (`home/.codex`, or a root init
+   * moved). A workspace uninstall leaves that delivery in place while the HTTP agent stays.
+   */
+  readonly codexDeliveryHomes: readonly string[];
 }
 
 /**
@@ -527,7 +527,8 @@ export function ledgerRules(instances: readonly DeclaredTool[], moved: readonly 
   ]);
 
   const emptyTables = new Map(views.flatMap((view) => (TOOL_LEFTOVERS[view.tool]?.emptyTables ?? []).map(({ file, table, owner }) => [view.placed(file), { table, owner }] as const)));
-  const knownLeftoverDirs = ['home/.teamai/sessions', ...views.flatMap((view) => (TOOL_LEFTOVERS[view.tool]?.dirs ?? []).map(view.placed))];
+  const knownLeftoverDirs = views.flatMap((view) => (TOOL_LEFTOVERS[view.tool]?.dirs ?? []).map(view.placed));
+  const codexDeliveryHomes = [...new Set(views.flatMap((view) => (isCodexTool(view.tool) ? [view.placed('home/.codex/config.toml').replace(/\/config\.toml$/, '')] : [])))];
 
   const isTeamaiPlace = (entry: string, value: string | undefined): boolean =>
     writes.some((write) => entry === write || entry.startsWith(`${write}/`))
@@ -551,6 +552,7 @@ export function ledgerRules(instances: readonly DeclaredTool[], moved: readonly 
     emptyTableOf: (entry) => emptyTables.get(entry),
     knownLeftover: (entry) => (knownLeftoverDirs.includes(entry) ? 'any' : known.get(entry)),
     knownLeftoverDirs,
+    codexDeliveryHomes,
   };
 }
 
@@ -639,6 +641,75 @@ async function reverseOf(world: World, place: LedgerPlace, rules: LedgerRules): 
 }
 
 /**
+ * What a workspace `teamai uninstall` leaves because the user-scope HTTP agent stays and may still serve another
+ * workspace. The sweep that deletes the wrapper, dashboard, sessions, locks and installation inventory returns while
+ * that config is present, and Codex's user hooks stay because the agent still runs them. A user-scope uninstall
+ * disables the config first (`{ disabled: true }`), so none of this applies then: those leftovers stay LEAKs.
+ */
+const HTTP_AGENT_CREDENTIALS = "the HTTP agent's credentials, which a workspace uninstall leaves with the agent";
+const HTTP_AGENT_HOME = "the HTTP agent's config and records, which a workspace uninstall leaves in place";
+const HTTP_AGENT_WRAPPER = "the hook wrapper the HTTP agent's kept hooks call";
+const HTTP_AGENT_SWEEP = 'what a workspace uninstall leaves while the HTTP agent is installed: the sweep that removes the dashboard, sessions, locks and the installation inventory runs only after the agent is gone';
+const HTTP_AGENT_HOOKS = "Codex's user hooks, which a workspace uninstall keeps because the HTTP agent still runs them";
+
+const HTTP_AGENT_CODEX_MODEL = 'the HTTP agent\'s delivered Codex model config, which a workspace uninstall keeps with the agent. '
+  + 'A member\'s Codex still has model_provider = "teamai", so it sends model requests to the base_url in [model_providers.teamai] with that block\'s bearer token '
+  + 'and reads candidates from the catalog model_catalog_json names, until `teamai source remove-http` or `teamai uninstall` outside any project restores the previous model settings';
+
+const HTTP_AGENT_KEPT_FILES: ReadonlyMap<string, string> = new Map([
+  ['home/.teamai/apikey', HTTP_AGENT_CREDENTIALS],
+  ['home/.teamai/token', HTTP_AGENT_CREDENTIALS],
+  ['home/.teamai/local-agent', HTTP_AGENT_HOME],
+  ['home/.teamai/bin', HTTP_AGENT_WRAPPER],
+  ['home/.teamai/dashboard', HTTP_AGENT_SWEEP],
+  ['home/.teamai/sessions', HTTP_AGENT_SWEEP],
+  ['home/.teamai/locks', HTTP_AGENT_SWEEP],
+  ['home/.teamai/installations.json', HTTP_AGENT_SWEEP],
+]);
+
+/** A top-level `model_provider = "teamai"` line, as model delivery writes it. */
+const MODEL_PROVIDER_TEAMAI = /^[ \t]*model_provider[ \t]*=[ \t]*"teamai"[ \t]*(?:#.*)?$/m;
+
+const HttpAgentConfig = z.object({ endpoint: z.string(), disabled: z.boolean().optional() });
+
+/** Whether uninstall left the HTTP agent installed: its config is still there and not the disabled marker a teardown writes. */
+function httpAgentStillInstalled(place: Pick<LedgerPlace, 'home' | 'project'>, after: Readonly<Record<string, string>>): boolean {
+  const entry = 'home/.teamai/local-agent/config.json';
+
+  if (!/^[0-9a-f]{64}$/.test(after[entry] ?? '')) return false;
+  const text = present(() => fs.readFileSync(entryPath(place, entry), 'utf8'));
+
+  if (text === GONE) return false;
+
+  try {
+    const parsed = HttpAgentConfig.safeParse(parseJson(text));
+
+    return parsed.success && parsed.data.disabled !== true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why `entry`, left behind while the HTTP agent is still installed, is that agent's and not a LEAK; undefined when it
+ * is not one of the files a workspace uninstall keeps for the agent.
+ */
+function httpAgentKeptReason(entry: string, text: string | undefined, homes: readonly string[]): string | undefined {
+  const named = HTTP_AGENT_KEPT_FILES.get(entry);
+
+  if (named !== undefined) return named;
+  const underCodex = (name: string): boolean => homes.some((home) => entry === `${home}/${name}`);
+
+  if (underCodex('config.toml') && text !== undefined && MODEL_PROVIDER_TEAMAI.test(text)) return HTTP_AGENT_CODEX_MODEL;
+
+  if (underCodex('teamai-model-catalog.json')) return HTTP_AGENT_CODEX_MODEL;
+
+  if (underCodex('hooks.json') && text !== undefined && mentionsTeamai(text)) return HTTP_AGENT_HOOKS;
+
+  return undefined;
+}
+
+/**
  * Section (e)'s judgement of each entry under `place` that uninstall left behind, removed or changed, from the snapshots
  * `before` and `after`: the LEAKs, and the notes on what it excused and could not observe.
  */
@@ -655,6 +726,8 @@ export function uninstallChanges({ place, before, after, writers, repository, ru
   const notes = [...unobserved.notes];
 
   const leaked: string[] = [];
+  const keptWithAgent: string[] = [];
+  const agentInstalled = httpAgentStillInstalled(place, after);
   const theirs = new Map<string, string[]>();
   const under = (entry: string, dirs: Iterable<string>): boolean => [...dirs].some((dir) => entry.startsWith(`${dir}/`));
 
@@ -665,7 +738,7 @@ export function uninstallChanges({ place, before, after, writers, repository, ru
   const remoteTips = new Set(Object.entries(after).flatMap(([entry, value]) => (REMOTE_REF.test(entry) && value !== 'dir' ? [value] : [])));
 
   for (const entry of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()) {
-    if (before[entry] === after[entry] || unobserved.covers(entry) || under(entry, [...leaked, ...rules.knownLeftoverDirs])) continue;
+    if (before[entry] === after[entry] || unobserved.covers(entry) || under(entry, [...leaked, ...keptWithAgent, ...rules.knownLeftoverDirs])) continue;
     // A file the walk listed may be gone when it is read, as a lock file a running tool removes: then it is not there.
     const read = /^[0-9a-f]{64}$/.test(after[entry] ?? '') ? present(() => fs.readFileSync(entryPath(place, entry), 'utf8')) : undefined;
     const now = read === GONE ? undefined : after[entry];
@@ -753,6 +826,15 @@ export function uninstallChanges({ place, before, after, writers, repository, ru
 
     if (change === 'left behind' && RUN_BRANCH.test(entry)) {
       if (now !== 'dir') notes.push(`${entry.slice('project/.git/refs/heads/'.length)} left behind: a run's result branch, the member's to keep`);
+      continue;
+    }
+
+    const kept = change === 'left behind' && agentInstalled ? httpAgentKeptReason(entry, text, rules.codexDeliveryHomes) : undefined;
+
+    if (kept !== undefined) {
+      excuse(kept, entry);
+
+      if (now === 'dir') keptWithAgent.push(entry);
       continue;
     }
 

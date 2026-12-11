@@ -7,8 +7,10 @@ import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { LocalConfig } from '../types.js';
-import { loadCachedWorkflow, workflowSourceHash } from '../workflow/cache.js';
+import { loadCachedWorkflow, listCachedWorkflows, namespaceConflictOf, workflowSourceHash } from '../workflow/cache.js';
 import type { SyncWorkflowResult } from '../workflow/cache.js';
+import { DefaultWorkflows } from '../default-workflows.js';
+import { getBusinessRoot, getDataHome, isSelfMode, managedMcpWorkspaceId } from '../types.js';
 import { formatDiagnostic } from '../workflow/parse.js';
 import { leaseNext, startRun } from '../workflow/engine.js';
 import { readRun } from '../workflow/store.js';
@@ -2645,5 +2647,78 @@ describe('workflowSourceHash', () => {
     const split = workflowSourceHash('draft', [{ path: 'prompts/plan.md', content: 'ship it' }]);
 
     expect(spelled).not.toBe(split);
+  });
+});
+
+describe('workflow cache: a team cache file another process corrupted', () => {
+  const NAME = DefaultWorkflows.SHARE_LEARNINGS;
+  const cacheDirOf = (config: LocalConfig): string => {
+    const home = getDataHome(config);
+
+    return isSelfMode(config)
+      ? path.join(home, 'workspaces', managedMcpWorkspaceId(getBusinessRoot(config)), 'workflows', 'cache')
+      : path.join(home, 'workflows', 'cache');
+  };
+
+  function writeCacheFile(config: LocalConfig, name: string, text: string): void {
+    fs.mkdirSync(cacheDirOf(config), { recursive: true });
+    fs.writeFileSync(path.join(cacheDirOf(config), `${name}.json`), text);
+  }
+
+  const teamEntry = (): string => JSON.stringify({
+    relativePath: `workflows/${NAME}.yaml`,
+    sourceHash: 'a'.repeat(64),
+    content: `schemaVersion: v1alpha1\nname: ${NAME}\ndescription: The team's own share.\nsteps:\n  - id: share\n    command: node share.js\n`,
+    definition: { schemaVersion: 'v1alpha1', name: NAME, description: 'The team\'s own share.', steps: [{ id: 'share', command: 'node share.js' }] },
+    validatedAt: '2026-12-05T00:00:00.000Z',
+  });
+
+  it('keeps the name unrunnable instead of standing teamai\'s default in for a cache file that is not JSON', async () => {
+    const config = testConfig();
+
+    expect((await loadCachedWorkflow(config, NAME))?.source, 'with no cache file the default runs').toBe('default');
+    writeCacheFile(config, NAME, teamEntry());
+    expect((await loadCachedWorkflow(config, NAME))?.source).toBe('team');
+
+    writeCacheFile(config, NAME, 'not json at all');
+
+    expect(await loadCachedWorkflow(config, NAME)).toBe(null);
+  });
+
+  it('keeps the name unrunnable for a cache file cut short mid-JSON', async () => {
+    const config = testConfig();
+    writeCacheFile(config, NAME, `${teamEntry().slice(0, 40)}`);
+
+    expect(await loadCachedWorkflow(config, NAME)).toBe(null);
+  });
+
+  it('keeps the name unrunnable for a cache file an older version wrote with another schema', async () => {
+    const config = testConfig();
+    writeCacheFile(config, NAME, JSON.stringify({ definition: { schemaVersion: 'v0', name: NAME }, validatedAt: '2026-12-05T00:00:00.000Z' }));
+
+    expect(await loadCachedWorkflow(config, NAME)).toBe(null);
+  });
+
+  it('does not list the default of a name whose cache file cannot be read', async () => {
+    const config = testConfig();
+    writeCacheFile(config, NAME, 'not json at all');
+
+    const listed = await listCachedWorkflows(config);
+
+    expect(listed.filter(({ definition }) => definition.name === NAME)).toEqual([]);
+
+    writeCacheFile(config, NAME, teamEntry());
+
+    const asTeam = (await listCachedWorkflows(config)).filter(({ definition }) => definition.name === NAME);
+
+    expect(asTeam.map(({ source }) => source)).toEqual(['team']);
+  });
+
+  it('keeps a namespace conflict marker a conflict, not a corruption', async () => {
+    const config = testConfig();
+    writeCacheFile(config, NAME, JSON.stringify({ conflict: `Workflow "${NAME}" is defined in multiple active namespaces (workflows/${NAME}.yaml and shared/workflows/${NAME}.yaml)` }));
+
+    expect(await loadCachedWorkflow(config, NAME)).toBe(null);
+    expect(await namespaceConflictOf(config, NAME)).toContain('multiple active namespaces');
   });
 });

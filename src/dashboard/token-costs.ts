@@ -90,14 +90,14 @@ export function summarizeTokenCosts(
       continue;
     }
 
-    if (at < start || at >= end) continue;
+    if (!(at >= start && at < end)) continue;
     const tool = record.tool ?? 'unknown';
     add(totals, record);
 
     if (record.costMicros !== null && record.costSource === 'reported') totals.reportedCostMicros += record.costMicros;
 
     if (record.costMicros !== null) totals.cacheSavingsMicros += record.cacheSavingsMicros ?? 0;
-    const day = daily.get(record.timestamp.slice(0, 10));
+    const day = daily.get(new Date(at).toISOString().slice(0, 10));
 
     if (day) add(day, record);
     add(group(tools, tool, () => ({ ...emptyUsage(), tool })), record);
