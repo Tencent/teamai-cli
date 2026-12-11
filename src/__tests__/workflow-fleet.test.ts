@@ -1164,25 +1164,24 @@ describe('cancelling an attempt through its record', () => {
   }, 90_000);
 
   it('gives up the stop of a cancelled step its step runtime never confirms, and answers the cancel that the step did not stop', async () => {
-    const { alice, bob, run } = await offerSlow(24_000);
-    const local = scratchHostRuntime();
-    const ops: OpId[] = [];
+    // Leave the member time to read the cancel before it stops the step for lack of progress.
+    const { alice, bob, run } = await offerSlow(60_000);
+    const unanswered = new Promise<never>(() => {});
+    let executing = false;
     const runtime: StepRuntime<DriverCan> = {
-      ...local,
-      exec: async (request, events, kind) => {
-        ops.push(request.op);
+      ...scratchHostRuntime(),
+      exec: async () => {
+        executing = true;
 
-        return local.exec(request, events, kind);
+        return unanswered;
       },
-      // A runtime whose provider never confirms a stop.
-      cancel: async () => new Promise<void>(() => {}),
+      cancel: async () => unanswered,
     };
-    onTestFinished(async () => { await Promise.all(ops.map(async (op) => local.cancel(op))); });
     const taking = takeFleetAttempt(bob.config, { pool: 'default', repository: 'github.com/acme/business', root: bob.checkout, member: await installOwner(bob.config), secrets: {}, place: { command: { kind: 'runtime', driver: 'bobs', use: 'box', runtime, entry: soleEntry(runtime) } } });
     const claimed = await eventually(async () => {
       const record = await recordOf(alice, run);
 
-      return record?.state === 'claimed' && ops.length > 0 ? record : undefined;
+      return record?.state === 'claimed' && executing ? record : undefined;
     });
 
     expect(await cancelAttempt(alice.config, claimed)).toMatchObject({ ok: true, value: { state: 'cancelling' } });

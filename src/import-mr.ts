@@ -1,4 +1,4 @@
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 import { z } from 'zod';
 
 import { fetchGitCodeMR } from './providers/gitcode/mr-fetch.js';
@@ -159,7 +159,7 @@ export function parseLearningDraft(raw: string): ParsedLearningDraft {
   }
 
   try {
-    const parsed = matter(content);
+    const parsed = parseMatter(content);
 
     return { content, data: DraftFrontmatterSchema.safeParse(parsed.data).data ?? {} };
   } catch (err: unknown) {

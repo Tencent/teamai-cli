@@ -548,6 +548,7 @@ const FileHookSchema = z.object({
   commandWindows: OptionalTextSchema,
   args: z.array(z.unknown()).optional().catch(undefined),
   timeout: z.number().optional().catch(undefined),
+  additionalContextLimit: z.int().nonnegative().optional().catch(undefined),
   async: z.boolean().optional().catch(undefined),
 }).catch({});
 
@@ -1745,6 +1746,8 @@ async function heldCodexFileHooks(file: string, recorded: readonly ManagedHookRe
     if (matcher && matcher !== '*') fileHook.matcher = matcher;
 
     if (hook.timeout !== undefined) fileHook.timeout = hook.timeout;
+
+    if (hook.additionalContextLimit !== undefined) fileHook.additionalContextLimit = hook.additionalContextLimit;
     found.push(fileHook);
   }
 
@@ -1788,6 +1791,8 @@ async function placeCodexTeamHooks(
 
     if (hook.timeout !== undefined) def.timeout = hook.timeout;
 
+    if (hook.additionalContextLimit !== undefined) def.additionalContextLimit = hook.additionalContextLimit;
+
     return def;
   });
 
@@ -1799,6 +1804,8 @@ async function placeCodexTeamHooks(
     if (def.matcher && def.matcher !== '*') hook.matcher = def.matcher;
 
     if (def.timeout !== undefined) hook.timeout = def.timeout;
+
+    if (def.additionalContextLimit !== undefined) hook.additionalContextLimit = def.additionalContextLimit;
 
     return hook;
   }), ...heldHooks, ...heldInFile];
@@ -1888,8 +1895,8 @@ async function reconcileSelfLocalTeamHooks(
     : { manifestPath, removeAll: opts.removeAll, builtinOverride: opts.builtinOverride, teamHookHistory: opts.teamHookHistory, heldTeamHookIds: opts.heldTeamHookIds, codexTrust: opts.codexTrust });
 }
 
-/** Delete an untracked hook file that holds nothing but empty hook lists. */
-async function removeEmptyHookFile(file: string): Promise<void> {
+/** Delete a hook file no commit can take that holds nothing but empty hook lists. */
+export async function removeEmptyHookFile(file: string): Promise<void> {
   const json = await readJson<JsonValue>(file);
 
   if (!isJsonObject(json)) return;
@@ -1900,9 +1907,9 @@ async function removeEmptyHookFile(file: string): Promise<void> {
       && Object.values(hooks).every((entries) => Array.isArray(entries) && entries.length === 0)));
 
   if (!empty) return;
-  const { gitTracks } = await import('./git-exclude.js');
+  const { gitUntracked } = await import('./git-exclude.js');
 
-  if ((await gitTracks(file, 'entry')).kind === 'untracked') await rm(file, { force: true });
+  if (await gitUntracked(file, 'entry')) await rm(file, { force: true });
 }
 
 /**
@@ -5505,6 +5512,49 @@ export async function reconcileTeamHooksForConfig(
   if (builtinsOnly) return { ok: false, builtins: builtinsOnly, ...failed, ...appliedField };
 
   return { ok: true, defs: teamDefs, ...failed, ...appliedField };
+}
+
+/**
+ * Gate the team hooks of every workspace this checkout sits in, so the workspace's gate leaves
+ * this nested checkout out (#15): a `git worktree` of a workspace's repo has no config of its own,
+ * registers as a scope of its own, and would otherwise run the workspace's team hooks as well as
+ * its own. The workspace is reconciled again on its own config, whose children now name this
+ * checkout (`readWorkspaceChildren`), which re-renders its gate with this checkout excluded.
+ * Returns the workspaces regated; one that cannot be read or resolved is skipped, as its next pull
+ * regates it again. Nothing runs in the user scope, in self mode, or outside a workspace's root.
+ */
+export async function regateEnclosingWorkspaceHooks(
+  teamConfig: TeamaiConfig,
+  localConfig: LocalConfig,
+  opts: { silent?: boolean } = {},
+): Promise<string[]> {
+  if (localConfig.scope !== 'project' || !localConfig.projectRoot || isSelfMode(localConfig)) return [];
+  const { detectProjectConfig } = await import('./config.js');
+  const { readWorkspaceChildren } = await import('./workspace-children.js');
+  const { registeredWorkspaceRoots } = await import('./utils/partition.js');
+  const root = path.resolve(localConfig.projectRoot);
+  const regated: string[] = [];
+
+  const enclosingRoots = (await registeredWorkspaceRoots(getDataHome(localConfig)))
+    .filter((enclosing) => path.resolve(enclosing) !== root)
+    .filter((enclosing) => isWithin(root, enclosing) || isWithin(enclosing, root));
+
+  for (const enclosing of enclosingRoots) {
+    try {
+      const workspace = await detectProjectConfig(enclosing, undefined, { dryRun: true, selfHeal: false });
+
+      if (!workspace || workspace.scope !== 'project' || !workspace.projectRoot) continue;
+      const children = await readWorkspaceChildren(workspace);
+
+      if (!children.children?.roots.some((child) => path.resolve(child) === root)) continue;
+      await reconcileTeamHooksForConfig(teamConfig, children, { auto: true, silent: opts.silent ?? true });
+      regated.push(enclosing);
+    } catch (e) {
+      log.debug(`[workspace] Could not keep the team hooks of ${enclosing} out of ${root}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  return regated;
 }
 
 /**

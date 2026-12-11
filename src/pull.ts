@@ -4,7 +4,7 @@ import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { isDeepStrictEqual } from 'node:util';
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 import { z } from 'zod';
 import {
   buildRolePullContext, collectClaudemdFiles, describeDeliveryConflict, indexedRuleFiles,
@@ -736,6 +736,10 @@ function isStrictDescendant(root: string, candidate: string): boolean {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+function warnKeptAfterUnpin(scopeLabel: string, localPath: string, unpinnedRef: string): void {
+  log.warn(`[${scopeLabel}] Kept ${localPath} when returning from "${unpinnedRef}". Preview what would be sent with \`teamai push --dry-run\`.`);
+}
+
 /**
  * Delete the local copies of every resource the team has tombstoned.
  *
@@ -753,7 +757,7 @@ async function cleanupTombstonedResources(
   unpinnedRef?: string,
 ): Promise<void> {
   const sayUnpinnedCopy = (localPath: string) => {
-    if (unpinnedRef) log.warn(`[${scopeLabel}] Kept ${localPath}: it holds "${unpinnedRef}"'s content, which teamai push would send to the default branch.`);
+    if (unpinnedRef) warnKeptAfterUnpin(scopeLabel, localPath, unpinnedRef);
   };
 
   // Each entry maps a resource type to the field on toolPath that names the
@@ -2039,7 +2043,8 @@ async function pullForScope(
   if (!freshConfig) {
     if (result) { result.resourceSyncFailed = true; result.delivery = 'failed'; }
 
-    log.warn(`[${scopeLabel}] Team config (teamai.yaml) not found. Skipping.`);
+    log.error(`[${scopeLabel}] Team config (teamai.yaml) is missing or cannot be read. Fix it in the team repo and retry.`);
+    process.exitCode = 1;
 
     return;
   }
@@ -2543,7 +2548,7 @@ async function pullForScope(
 
   const reportKeptCopies = (): number => {
     if (unpinnedRef) {
-      for (const { dest } of ledger.kept) log.warn(`[${scopeLabel}] Kept ${dest}: it holds "${unpinnedRef}"'s content, which teamai push would send to the default branch.`);
+      for (const { dest } of ledger.kept) warnKeptAfterUnpin(scopeLabel, dest, unpinnedRef);
     }
 
     return reportKept(ledger, scopeLabel);
@@ -3399,10 +3404,10 @@ async function pullForScope(
  * Returns null if the culture.md cannot be parsed or has no useful content.
  */
 export function compileCulture(raw: string): string | null {
-    let parsed: matter.GrayMatterFile<string>;
+    let parsed: ReturnType<typeof parseMatter>;
 
     try {
-        parsed = matter(raw);
+        parsed = parseMatter(raw);
     } catch {
         return null;
     }
@@ -4912,6 +4917,21 @@ async function reconcileHooksAllScopes(
       scopeRecorder?.failed('hooks');
       log.debug(`[${installScopeName(localConfig.scope)}] Hook reconcile skipped: ${e instanceof Error ? e.message : String(e)}`);
       errors.push(`[${installScopeName(localConfig.scope)}] Hooks: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // A checkout nested in a workspace of the same repo registered on its own (#15): the
+  // workspace's team hooks are gated again with this checkout left out, before this
+  // checkout's own gate, so each matches only the deepest scope. A failure here leaves
+  // the workspace's gate as it was; its own next pull regates it.
+  if (projectConfig && !options.dryRun) {
+    try {
+      const { regateEnclosingWorkspaceHooks } = await import('./hooks.js');
+      const teamConfig = await loadTeamConfig(projectConfig.repo.localPath, projectConfig);
+
+      if (teamConfig) await regateEnclosingWorkspaceHooks(teamConfig, projectConfig, { silent: options.silent });
+    } catch (e) {
+      log.debug(`[${installScopeName(projectConfig.scope)}] Enclosing workspace hooks skipped: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

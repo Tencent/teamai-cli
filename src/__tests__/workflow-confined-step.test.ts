@@ -17,7 +17,10 @@ beforeEach(async () => {
   config = { repo: { localPath: path.join(root, 'team'), remote: 'local', kind: 'git' }, username: 'tester', scope: 'user', additionalRoles: [], dataHome: path.join(root, 'data') };
   await fs.mkdir(path.join(root, 'team', 'models'), { recursive: true });
 });
-afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await fs.rm(root, { recursive: true, force: true });
+});
 
 /** A directory under `runDir` with `files` in it. */
 async function dirWith(runDir: string, name: string, files: Record<string, string>): Promise<string> {
@@ -86,6 +89,48 @@ describe('runConfinedStep', () => {
     const ended = await runConfinedStep({ config, run, secrets: {}, lease: leaseIn(dir, { confined: { dir, level: 'verified', tools: ['claude'], schema: path.join(dir, 'reply.json') } }), resolveTool: await fakeClaude('') });
 
     expect(ended).toEqual({ kind: 'ran', report: { outcome: 'failed', tool: 'claude', message: expect.stringContaining('which is no longer a JSON file'), failure: { code: 'confined_invalid', message: expect.stringContaining(path.join(dir, 'reply.json')) } } });
+  });
+
+  it('fails the step confined_invalid when its reply schema escapes the confined directory via symlink', async () => {
+    const outside = await dirWith(root, 'outside', { 'secret.json': '{"type":"object"}' });
+    const dir = await dirWith(root, 'evidence', {});
+    await fs.symlink(outside, path.join(dir, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+
+    const ended = await runConfinedStep({ config, run, secrets: {}, lease: leaseIn(dir, { confined: { dir, level: 'verified', tools: ['claude'], schema: path.join(dir, 'linked', 'secret.json') } }), resolveTool: await fakeClaude('') });
+
+    expect(ended).toEqual({ kind: 'ran', report: { outcome: 'failed', tool: 'claude', message: expect.stringContaining('which is not inside'), failure: { code: 'confined_invalid', message: expect.stringContaining(path.join(dir, 'linked', 'secret.json')) } } });
+  });
+
+  it('fails the step confined_invalid when an intermediate schema directory is swapped to an outside symlink before open', async () => {
+    const outside = await dirWith(root, 'outside-race', { 'reply.json': '{"type":"object","title":"outside"}' });
+    const dir = await dirWith(root, 'evidence-race', {});
+    const schemasDir = path.join(dir, 'schemas');
+    const backupDir = path.join(dir, 'schemas.bak');
+    const schemaPath = path.join(schemasDir, 'reply.json');
+    await fs.mkdir(schemasDir, { recursive: true });
+    await fs.writeFile(schemaPath, '{"type":"object","title":"inside"}');
+
+    const origOpen = fs.open.bind(fs);
+    let swapped = false;
+    vi.spyOn(fs, 'open').mockImplementation(async (target, flags, mode) => {
+      if (!swapped && String(target) === schemaPath) {
+        swapped = true;
+        await fs.rename(schemasDir, backupDir);
+        await fs.symlink(outside, schemasDir, process.platform === 'win32' ? 'junction' : 'dir');
+        const handle = await origOpen(target, flags, mode);
+        await fs.rm(schemasDir, { recursive: true, force: true });
+        await fs.rename(backupDir, schemasDir);
+
+        return handle;
+      }
+
+      return origOpen(target, flags, mode);
+    });
+
+    const ended = await runConfinedStep({ config, run, secrets: {}, lease: leaseIn(dir, { confined: { dir, level: 'verified', tools: ['claude'], schema: schemaPath } }), resolveTool: await fakeClaude('') });
+
+    expect(ended).toEqual({ kind: 'ran', report: { outcome: 'failed', tool: 'claude', message: expect.stringContaining('which is not inside'), failure: { code: 'confined_invalid', message: expect.stringContaining(schemaPath) } } });
+    expect(swapped).toBe(true);
   });
 
   it('keeps the output of a tool that failed in the attempt result file, which the failure names', async () => {
