@@ -78,7 +78,9 @@ export function getRepoSlug(provider: string, owner: string, repo: string): stri
 export async function writeLastSync(cacheDir: string, sha: string): Promise<void> {
     const isoTs = new Date().toISOString();
     const content = `${sha}\n${isoTs}\n`;
-    await fs.writeFile(path.join(cacheDir, LAST_SYNC_FILE), content, 'utf8');
+    const file = path.join(cacheDir, '.git', LAST_SYNC_FILE);
+    assertSafeRepoCachePath(file);
+    await fs.writeFile(file, content, 'utf8');
 }
 
 /**
@@ -89,7 +91,8 @@ export async function writeLastSync(cacheDir: string, sha: string): Promise<void
 export async function readLastSync(
     cacheDir: string,
 ): Promise<{ sha: string; ts: string } | null> {
-    const filePath = path.join(cacheDir, LAST_SYNC_FILE);
+    // A legacy cache has no metadata marker and is refreshed through the normal clone path.
+    const filePath = path.join(cacheDir, '.git', LAST_SYNC_FILE);
     const exists = await fs.pathExists(filePath);
 
     if (!exists) {

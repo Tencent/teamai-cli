@@ -1,10 +1,9 @@
 // -*- coding: utf-8 -*-
 import path from 'node:path';
 
-import matter from 'gray-matter';
 
 import { readFileSafe, ensureDir, remove, copyFile } from '../utils/fs.js';
-import { FrontmatterDateSchema } from '../utils/frontmatter.js';
+import { FrontmatterDateSchema, parseMatter } from '../utils/frontmatter.js';
 import { isInWriteRoot, listLearningFiles } from '../utils/learnings-roots.js';
 import { log } from '@teamai/shared/log';
 import { computeAllConfidence } from './confidence.js';
@@ -51,7 +50,7 @@ export async function findPruneCandidates(
     let date = '';
 
     try {
-      const { data } = matter(content);
+      const { data } = parseMatter(content);
       date = FrontmatterDateSchema.parse(data.date) ?? '';
     } catch {
       continue;
