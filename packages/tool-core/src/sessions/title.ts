@@ -14,7 +14,13 @@ const TITLE_MAX = 60;
 
 /** Cuts a title to its length cap after redacting it: a cut can split a secret into a start the redactor no longer recognizes. */
 export function cutTitle(text: string, maxLen = TITLE_MAX): string {
-  return redactWithEnv(text).slice(0, maxLen);
+  const redacted = redactWithEnv(text);
+  const cut = redacted.slice(0, maxLen);
+  const last = cut.charCodeAt(cut.length - 1);
+
+  // Keep the cap in UTF-16 units without rendering a replacement glyph when it
+  // falls between an emoji's surrogate pair.
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
 /** The shortest start of a secret a cut title is checked for: a shorter one ends ordinary words too often. */
