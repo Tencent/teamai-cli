@@ -460,17 +460,20 @@ function resolveRealPath(p: string): string {
   }
 }
 
-function parseRoleSelection(answer: string, max: number): number[] {
+export function parseRoleSelection(answer: string, max: number): number[] {
   if (!answer.trim()) return [];
 
-  const selections = answer
-    .split(',')
-    .map((item) => Number.parseInt(item.trim(), 10))
-    .filter((value) => !Number.isNaN(value));
+  // A role number is a complete decimal. A malformed entry such as `1junk`,
+  // `1.5`, `1e0` or a blank between commas must reject the whole selection rather
+  // than silently drop or truncate it.
 
-  if (selections.length === 0) {
+  const parts = answer.split(',').map((item) => item.trim());
+
+  if (parts.some((item) => !/^\d+$/.test(item))) {
     throw new Error('Please enter one or more role numbers, separated by commas.');
   }
+
+  const selections = parts.map((item) => Number.parseInt(item, 10));
 
   for (const selection of selections) {
     if (selection < 1 || selection > max) {
