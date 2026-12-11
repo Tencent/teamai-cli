@@ -1,7 +1,7 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource, isOneOf, stringLiteralValue } from '../utils.js';
+import { inProductionSource, isOneOf, stringLiteralValue, variableOf } from '../utils.js';
 
 /** The one module that calls the YAML library's parse. */
 const YAML_OWNER = 'packages/shared/src/yaml.ts';
@@ -26,8 +26,14 @@ export default defineRule({
   },
   create(context) {
     if (!inProductionSource(context) || isOneOf(context, [YAML_OWNER])) return {};
-    /** @type {Set<string>} Local names bound to the yaml module itself: `import YAML from 'yaml'`, `import * as YAML from 'yaml'`, or its dynamic import. */
+    /** @type {Set<NonNullable<ReturnType<typeof variableOf>>>} */
     const modules = new Set();
+    /** @param {ESTree.Identifier} identifier */
+    function addModule(identifier) {
+      const variable = variableOf(context.sourceCode, identifier, identifier.name);
+
+      if (variable) modules.add(variable);
+    }
 
     return {
       ImportDeclaration(node) {
@@ -39,7 +45,7 @@ export default defineRule({
 
             if (imported === 'parse') context.report({ node: specifier, message: MESSAGE });
           } else {
-            modules.add(specifier.local.name);
+            addModule(specifier.local);
           }
         }
       },
@@ -48,7 +54,7 @@ export default defineRule({
 
         if (node.id.type === 'Identifier' && init?.type === 'MemberExpression' && isYamlImport(init.object)
           && !init.computed && init.property.type === 'Identifier' && init.property.name === 'default') {
-          modules.add(node.id.name);
+          addModule(node.id);
         }
 
         if (node.id.type !== 'ObjectPattern' || !isYamlImport(init)) return;
@@ -58,11 +64,14 @@ export default defineRule({
 
           if (property.key.name === 'parse') context.report({ node: property, message: MESSAGE });
 
-          if (property.key.name === 'default' && property.value.type === 'Identifier') modules.add(property.value.name);
+          if (property.key.name === 'default' && property.value.type === 'Identifier') addModule(property.value);
         }
       },
       MemberExpression(node) {
-        if (node.object.type !== 'Identifier' || !modules.has(node.object.name)) return;
+        if (node.object.type !== 'Identifier') return;
+        const variable = variableOf(context.sourceCode, node.object, node.object.name);
+
+        if (!variable || !modules.has(variable)) return;
 
         if (!node.computed && node.property.type === 'Identifier' && node.property.name === 'parse') context.report({ node, message: MESSAGE });
       },
