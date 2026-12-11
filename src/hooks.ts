@@ -342,11 +342,13 @@ export function reportCodexTrust(trust: CodexTrust | undefined, mode: 'all' | 'p
   }
 }
 
-/** Known teamai command substrings used to identify built-in / legacy hooks. */
-const TEAMAI_COMMAND_MARKERS = [
-  'teamai pull', 'teamai update', 'teamai track', 'teamai dashboard', 'teamai contribute-check',
-  'teamai auto-recall', 'teamai todowrite-hint', 'teamai mr-hint', 'teamai hook-dispatch',
-];
+/**
+ * A built-in or legacy teamai command: one that itself runs a teamai subcommand
+ * teamai writes, either bare (optionally after `PATH="…"`) or as the start of a
+ * `bash -lc "…"` / `cmd.exe /c "…"` payload. Text that only names such a command,
+ * as in an error message, is not an invocation.
+ */
+const TEAMAI_INVOCATION_RE = /^\s*(?:(?:& )?(?:"[^"]+"|bash|sh|cmd(?:\.exe)?(?: \/[ds])*) (?:-lc|-c|\/c) ["'])?(?:PATH="[^"]*" )?(?:[^\s"';|&]*\/)?teamai (?:pull|update|track|dashboard|contribute-check|auto-recall|todowrite-hint|mr-hint|hook-dispatch)/;
 
 /**
  * Whether `command` is one of the built-in or legacy teamai hook commands.
@@ -356,7 +358,9 @@ const TEAMAI_COMMAND_MARKERS = [
  * so on.
  */
 function isMarkedTeamaiHookCommand(command: string): boolean {
-  return TEAMAI_COMMAND_MARKERS.some((marker) => command.includes(marker));
+  const deferred = LOGIN_DEFERRED_COMMAND_RE.exec(command);
+
+  return TEAMAI_INVOCATION_RE.test(deferred ? deferred[1] : command);
 }
 
 /**
@@ -2295,7 +2299,7 @@ function isBuiltinClaudeEntry(entry: Pick<HookFileEntry, 'description' | 'hooks'
   if (desc.startsWith(TEAMAI_HOOK_DESCRIPTION_PREFIX + ' ') || desc === TEAMAI_HOOK_DESCRIPTION_PREFIX) return true;
   const cmd = entry.hooks?.[0]?.command ?? '';
 
-  return TEAMAI_COMMAND_MARKERS.some((marker) => cmd.includes(marker));
+  return isMarkedTeamaiHookCommand(cmd);
 }
 
 /** Match standard built-ins exactly, current or retired, when cleaning a project team-only file. */
@@ -2662,7 +2666,7 @@ async function reconcileCopilotFormat(
     return read !== null && copilotEntryCommands(read).some(command =>
       priorTeamCommands.has(command) || (opts.teamOnly || opts.copilotGlobal
         ? builtinCommands.has(unmarkCopilotGlobal(command))
-        : TEAMAI_COMMAND_MARKERS.some(marker => command.includes(marker))),
+        : isMarkedTeamaiHookCommand(command)),
     );
   };
 
@@ -2881,7 +2885,7 @@ async function reconcileCodexFormat(
 
     return (opts.teamOnly
       ? isExactBuiltinEntry(event, tool, entry)
-      : TEAMAI_COMMAND_MARKERS.some((marker) => cmd.includes(marker)))
+      : isMarkedTeamaiHookCommand(cmd))
       || priorRecords.some((record) => tool === CODEX_TOOL_ID
         ? ownsCodexEntry(record, event, index, entries)
         : record.command === cmd);
@@ -3110,7 +3114,7 @@ async function reconcileZcodeFormat(
       return isGatedForProject(cmd, opts.teamHookProjectRoot) || priorTeamCommands.has(cmd);
     }
 
-    return TEAMAI_COMMAND_MARKERS.some((marker) => cmd.includes(marker)) || priorTeamCommands.has(cmd);
+    return isMarkedTeamaiHookCommand(cmd) || priorTeamCommands.has(cmd);
   };
 
   const defs = opts.removeAll ? [] : desiredDefs(tool, teamDefs, opts);
@@ -3823,7 +3827,7 @@ export async function hasTeamaiHooks(
     return read ? [read] : [];
   });
 
-  const isTeamaiCommand = (command: string) => TEAMAI_COMMAND_MARKERS.some((m) => command.includes(m)) || priorTeamCommands.has(command);
+  const isTeamaiCommand = (command: string) => isMarkedTeamaiHookCommand(command) || priorTeamCommands.has(command);
 
   switch (format) {
     case 'cursor':
