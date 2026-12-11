@@ -907,8 +907,9 @@ async function commitAndPushAt(
   if (staged > 0) await commitSkippingHooks(git, message, files, { identityFallback: true });
 
   // Push with fetch+rebase retry. Each member only writes <user>.yaml, so
-  // rebase conflicts are effectively impossible; retries handle the pure
-  // non-fast-forward race.
+  // retries handle the non-fast-forward race between members. Two checkouts of
+  // the same member can still conflict; replaying that rebase conflicts the
+  // same way, so the loop stops and leaves the commit to the next sync.
   const maxRetries = options.initPush ? INIT_PUSH_MAX_RETRIES : MAX_PUSH_RETRIES;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -945,15 +946,23 @@ async function commitAndPushAt(
       // The commit took only `files`: anything else staged or modified would
       // make git refuse to rebase, on this attempt and every later one.
       let carried: string | null = null;
+      let rebaseFailed = false;
 
       try {
         await fetchTrackingRef(git, spec.branch);
         carried = await snapshotDirtyTree(spec, git);
 
         if (carried) await git.raw(['reset', '--hard', 'HEAD']);
-        await git.rebase([`origin/${spec.branch}`]);
+
+        try {
+          await git.rebase([`origin/${spec.branch}`]);
+        } catch (err) {
+          rebaseFailed = true;
+          throw err;
+        }
       } catch (rebaseErr) {
-        log.debug(`[${spec.logTag}] rebase failed, retrying: ${rebaseErr instanceof Error ? rebaseErr.message : String(rebaseErr)}`);
+        const detail = rebaseErr instanceof Error ? rebaseErr.message : String(rebaseErr);
+        log.debug(`[${spec.logTag}] ${rebaseFailed ? 'rebase failed onto fetched origin, not retrying' : 'rebase failed, retrying'}: ${detail}`);
 
         // Abort a half-finished rebase so the next attempt starts clean.
         try {
@@ -964,6 +973,9 @@ async function commitAndPushAt(
       }
 
       if (carried) await applyDirtySnapshot(spec, git, carried);
+
+      // The next syncWorktree drops a commit that conflicts with origin.
+      if (rebaseFailed) return { status: 'failed', reason: `could not rebase onto origin/${spec.branch}` };
     }
   }
 
@@ -1355,7 +1367,10 @@ const FETCHED: OriginSync = { origin: 'fetched' };
  *    are carried along, never discarded; if they block the update, keep the
  *    local copy.
  *  - unpushed commits that conflict with origin (the same member wrote from
- *    another checkout) → dropped, so the worktree is not left diverged forever.
+ *    another checkout) → dropped, so the worktree is not left diverged forever;
+ *    uncommitted files carried along are applied again on origin's commit.
+ *    These branches are written only by teamai, so the drop does not check who
+ *    made the commit: a manual fix has to reach origin before the next sync.
  *  - dirty + ahead: snapshot with `git stash create` (not `--autostash`), rebase,
  *    then re-apply. That object is never stored in `refs/stash`, so a concurrent
  *    `git stash` in another worktree of this repo is left alone. Stash-apply
@@ -1429,21 +1444,19 @@ async function syncWorktree(spec: BranchWorktreeSpec, wt: string): Promise<Origi
       }
     }
 
-    if (carried) {
-      await applyDirtySnapshot(spec, git, carried);
-      log.debug(`[${spec.logTag}] uncommitted files block the refresh; using the local copy: ${e instanceof Error ? e.message : String(e)}`);
-
-      return FETCHED;
-    }
-
-    if (dirty) {
+    if (dirty && !carried) {
       log.debug(`[${spec.logTag}] uncommitted files block the refresh; using the local copy: ${e instanceof Error ? e.message : String(e)}`);
 
       return FETCHED;
     }
 
     log.debug(`[${spec.logTag}] dropping ${ahead} unpushed commit(s) that conflict with ${upstream}: ${e instanceof Error ? e.message : String(e)}`);
-    await git.raw(['reset', '--hard', upstream]);
+
+    try {
+      await git.raw(['reset', '--hard', upstream]);
+    } finally {
+      if (carried) await applyDirtySnapshot(spec, git, carried);
+    }
 
     return FETCHED;
   }
