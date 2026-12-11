@@ -253,5 +253,16 @@ export async function readSkillDescription(skillMdPath: string): Promise<string>
 export function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
 
-  return text.slice(0, Math.max(0, max - 3)) + '...';
+  const cutAt = Math.max(0, max - 3);
+  const cut = text.slice(0, cutAt);
+
+  const endsBetweenSurrogates = cut.length > 0
+    && cut.charCodeAt(cut.length - 1) >= 0xd800
+    && cut.charCodeAt(cut.length - 1) <= 0xdbff
+    && text.charCodeAt(cutAt) >= 0xdc00
+    && text.charCodeAt(cutAt) <= 0xdfff;
+
+  // Keep the existing UTF-16 budget without displaying half of an emoji before the ellipsis.
+
+  return (endsBetweenSurrogates ? cut.slice(0, -1) : cut) + '...';
 }
