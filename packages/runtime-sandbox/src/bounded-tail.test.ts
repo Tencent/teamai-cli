@@ -73,4 +73,41 @@ describe('the start and the end of a stream', () => {
   it('keeps the start and the end of a longer one, a newline where the middle was', () => {
     expect(endsOf(['abc', 'defgh', 'ijk', 'lm'])).toBe('abcd\nklm');
   });
+
+  it('keeps a whole surrogate pair that straddles the head and tail', () => {
+    expect(endsOf(['abc', '😀xy'])).toBe('abc😀xy');
+  });
+
+  it('does not leave a dangling high surrogate when truncating the head', () => {
+    expect(endsOf(['abc😀xy', 'z'])).toBe('abc\nxyz');
+  });
+
+  it('cuts the head between characters when a later chunk starts one of two units', () => {
+    // The overflow cut leaves one unit of head room; the next chunk begins with the two halves of one character.
+    expect(endsOf(['abc😀', '😀x', '😀z'])).toBe('abc\n😀z');
+  });
+
+  it('never cuts either boundary through a surrogate pair, wherever chunks fall', () => {
+    const source = 'a😀bc😀de😀fg';
+    const discrepant = [];
+
+    for (let first = 1; first < source.length; first += 1) {
+      for (let second = first + 1; second < source.length; second += 1) {
+        const output = endsOf([source.slice(0, first), source.slice(first, second), source.slice(second)]);
+
+        for (let index = 0; index < output.length; index += 1) {
+          const unit = output.charCodeAt(index);
+          if (unit >= 0xd800 && unit <= 0xdbff) {
+            const next = output.charCodeAt(index + 1);
+            if (next < 0xdc00 || next > 0xdfff) discrepant.push({ first, second, output, index });
+            index += 1;
+          } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+            discrepant.push({ first, second, output, index });
+          }
+        }
+      }
+    }
+
+    expect(discrepant).toEqual([]);
+  });
 });

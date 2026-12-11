@@ -51,27 +51,67 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
   };
 }
 
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+/**
+ * `at`, moved back one unit where the cut there would separate the two halves of one character: a high surrogate half
+ * followed by the low surrogate half it belongs with.
+ */
+function cutBetweenCharacters(text: string, at: number): number {
+  const before = text.charCodeAt(at - 1);
+
+  return isHighSurrogate(before) && text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff ? at - 1 : at;
+}
+
 /**
  * The start and the end of a stream: its first `head` code units, and the last `tail` once it outgrew both, a newline
  * between them so the line the cut runs through cannot join another. A reader of JSON lines then finds a tool's first
  * lines (Codex's thread) and its last (the reply), whatever it printed between.
  */
 export function boundedEnds({ head, tail }: { head: number; tail: number }): BoundedTail {
+  let whole: string | undefined = '';
   let start = '';
-  let pushed = 0;
+  let pendingHigh = '';
   const end = boundedTail(tail);
+
+  const pushAfterOverflow = (chunk: string): void => {
+    let incoming = pendingHigh + chunk;
+    pendingHigh = '';
+
+    // Hold half a character at this chunk's end until the next chunk shows
+    // whether either side of the head or tail boundary may keep the pair.
+    if (isHighSurrogate(incoming.charCodeAt(incoming.length - 1))) {
+      pendingHigh = incoming.slice(-1);
+      incoming = incoming.slice(0, -1);
+    }
+
+    const room = Math.max(0, head - start.length);
+    const kept = cutBetweenCharacters(incoming, Math.min(incoming.length, room));
+
+    start += incoming.slice(0, kept);
+    end.push(incoming.slice(kept));
+  };
 
   return {
     push(chunk) {
-      pushed += chunk.length;
-      const room = head - start.length;
+      if (whole !== undefined) {
+        whole += chunk;
 
-      if (room > 0) start += chunk.slice(0, room);
+        if (whole.length <= head + tail) return;
 
-      if (chunk.length > room) end.push(chunk.slice(Math.max(room, 0)));
+        const buffered = whole;
+        whole = undefined;
+        pushAfterOverflow(buffered);
+
+        return;
+      }
+
+      pushAfterOverflow(chunk);
     },
     text() {
-      return pushed > head + tail ? `${start}\n${end.text()}` : `${start}${end.text()}`;
+      return whole ?? `${start}\n${end.text()}`;
     },
   };
 }
