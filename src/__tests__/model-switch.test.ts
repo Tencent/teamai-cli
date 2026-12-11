@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelProfileSchema, profileAgents, resolveProfile } from '../models/profile.js';
 import { activeModelProfiles, refusedLegacyValueKeys, refuseLegacyValue, restoreModelProfiles, switchModelProfile } from '../models/switch.js';
+import { codexContainerHash, codexManagedContainer, renderTeamaiProviderBlock } from '../models/codex-config.js';
 import { entryHash } from '../resources/mcp-format.js';
 import { saveToolHomes } from '../tool-home.js';
 import { parseJsonAs } from '../utils/json.js';
@@ -351,6 +352,46 @@ describe('Codex model switching', () => {
     expect(config).toContain('approval_policy = "on-request"');
     expect(config).toContain('[profiles.personal]\nmodel = "keep-profile-model"');
     expect(await fse.readJson(path.join(home, '.codex', 'auth.json'))).toEqual({ OPENAI_API_KEY: 'official' });
+  });
+
+  it('takes over a provider delivered by local-agent, clears its catalog while switched, and restores it', async () => {
+    const catalog = path.join(home, '.codex', 'teamai-model-catalog.json');
+    const provider = codexManagedContainer('https://clawpro.example/v1', 'proxy-token');
+    const containerHash = codexContainerHash(provider);
+
+    if (!containerHash) throw new Error('missing provider hash');
+    await fse.outputFile(codexFile(), [
+      'model = "delivered-model"',
+      'model_provider = "teamai"',
+      `model_catalog_json = ${JSON.stringify(catalog)}`,
+      '',
+      renderTeamaiProviderBlock('https://clawpro.example/v1', 'proxy-token'),
+      '',
+    ].join('\n'));
+    await fse.outputJson(path.join(home, '.teamai', 'local-agent', 'model-manifest.json'), {
+      deliveredModels: {
+        codex: {
+          version: 1,
+          files: {
+            [codexFile()]: {
+              agent: 'codex',
+              provider: 'teamai',
+              entries: {},
+              containerHash,
+              catalogFile: catalog,
+            },
+          },
+        },
+      },
+    });
+
+    expect((await switchModelProfile(routed({ 'openai-responses': ['profile-model'] }), ['codex']))[0].status).toBe('switched');
+    expect(await fse.readFile(codexFile(), 'utf8')).not.toContain('model_catalog_json');
+    expect((await restoreModelProfiles(['codex']))[0].status).toBe('restored');
+    const restored = await fse.readFile(codexFile(), 'utf8');
+    expect(restored).toContain('model = "delivered-model"');
+    expect(restored).toContain(`model_catalog_json = ${JSON.stringify(catalog)}`);
+    expect(restored).toContain('experimental_bearer_token = "proxy-token"');
   });
 
   it('restores single-quoted Codex model settings', async () => {

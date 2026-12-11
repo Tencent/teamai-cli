@@ -465,6 +465,34 @@ export async function hookDispatchCli(
   matcher: string,
   options: HookDispatchOptions = {},
 ): Promise<void> {
+  // A detached child re-enters here to apply work the foreground hook saved.
+  // This runs before STDIN is read, so neither handoff consumes the hook payload.
+  const applyFile = process.env.TEAMAI_LOCAL_AGENT_APPLY_FILE;
+
+  if (applyFile) {
+    delete process.env.TEAMAI_LOCAL_AGENT_APPLY_FILE;
+    const { applyForegroundCommandHandoff } = await import('./local-agent.js');
+
+    try {
+      await applyForegroundCommandHandoff(applyFile);
+    } finally {
+      process.exit(0);
+    }
+  }
+
+  const inventoryReport = process.env.TEAMAI_LOCAL_AGENT_INVENTORY_REPORT;
+
+  if (inventoryReport) {
+    delete process.env.TEAMAI_LOCAL_AGENT_INVENTORY_REPORT;
+    const { reportDeferredInventory } = await import('./local-agent.js');
+
+    try {
+      await reportDeferredInventory(inventoryReport);
+    } finally {
+      process.exit(0);
+    }
+  }
+
   try {
     await runHookDispatch(event, tool, matcher, options);
   } finally {
