@@ -87,6 +87,22 @@ describe('review-cmd', () => {
         expect(removePendingReview).not.toHaveBeenCalled();
     });
 
+    it('refuses --all-apply together with an id before reading the queue', async () => {
+        await expect(reviewCmd({ idArg: 'abc123def456', allApply: true })).rejects.toThrow('--all-apply cannot be combined with an id or --reject');
+        expect(loadPendingReview).not.toHaveBeenCalled();
+    });
+
+    it('refuses --all-apply together with --reject before reading the queue', async () => {
+        await expect(reviewCmd({ allApply: true, reject: true })).rejects.toThrow('--all-apply cannot be combined with an id or --reject');
+        expect(loadPendingReview).not.toHaveBeenCalled();
+    });
+
+    it('refuses --reason without --reject before reading the queue', async () => {
+        await expect(reviewCmd({ idArg: 'abc123def456', apply: true, reason: 'dup' })).rejects.toThrow('--reason needs --reject');
+        await expect(reviewCmd({ idArg: 'abc123def456', reason: 'dup' })).rejects.toThrow('--reason needs --reject');
+        expect(loadPendingReview).not.toHaveBeenCalled();
+    });
+
     // ── list 模式 ─────────────────────────────────────────
 
     it('无 args → list 调用 loadPendingReview', async () => {
@@ -166,6 +182,28 @@ describe('review-cmd', () => {
         await reviewCmd({ idArg: 'abc123def456', reject: true, reason: '内容不准确' });
 
         expect(removePendingReview).toHaveBeenCalledWith(expect.stringContaining('teamai-review-cmd-test-'), 'abc123def456');
+    });
+
+    it('reports the reason on a rejection in JSON', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([makeItem()]);
+        (removePendingReview as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+        await reviewCmd({ idArg: 'abc123def456', reject: true, reason: 'dup', json: true });
+
+        const output = JSON.parse(consoleSpy.mock.calls[0][0] as string) as { ok: boolean; reason: string };
+        expect(output.ok).toBe(true);
+        expect(output.reason).toBe('dup');
+    });
+
+    it('names the reason on a rejection log line', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([makeItem()]);
+        (removePendingReview as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+        await reviewCmd({ idArg: 'abc123def456', reject: true, reason: 'dup' });
+
+        const output = consoleSpy.mock.calls.map((c) => c.join(' ')).join('\n');
+        expect(output).toContain('rejected: abc123def456');
+        expect(output).toContain('dup');
     });
 
     // ── --all-apply 模式 ──────────────────────────────────
