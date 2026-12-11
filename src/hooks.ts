@@ -618,6 +618,8 @@ function isJsonValue(value: unknown): value is JsonValue {
 interface UnrecordedTeamEntries {
   /** Records for the entries that equal exactly one team hook's render: teamai's, handled as recorded ones. */
   adopted: ManagedHookRecord[];
+  /** Complete unmarked entries confirmed by team history in Claude's user settings. */
+  legacyClaude: Map<string, JsonValue[]>;
   /** A line naming each entry kept as the member's. */
   kept: string[];
 }
@@ -640,11 +642,13 @@ async function judgeUnrecordedTeamEntries(
   recorded: ManagedHookRecord[],
   opts: ReconcileHooksOptions,
 ): Promise<UnrecordedTeamEntries> {
-  const result: UnrecordedTeamEntries = { adopted: [], kept: [] };
+  const result: UnrecordedTeamEntries = { adopted: [], kept: [], legacyClaude: new Map() };
   const format = hookFormatOf(tool);
 
-  // A Claude file outside a project is swept by marker: every marked entry is teamai's already.
-  if (!opts.teamHookHistory || (format === 'claude' && !opts.teamOnly && !opts.teamHookProjectRoot)) return result;
+  const markerSweep = format === 'claude' && !opts.teamOnly && !opts.teamHookProjectRoot;
+  const legacyClaude = markerSweep && baseToolOf(tool) === 'claude' && hookFileDestination(tool, settingsPath, opts.toolRoots) === 'user';
+
+  if (!opts.teamHookHistory || (markerSweep && !legacyClaude)) return result;
   const file = expandHome(settingsPath);
   const json = await readJson<JsonValue>(file);
   const block = isJsonObject(json) ? json.hooks : undefined;
@@ -675,8 +679,18 @@ async function judgeUnrecordedTeamEntries(
     // A render under the previous host guard still proves ownership.
     if (format === 'claude' && tool === 'claude') historicalDefs.push(...scopedTeamDefs(history, opts.teamHookProjectRoot, { tool, file }, true, opts.teamHookChildRoots));
 
+    // Mirrored and older user settings can contain the team's original command without a host guard.
+    if (legacyClaude) historicalDefs.push(...history);
+
     return renders = [...teamDefsForTool(scopedDefs, tool), ...teamDefsForTool(historicalDefs, tool)]
       .flatMap((def) => {
+        if (legacyClaude) {
+          const entry = toClaudeEntry(def);
+          delete entry.description;
+
+          return [{ def, event: def.event, entry }];
+        }
+
         const current = { def, ...render(def) };
 
         if (format !== 'codex') return [current];
@@ -734,8 +748,10 @@ async function judgeUnrecordedTeamEntries(
       const command = commands[0];
       const marker = format === 'claude' ? teamHookIdOf(read.description) : null;
 
-      // Only a marked entry can equal a Claude render, whose description carries the marker.
-      if (format === 'claude' && marker === null) continue;
+      if (legacyClaude) {
+        // The normal sweep already owns marked entries. A member's description is significant.
+        if (!isJsonObject(entry) || 'description' in entry) continue;
+      } else if (format === 'claude' && marker === null) continue;
 
       const owned = recorded.some((record) => format === 'claude'
         ? record.event === event && (record.matcher ?? '*') === (read.matcher ?? '*') && record.command === command && record.id === marker
@@ -783,6 +799,12 @@ async function judgeUnrecordedTeamEntries(
           // SAFETY: the entry equals a Codex render (toCodexEntry's CodexHookMatcher), or does once
           // mapStrings regates it, which swaps strings for strings and keeps every field's place.
           adopted.codexEntry = entry as CodexHookMatcher;
+        }
+
+        if (legacyClaude && !held.has(adopted.id)) {
+          const copies = result.legacyClaude.get(event) ?? [];
+          copies.push(entry);
+          result.legacyClaude.set(event, copies);
         }
 
         result.adopted.push(adopted);
@@ -2338,6 +2360,7 @@ async function reconcileClaudeFormat(
   desiredTeamCommands: Set<string>,
   priorTeamCommands: Set<string>,
   priorRecords: ManagedHookRecord[],
+  legacyClaude: Map<string, JsonValue[]> | undefined,
   isHeld: HeldEntryCheck,
 ): Promise<void> {
   // Built-in management never removes team hooks; team hooks are reconciled only
@@ -2420,7 +2443,11 @@ async function reconcileClaudeFormat(
 
   for (const event of events) {
     const existing = settings.hooks[event] ?? [];
-    const untouched = existing.filter((e, index) => isHeld(event, existing, index) || !isManaged(event, hookFileEntryOf(e)));
+    const legacy = legacyClaude?.get(event);
+
+    const untouched = existing.filter((entry, index) => isHeld(event, existing, index)
+      || (!isManaged(event, hookFileEntryOf(entry)) && !legacy?.some((old) => isDeepStrictEqual(old, entry))));
+
     const desiredEntries = defs.filter((d) => d.event === event).map(toClaudeEntry);
     const newArr = [...untouched, ...desiredEntries];
 
@@ -3593,7 +3620,7 @@ export async function reconcileHooks(
       // In a shared HOME settings file, only remove team entries belonging to
       // this project. User-scope installs retain the historical marker sweep.
       teamHookProjectRoot: opts.teamHookProjectRoot,
-    }, teamActive, desiredTeamCommands, priorTeamCommands, priorRecords, isHeld);
+    }, teamActive, desiredTeamCommands, priorTeamCommands, priorRecords, unrecorded?.legacyClaude, isHeld);
   }
 
   // Update the manifest's team-hook index for this tool (when manifest is active).
