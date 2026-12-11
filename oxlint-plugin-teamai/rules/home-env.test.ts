@@ -20,10 +20,19 @@ export function getConfigDir(): string | undefined {
 }
 `, { filename: 'src/config.ts' });
 
+rule.valid('allows a local parameter named process', `
+export function read(process: { env: { HOME: string } }) { return process.env.HOME; }
+`, { filename: 'src/config.ts' });
+
 rule.valid('does not treat a computed environment variable name as HOME', `
 const HOME = 'XDG_CONFIG_HOME';
 export const configDir = process.env[HOME];
 `, { filename: 'src/config.ts' });
+
+rule.invalid('rejects HOME on an imported Node process', `
+import process from 'node:process';
+export const home = process.env.HOME;
+`, undefined, { filename: 'src/config.ts' });
 
 rule.invalid('rejects a computed HOME string literal', `
 export const home = process.env['HOME'];
