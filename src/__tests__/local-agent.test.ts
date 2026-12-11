@@ -2002,7 +2002,10 @@ describe('local-agent: security — install command hardening', () => {
   });
 });
 
-describe('local-agent: security — token file permissions', () => {
+// Windows has no POSIX file modes: chmod there only maps a file's read-only
+// bit, so a written token file always reads 0o666 and the 0o600 contract
+// cannot be observed. The same limitation skips fs-atomic-mode.test.ts.
+describe.skipIf(process.platform === 'win32')('local-agent: security — token file permissions', () => {
   it('writes the credential token with owner-only (0o600) permissions', async () => {
     const { writeTokenFile } = await import('../local-agent.js');
     const tokenPath = path.join(tmpDir, 'token');
@@ -5072,6 +5075,36 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     expect(blockOf(other)).toEqual(['/.claude/rules/other-rule.md', '/.teamai/.gitignore']);
   });
 
+  // The "could not delete" cases below stage an undeletable copy. POSIX answers
+  // the directory's own write bit, which chmod does not map on Windows — and a
+  // file's read-only attribute does not survive the remover either — so there
+  // fse.remove refuses the path instead, the way the ACK cases inject a write
+  // failure. Linux CI keeps the real chmod and its cleanup untouched.
+  /** Make `dir`'s removal fail: the directory itself refuses on POSIX, and every path under it does on Windows. */
+  function makeRemovalFail(dir: string): void {
+    if (process.platform !== 'win32') {
+      fs.chmodSync(dir, 0o555);
+      return;
+    }
+    const originalRemove = fse.remove.bind(fse);
+    vi.spyOn(fse, 'remove').mockImplementation((...args: Parameters<typeof fse.remove>) => {
+      const target = String(args[0]);
+      if (target === dir || target.startsWith(dir + path.sep)) {
+        return Promise.reject(new Error(`EACCES: permission denied, unlink '${target}'`));
+      }
+      return originalRemove(...args);
+    });
+  }
+
+  /** Undo `makeRemovalFail`: the failed removal kept the tree, so both platforms can restore it. */
+  function allowRemovalAgain(dir: string): void {
+    if (process.platform !== 'win32') {
+      fs.chmodSync(dir, 0o755);
+      return;
+    }
+    vi.mocked(fse.remove).mockRestore();
+  }
+
   it.skipIf(process.getuid?.() === 0)('removing the local agent drops its block after the per-entry loop, but the line of a copy it could not delete, and the retry removes the copy', async () => {
     await flag(true);
     const app = await repo('app');
@@ -5079,13 +5112,13 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     expect(blockOf(app)).toEqual(['/.claude/rules/http-rule.md', '/.claude/skills/http-skill/SKILL.md', '/.teamai/.gitignore']);
     // The skill's copy cannot be deleted, so its uninstall fails, and its cache stays to prove the copy teamai's.
     const copy = path.join(app, '.claude', 'skills', 'http-skill');
-    fs.chmodSync(copy, 0o555);
+    makeRemovalFail(copy);
     process.exitCode = undefined;
     try {
       const { removeLocalAgentHttp } = await import('../local-agent.js');
       await removeLocalAgentHttp();
     } finally {
-      fs.chmodSync(copy, 0o755);
+      allowRemovalAgain(copy);
     }
 
     expect(fs.existsSync(path.join(copy, 'SKILL.md'))).toBe(true);
@@ -5111,7 +5144,7 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     await run([rule(1, 'http-rule', app)], app);
     const rules = path.join(app, '.claude', 'rules');
     const copy = path.join(rules, 'http-rule.md');
-    fs.chmodSync(rules, 0o555);
+    makeRemovalFail(rules);
     process.exitCode = undefined;
     const { removeLocalAgentHttp } = await import('../local-agent.js');
     const { log } = await import('@teamai/shared/log');
@@ -5119,7 +5152,7 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     try {
       await removeLocalAgentHttp();
     } finally {
-      fs.chmodSync(rules, 0o755);
+      allowRemovalAgain(rules);
     }
 
     expect(process.exitCode).toBe(1);
@@ -5144,12 +5177,12 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     const [id] = fs.readdirSync(workspaces);
     const manifest = path.join(tmpDir, '.teamai', 'local-agent', 'manifest.json');
     const { removeLocalAgentHttp } = await import('../local-agent.js');
-    fs.chmodSync(path.join(workspaces, id), 0o555);
+    makeRemovalFail(path.join(workspaces, id));
     process.exitCode = undefined;
     try {
       await removeLocalAgentHttp();
     } finally {
-      fs.chmodSync(path.join(workspaces, id), 0o755);
+      allowRemovalAgain(path.join(workspaces, id));
     }
 
     expect(process.exitCode).toBe(1);
@@ -5321,11 +5354,17 @@ describe('local-agent: config.json a person edited', () => {
 
   it('leaves out a workspace binding that is not an object', async () => {
     const ok = { projectId: 3, projectName: 'p', boundAt: 'x' };
-    await writeConfig({ endpoint: 'https://test.example.com/api', createdAt: 'x', workspaceBindings: { '/ws/bad': null, '/ws/ok': ok } });
+    // Keys under the test home, so canonicalizeWorkspacePath (path.resolve +
+    // realpath, src/local-agent.ts) answers the same spelling on every
+    // platform: a POSIX-literal '/ws/ok' it would rewrite to 'C:\ws\ok' on
+    // Windows, and the assertion below is about the drop, not the spelling.
+    const okPath = path.join(tmpDir, 'ws-ok');
+    const badPath = path.join(tmpDir, 'ws-bad');
+    await writeConfig({ endpoint: 'https://test.example.com/api', createdAt: 'x', workspaceBindings: { [badPath]: null, [okPath]: ok } });
 
     const { loadLocalAgentConfig } = await import('../local-agent.js');
 
-    expect((await loadLocalAgentConfig({ dryRun: true }))?.workspaceBindings).toEqual({ '/ws/ok': ok });
+    expect((await loadLocalAgentConfig({ dryRun: true }))?.workspaceBindings).toEqual({ [okPath]: ok });
   });
 
   it('reads a token or route override of another type as absent', async () => {
