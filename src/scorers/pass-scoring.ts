@@ -12,6 +12,7 @@ import type { RunMode } from '../launch-context.js';
 import type { LocalConfig } from '../types.js';
 import type { JsonValue } from '@teamai/shared/json';
 import { getFileMtime, listDirs, readFileSafe, writeJsonAtomic } from '../utils/fs.js';
+import { isProcessAlive } from '../pid-monitor.js';
 import type { ScorablePass } from '../workflow/judge-work.js';
 import { startAsCli } from '../workflow/cli-start.js';
 import type { WorkflowClient } from '../workflow/protocol.js';
@@ -103,12 +104,24 @@ function startKey(config: LocalConfig, subject: RunSubject): string {
   return path.join(scoresDir(config), 'started', subject.runId, hash);
 }
 
-/** Whether this call made the start key of the pass: false when another call made it first. */
+/**
+ * A start key that records no run: who claimed it, when this teamai wrote the claim. A key an older teamai writes is
+ * empty, and is judged by its age alone.
+ */
+const ClaimSchema = z.object({ pid: z.number(), startedAt: z.string() });
+
+/** How long a start key that records no run may sit before another start takes it over: one start's own window, from the exclusive create to the write that records its run. */
+const CLAIM_WINDOW_MS = 15 * 60 * 1000;
+
+/**
+ * Makes the start key of the pass, with this process as its owner: a key that records no run yet says which process is
+ * starting one, so a later start can tell a claim still in flight from one its process never came back from.
+ */
 async function claimed(file: string): Promise<boolean> {
   await fs.mkdir(path.dirname(file), { recursive: true });
 
   try {
-    await fs.writeFile(file, '', { flag: 'wx' });
+    await fs.writeFile(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { flag: 'wx' });
 
     return true;
   } catch (e) {
@@ -128,6 +141,52 @@ async function startedRun(file: string): Promise<RunId | undefined> {
   } catch {
     return undefined;
   }
+}
+
+/** Whether the start key at `file`, which records no run, is one no start will come back to. */
+async function abandoned(file: string, raw: string): Promise<boolean> {
+  try {
+    const claim = ClaimSchema.safeParse(JSON.parse(raw));
+
+    // A claim this teamai wrote names the process starting the pass, which `acquireLock` reads the same way: gone is gone.
+    if (claim.success) return !isProcessAlive(claim.data.pid);
+  } catch {
+    // Not a claim: an empty key, as a start killed before it wrote anything leaves, or one an older teamai wrote.
+  }
+
+  // With no owner to ask about, only the age of the claim can say whether its start is still inside its window.
+  return Date.now() - await getFileMtime(file) > CLAIM_WINDOW_MS;
+}
+
+/** Removes the start key at `file` only while it still holds `raw`, so a claim another start took meanwhile stays. */
+async function removeIfUnchanged(file: string, raw: string): Promise<boolean> {
+  if (await readFileSafe(file) !== raw) return false;
+
+  try {
+    await fs.rm(file, { force: true });
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Claims the start key of the pass, or says an earlier start holds it: the key an earlier start recorded its run in, or
+ * one still in flight. A claim its process never came back from is removed and claimed again, so one start that did not
+ * finish does not leave the pass unscored for the 14 days a mark lasts.
+ */
+async function claimStart(file: string): Promise<boolean> {
+  if (await claimed(file)) return true;
+  const raw = await readFileSafe(file);
+
+  // The key went between the failed claim and this read: claim it now, as one that recorded no run is no start's.
+  if (raw === null) return await claimed(file);
+
+  // A start recorded its run here, or is still inside the window that records it: either way this pass is not this call's.
+  if (await startedRun(file) !== undefined || !await abandoned(file, raw)) return false;
+
+  return await removeIfUnchanged(file, raw) && await claimed(file);
 }
 
 /**
@@ -198,7 +257,7 @@ export const PassScoring = {
       const file = startKey(config, subject);
       const text = Subject.format({ kind: 'run', subject });
 
-      if (!await claimed(file)) {
+      if (!await claimStart(file)) {
         const earlier = await startedRun(file);
 
         if (earlier && await isRunning(config, earlier)) starts.runs.push({ subject, scorers, run: earlier });
@@ -206,7 +265,19 @@ export const PassScoring = {
       }
 
       const inputs = { subject: text, scorers: [], label: '', batch: false, demand: 'auto' };
-      const answer = await startAsCli(client, SCORE_WORKFLOW, { inputs, mode, driver, ...(run.checkout !== undefined && { checkout: run.checkout }) });
+      let answer: WorkflowEnvelope;
+
+      try {
+        answer = await startAsCli(client, SCORE_WORKFLOW, { inputs, mode, driver, ...(run.checkout !== undefined && { checkout: run.checkout }) });
+      } catch (e) {
+        // A start that throws leaves the pass to a later drain, as one that is refused does: this module documents that
+        // a start never fails the report that settled the pass, and the key it claimed goes, so that drain starts the
+        // pass instead of finding a claim no start came back to.
+        await fs.rm(file, { force: true });
+        starts.refused.push({ subject: text, failure: { code: 'start_failed', message: e instanceof Error ? e.message : String(e) } });
+        continue;
+      }
+
       const started = 'data' in answer ? RunIdSchema.safeParse(answer.data.run) : undefined;
 
       if (started?.success) {

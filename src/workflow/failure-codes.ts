@@ -37,6 +37,8 @@ export const FAILURE_CODES = [
   'branches_not_restored',
   // Refusals of a hand label, or of scoring whose settings cannot be read.
   'label_invalid', 'scoring_settings_invalid',
+  // A start of a pass's teamai-score run that threw instead of answering a refusal: logged, and the pass left to a later drain.
+  'start_failed',
   // Work the driver's judge tools cannot run the scorer's model for; it stays open for another driver.
   'judge_model_unavailable',
   // Refusals of a teamai score or teamai workflow command line before it reads any run or judge work.
