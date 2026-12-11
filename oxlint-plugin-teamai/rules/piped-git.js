@@ -25,7 +25,15 @@ function check(context, node) {
   const text = literalText(node);
 
   // A line that starts with a pipe is a Markdown table row, whose cells may name a git command.
-  if (text === undefined || !text.split('\n').some((line) => !/^\s*\|/.test(line) && PIPED_GIT.test(line))) return;
+  if (text === undefined || !text.split('\n').some((line) => {
+    if (/^\s*\|/.test(line)) return false;
+
+    const unquoted = line.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, (quoted) => (
+      quoted.startsWith('"') && quoted.includes('$(') ? quoted : ' '.repeat(quoted.length)
+    ));
+
+    return PIPED_GIT.test(unquoted);
+  })) return;
   context.report({
     node,
     message: 'This script pipes a git command into the next one, and a pipe exits with its last command, so a git that fails reads as an empty answer: '
