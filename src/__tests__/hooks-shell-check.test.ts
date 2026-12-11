@@ -187,7 +187,7 @@ describe('injectHooksToAllTools — codebuddy explicitly launches Git Bash (win3
   // findGitBashWindows() reads these off the real environment; clear them so the
   // only candidate is the one under the mocked home, and the case is the same on
   // a developer's Windows box as on ubuntu CI.
-  const winEnvKeys = ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'];
+  const winEnvKeys = ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA', 'PATH'];
   let savedEnv: Record<string, string | undefined>;
 
   const fakeGitBash = (home: string): string =>
