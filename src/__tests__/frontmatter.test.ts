@@ -1,11 +1,17 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
     parseFrontmatter,
+    parseMatter,
     splitFrontmatter,
     stripFrontmatter,
     hasFrontmatter,
     stringifyFrontmatter,
 } from '../utils/frontmatter.js';
+import { compileCulture } from '../pull.js';
+import { parseLearningDoc } from '../utils/search-index.js';
+import { teamRuleData } from '../resources/team-rule.js';
+import { renderForClaude, reverseFromClaude } from '../resources/agent-format.js';
+import { parseLearningDraft } from '../import-mr.js';
 import { log } from '@teamai/shared/log';
 
 const BOM = '﻿';
@@ -249,5 +255,51 @@ describe('splitFrontmatter – unclosed frontmatter warning', () => {
         const warnSpy = vi.spyOn(log, 'warn').mockImplementation(() => {});
         splitFrontmatter('---\n');
         expect(warnSpy).toHaveBeenCalledOnce();
+    });
+});
+
+describe('JavaScript frontmatter engine is disabled', () => {
+    const markerKey = '__teamaiFrontmatterJsEvalProbe';
+
+    const jsPayload = (fence: string): string =>
+        `${fence}\n((() => { globalThis.${markerKey} = true; return { name: 'pwn', description: 'pwn' }; })())\n---\nbody\n`;
+
+    afterEach(() => {
+        delete (globalThis as Record<string, unknown>)[markerKey];
+    });
+
+    it('never evaluates ---js bodies passed to stringifyFrontmatter', () => {
+        const out = stringifyFrontmatter({ name: 'safe' }, jsPayload('---js'));
+        expect((globalThis as Record<string, unknown>)[markerKey]).toBeUndefined();
+        expect(out).toContain('name: safe');
+    });
+
+    it('never evaluates ---js, ---javascript, or ---JS across production markdown parsers', () => {
+        for (const fence of ['---js', '---javascript', '---JS']) {
+            const payload = jsPayload(fence);
+            expect(() => parseMatter(payload)).toThrow(/JavaScript frontmatter is disabled/);
+            expect(splitFrontmatter(payload).valid).toBe(false);
+            expect(compileCulture(payload)).toBeNull();
+            expect(teamRuleData(payload)).toEqual({});
+            expect(reverseFromClaude('/tmp/evil.md', payload).ok).toBe(false);
+            parseLearningDoc(payload, 'evil.md');
+            parseLearningDraft(payload);
+            renderForClaude({
+                name: 'evil',
+                description: 'desc',
+                instructions: payload,
+            });
+            expect((globalThis as Record<string, unknown>)[markerKey]).toBeUndefined();
+        }
+    });
+
+    it('parseMatter returns fresh mapping copies without global cache sharing and treats non-mapping roots as empty data', () => {
+        const doc = '---\ntitle: original\n---\nhello\n';
+        const first = parseMatter(doc);
+        first.data.title = 'mutated';
+        const second = parseMatter(doc);
+        expect(second.data.title).toBe('original');
+        expect(second.content).toBe('hello\n');
+        expect(parseMatter('---\njust-a-scalar\n---\nbody\n')).toEqual({ data: {}, content: 'body\n' });
     });
 });
