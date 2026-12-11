@@ -318,9 +318,12 @@ export function mcpSyntaxOf(tool: string, scope: 'user' | 'project'): JsonSyntax
   return channel instanceof Object ? channel.syntax ?? 'json' : 'json';
 }
 
-/** The shape teamai reads and writes `tool`'s hook file in: its settings format, else Claude's, which the DeepSeek Harness adapter writes and an earlier release wrote for a tool that reads none. */
-export function hookFormatOf(tool: string): HookFormat {
-  return hookSettingsFormatOf(tool) ?? 'claude';
+/**
+ * The shape teamai reads and writes `tool`'s hook file in: its settings format, else Claude's, which the DeepSeek Harness adapter writes and an earlier release wrote for a tool that reads none.
+ * `override` is the format of a file a bridge keeps apart from the tool's own settings file.
+ */
+export function hookFormatOf(tool: string, override?: HookFormat): HookFormat {
+  return override ?? hookSettingsFormatOf(tool) ?? 'claude';
 }
 
 /** The format `tool`'s MCP servers take in either scope; null when it has an MCP channel in neither. */
