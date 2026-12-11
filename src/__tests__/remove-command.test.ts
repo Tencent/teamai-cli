@@ -9,7 +9,7 @@ vi.mock('../config.js', () => ({
     },
     teamConfig: { team: 't', repo: 'https://example.test/team/repo.git', provider: 'git', reviewers: [], toolPaths: {} },
   }),
-  loadStateForScope: vi.fn().mockResolvedValue({ placedAgents: {}, pendingPushes: [] }),
+  loadStateForScope: vi.fn().mockResolvedValue({ placedAgents: {}, pendingPushes: [], pushedSkills: [] }),
   saveStateForScope: (...args: unknown[]) => mockSaveStateForScope(...args),
 }));
 vi.mock('../read-only.js', () => ({ assertNotReadOnly: vi.fn() }));
@@ -127,6 +127,48 @@ describe('teamai remove agents names one agent, not a stem every namespace share
  * namespace. Only a name several namespaces define, and the root does not, is
  * refused.
  */
+/**
+ * A skill's team source is skills/<name> or skills/<ns>/<name>, and the bare
+ * name is searched in every namespace the repo holds (#2467). A name the root
+ * and a namespace both define is refused rather than taken twice.
+ */
+describe('teamai remove skills settles a bare name held in several places', () => {
+  const skillIn = (namespace?: string) => ({
+    name: 'pay-check',
+    type: 'skills',
+    namespace,
+    relativePath: namespace === undefined ? 'skills/pay-check' : `skills/${namespace}/pay-check`,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.exitCode = undefined;
+    mockSaveStateForScope.mockResolvedValue(undefined);
+    handler.publishedNameFor.mockResolvedValue(null);
+    handler.removeItem.mockResolvedValue(['skills/payments/pay-check']);
+  });
+  afterEach(() => { process.exitCode = undefined; });
+
+  it('refuses a bare name that the root and a namespace both define', async () => {
+    handler.scanTeamForPull.mockResolvedValue([skillIn(), skillIn('payments')]);
+
+    await remove('skills', ['pay-check'], { force: true });
+
+    expect(handler.removeItem).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(vi.mocked(log.error).mock.calls.flat().join(' ')).toContain('skills/payments/pay-check');
+  });
+
+  it('removes the one source a single namespace holds, under its bare name', async () => {
+    handler.scanTeamForPull.mockResolvedValue([skillIn('payments')]);
+
+    await remove('skills', ['pay-check'], { force: true });
+
+    expect(handler.removeItem).toHaveBeenCalledTimes(1);
+    expect(handler.removeItem.mock.calls[0]?.[0]).toBe('pay-check');
+  });
+});
+
 describe('teamai remove mcp picks one file', () => {
   const server = (namespace?: string, name = 'db') => ({
     name,

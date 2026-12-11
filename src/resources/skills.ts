@@ -1565,11 +1565,15 @@ export class SkillsHandler extends ResourceHandler {
    */
   async removeItem(name: string, teamConfig: TeamaiConfig, localConfig: LocalConfig): Promise<string[]> {
     const removed: string[] = [];
-    const scopedNamespaces = await resolveSkillNamespaces(localConfig);
+    const skillsRoot = path.join(localConfig.repo.localPath, 'skills');
 
-    const places = scopedNamespaces.length > 0
-      ? scopedNamespaces.map((namespace) => path.join(localConfig.repo.localPath, 'skills', namespace))
-      : [path.join(localConfig.repo.localPath, 'skills')];
+    // The team source is skills/<name> or skills/<ns>/<name>, and this member's
+    // own role namespaces are not the only ones the repo holds — a skill
+    // published into a namespace no role of theirs names left its source
+    // behind while the tombstone below still named it, so every member's next
+    // pull dropped the skill (#2467). Every namespace the team repo actually
+    // carries is searched; `remove` refuses a name held by more than one.
+    const places = [skillsRoot, ...(await scanTeamRepoNamespaces(localConfig.repo.localPath)).map((namespace) => path.join(skillsRoot, namespace))];
 
     // The skill's folder, or the one file it is kept as.
     const teamDirs = places.flatMap((place) => [path.join(place, name), path.join(place, `${name}.md`)]);

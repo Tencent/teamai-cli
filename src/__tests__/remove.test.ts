@@ -410,6 +410,25 @@ scope: 'user',
     expect(await fse.pathExists(keepSkill)).toBe(true);
     expect(await fse.pathExists(deleteSkill)).toBe(false);
   });
+
+  // #2467: a bare name used to be resolved only against the member's own role
+  // namespaces, so a skill held anywhere else kept its team source while the
+  // tombstone written next hid it from every member's pull.
+  it('removes a team source held in a namespace this member has no role for (#2467)', async () => {
+    const teamSkill = path.join(localConfig.repo.localPath, 'skills', 'payments', 'pay-check');
+    await fse.ensureDir(teamSkill);
+    await fse.writeFile(path.join(teamSkill, 'SKILL.md'), '---\nname: pay-check\ndescription: pay\n---\n');
+
+    const claudeSkill = path.join(homeDir, '.claude', 'skills', 'pay-check');
+    await fse.ensureDir(claudeSkill);
+    await fse.writeFile(path.join(claudeSkill, 'SKILL.md'), '---\nname: pay-check\ndescription: pay\n---\n');
+    commitTeamRepo(localConfig.repo.localPath);
+
+    const removed = await handler.removeItem('pay-check', teamConfig, localConfig);
+
+    expect(await fse.pathExists(teamSkill)).toBe(false);
+    expect(removed).toContain(teamSkill);
+  });
 });
 
 describe('Tombstone mechanism', () => {
