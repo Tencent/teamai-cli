@@ -106,8 +106,11 @@ export function argvVerdict(argv: readonly string[], env: NodeJS.ProcessEnv, pla
   // `--matcher TodoWrite` is the entry an earlier release installed, until the next pull removes it.
   if (env[ATTEMPT_ENV] || FULL_DISPATCH_TOOLS.has(tool) || matcher === 'TodoWrite') return { kind: 'full' };
 
-  // A Claude-format hook may belong to Cursor or Copilot CLI, which the full dispatch tells apart (claude-hook-host.ts).
-  if (tool === 'claude' && (env.CURSOR_VERSION?.trim() || env.COPILOT_PROJECT_DIR?.trim())) return { kind: 'full' };
+  // A Claude-format hook may belong to Cursor, Copilot, or Grok, which the full dispatch tells apart (claude-hook-host.ts).
+  // Grok also runs Cursor's entries when that feature is on, so those leave the fast path too.
+  if (tool === 'claude' && (env.CURSOR_VERSION?.trim() || env.COPILOT_PROJECT_DIR?.trim() || env.GROK_HOOK_EVENT?.trim())) return { kind: 'full' };
+
+  if (tool === 'cursor' && env.GROK_HOOK_EVENT?.trim()) return { kind: 'full' };
 
   return { kind: 'payload', hook: { event: fastEvent, tool, matcher: matcher ?? '*' } };
 }
@@ -186,9 +189,14 @@ export function promptAnswersInForeground(sessionId: string, env: NodeJS.Process
   const file = sessionId.replace(/[^a-zA-Z0-9._-]/g, '_');
 
   return fs.existsSync(path.join(teamaiHome, 'package-hints', `${file}.pending.json`))
-    || fs.existsSync(path.join(teamaiHome, 'sessions', `${file}.mr-hint.pending.json`))
-    || (readTextFile(path.join(teamaiHome, 'sessions', `${file}.json`)) ?? '').includes('"pendingHint"')
+    || fs.existsSync(path.join(sessionStateDir(), `${file}.mr-hint.pending.json`))
+    || (readTextFile(path.join(sessionStateDir(), `${file}.json`)) ?? '').includes('"pendingHint"')
     || isHttpEnrolled(env);
+}
+
+/** `~/.teamai/sessions`, the same directory as getSessionStateDir. Copied: this file imports nothing outside UNCACHED. */
+function sessionStateDir(): string {
+  return path.join(getUserHome(), '.teamai', 'sessions');
 }
 
 /**
@@ -290,7 +298,7 @@ export async function runLoginDeferredHook(
 
 /** What a pass inside the login environment last saw of this session's HTTP enrolment (recordLoginEnrolment). */
 function loginEnrolmentFile(sessionId: string): string {
-  return path.join(getUserHome(), '.teamai', 'sessions', `${sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')}.http-enrolment.json`);
+  return path.join(sessionStateDir(), `${sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')}.http-enrolment.json`);
 }
 
 /**

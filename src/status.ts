@@ -482,6 +482,9 @@ async function printRepoSection(
 
     for (const problem of listing.problems) console.log(`  ${problem}`);
 
+    // A section that cannot be read fails the listing, as `env list` does.
+    if (listing.problems.length > 0) process.exitCode = 1;
+
     if (listing.lines.length === 0) {
       if (listing.problems.length === 0) console.log('  (none)');
 
@@ -501,6 +504,7 @@ async function printRepoSection(
     if (mcp.kind === 'failed') {
       reportUndeliveredEntryNotices(mcp);
       out.note(`  ${describeEntryFailure(mcp.failure)}`);
+      process.exitCode = 1;
 
       return;
     }
@@ -533,6 +537,7 @@ async function printRepoSection(
     if (hooks.kind === 'failed') {
       reportUndeliveredEntryNotices(hooks);
       out.note(`  ${describeEntryFailure(hooks.failure)}`);
+      process.exitCode = 1;
 
       return;
     }

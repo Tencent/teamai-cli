@@ -179,6 +179,7 @@ import { ToolUnavailableError, type SessionReadRef } from '@teamai/tool-core/ses
 import { ClaudeCodeAdapter } from '@teamai/tool-core/formats/claude-code';
 import { sessionStoreDir } from '../locate.js';
 import { CodexAdapter } from '@teamai/tool-core/formats/codex';
+import { encodeCwdClaude } from '@teamai/tool-core/sessions/fs';
 import { BUILT_IN_TOOLS } from '@teamai/tool-definitions';
 import { HOST_PROCESSES } from '@teamai/shared/exec';
 import type { SessionHost } from '@teamai/tool-core/sessions/platform';
@@ -358,6 +359,35 @@ describe('session list --all', () => {
   });
 });
 
+describe('session list in the default listing', () => {
+  it.each([['--publish', 'never'], ['--idle', '1h'], ['--within', '2d'], ['--scorers', '[]']])(
+    'refuses %s without --finished',
+    async (flag, value) => {
+      await runSession('list', flag, value, '--repo-root', repoRoot, '--cwd', '/tmp/nowhere');
+
+      expect(errored).toEqual(['Error: --publish, --idle, --within and --scorers only apply to the --finished listing. Add --finished.']);
+      expect(out).toEqual([]);
+      expect(process.exitCode).toBe(1);
+    },
+  );
+
+  it('refuses --json without --finished or --suite, as an error envelope', async () => {
+    await runSession('list', '--json', '--repo-root', repoRoot, '--cwd', '/tmp/nowhere');
+
+    expect(JSON.parse(out.join(''))).toEqual({ error: { code: 'invalid_arguments', message: '--json prints the --finished or --suite listing, so it takes --finished or --suite <dir>. Add one of them.' } });
+    expect(errored).toHaveLength(1);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('refuses them on the --suite listing too, rather than dropping them there', async () => {
+    await runSession('list', '--suite', 'benchmarks/fix-auth', '--publish', 'never', '--repo-root', repoRoot, '--cwd', '/tmp/nowhere');
+
+    expect(errored).toEqual(['Error: --publish, --idle, --within and --scorers only apply to the --finished listing. Add --finished.']);
+    expect(out).toEqual([]);
+    expect(process.exitCode).toBe(1);
+  });
+});
+
 describe('session pull --all', () => {
   it('rebuilds the index of every repo including _unattributed', async () => {
     await seed('github.com/org/alpha', 'alice', 'a-1', 'payment', 'payment alpha');
@@ -438,6 +468,22 @@ describe('session search --all', () => {
     expect(text).not.toMatch(CJK);
   });
 
+  it.each([
+    ['2', 2],
+    ['2oops', 10],
+    ['2.5', 10],
+    ['1e3', 10],
+    ['0', 10],
+  ])('uses the expected result limit for %s', async (limit, expected) => {
+    for (let i = 0; i < 12; i++) {
+      await seed('github.com/org/alpha', 'alice', `a-${i}`, `payment ${i}`, 'payment retry');
+    }
+
+    await runSession('search', 'payment', '--all', '--repo-root', repoRoot, '--limit', limit);
+
+    expect(out.join('\n')).toContain(`${expected} result(s) found`);
+  });
+
   it('prints a nonzero score for a session that matches only in tool output', async () => {
     await seed('github.com/org/alpha', 'alice', 'a-1', 'docs', 'fix the readme');
     await new SyncManager(repoRoot).saveSession(
@@ -483,6 +529,26 @@ describe('session push --all', () => {
       mkSession({ sessionId: `s-${i}`, title: `task ${i}`, updatedAt: `2026-01-0${(i % 8) + 1}T00:00:00.000Z` }),
     );
   }
+
+  it.each(['', '  '])('refuses a blank --session id (%j) before listing a batch', async (id) => {
+    const adapter = fakeAdapter(manySessions(2));
+    await runSession('push', '--source', 'fakeplat', '--session', id, '--repo-root', repoRoot, '--dry-run');
+
+    expect(process.exitCode).toBe(1);
+    expect(errored.join(' ')).toContain('--session requires a non-empty session id');
+    expect(adapter.listConversations).not.toHaveBeenCalled();
+  });
+
+  it.each(['2junk', '0', '9007199254740992'])('rejects an invalid push limit %s before reading sessions', async (limit) => {
+    const adapter = fakeAdapter(manySessions(2));
+
+    await runSession('push', '--source', 'fakeplat', '--repo-root', repoRoot, '--limit', limit);
+
+    expect(process.exitCode).toBe(1);
+    expect(errored.join(' ')).toContain('--limit must be a positive safe integer');
+    expect(adapter.listConversations).not.toHaveBeenCalled();
+    expect(adapter.readSession).not.toHaveBeenCalled();
+  });
 
   it('ignores --limit and pushes every workspace session', async () => {
     const adapter = fakeAdapter(manySessions(8));
@@ -762,6 +828,16 @@ describe('session push archive key (native cwd, not the run directory)', () => {
   });
 });
 
+describe('session migrate batch limit', () => {
+  it.each(['2junk', '0', '9007199254740992'])('rejects %s before listing sessions', async (limit) => {
+    const adapter = fakeAdapter([]);
+    await runSession('migrate', '-s', 'fakeplat', '-t', 'fakeplat', '--all', '--limit', limit);
+    expect(process.exitCode).toBe(1);
+    expect(errored.join('\n')).toContain('--limit must be a positive safe integer');
+    expect(adapter.listConversations).not.toHaveBeenCalled();
+  });
+});
+
 describe('session migrate interactive picker', () => {
   /**
    * 预先把答案排进 ask() 的队列。
@@ -779,6 +855,13 @@ describe('session migrate interactive picker', () => {
     }
     mocks.lineArmed = push; // 等第一次 createInterface
   }
+
+  it('rejects a partial number in the source platform menu', async () => {
+    feedAnswers(['1junk']);
+    await runSession('migrate');
+    expect(process.exitCode).toBe(1);
+    expect(errored.join('\n')).toContain('Invalid selection: 1junk');
+  });
 
   it('pages with n and migrates a session from the second page', async () => {
     // 12 sessions: the picker shows 10, the 11th is reachable only after paging.
@@ -1368,12 +1451,12 @@ describe('session migrate --json', () => {
 
   it('names a Claude Code session whose first lines do not parse unreadable, not not_found', async () => {
     const sid = '11111111-2222-3333-4444-555555555555';
-    const projDir = path.join(mocks.home, '.claude', 'projects', '-run-dir');
+    const projDir = path.join(mocks.home, '.claude', 'projects', encodeCwdClaude(repoRoot));
     fs.mkdirSync(projDir, { recursive: true });
     fs.writeFileSync(path.join(projDir, `${sid}.jsonl`), '{"truncated\nnot json either\n');
     mocks.adaptersByPlatform['claude-code'] = new ClaudeCodeAdapter('claude-code', sessionStoreDir('claude-code', { kind: 'recorded', toolRoots: undefined }));
 
-    await runSession('migrate', sid, '-s', 'claude-code', '-t', 'tgtplat', '--cwd', '/run/dir', '--json');
+    await runSession('migrate', sid, '-s', 'claude-code', '-t', 'tgtplat', '--cwd', repoRoot, '--json');
 
     const { error } = envelope();
     expect(error?.code).toBe('unreadable');
@@ -1435,9 +1518,12 @@ describe('session migrate on Windows', () => {
 });
 
 describe('session resume of a session already restored', () => {
-  it('writes nothing the second time and keeps a turn added to the restored copy', async () => {
+  it('restores into a relative workspace and reuses the copy when given its absolute path', async () => {
     const ws = fs.realpathSync.native(fs.mkdtempSync(path.join(mocks.home, 'ws-')));
+    const relative = path.basename(ws);
+    vi.spyOn(process, 'cwd').mockReturnValue(path.dirname(ws));
     mocks.remotes[ws] = 'https://github.com/org/alpha.git';
+    mocks.remotes[relative] = mocks.remotes[ws];
     const session = mkSession({ sessionId: '0b6f3c1e-5a2d-4c8e-9f10-7a1b2c3d4e5f', cwd: ws, platform: 'codex' });
     await new SyncManager(repoRoot).saveSession(
       session,
@@ -1457,9 +1543,10 @@ describe('session resume of a session already restored', () => {
     const name = (JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as { sessions: Array<{ sessionName: string }> })
       .sessions[0].sessionName;
     mocks.adaptersByPlatform['claude-code'] = new ClaudeCodeAdapter('claude-code', sessionStoreDir('claude-code', { kind: 'recorded', toolRoots: undefined }));
-    const resume = () => runSession('resume', name, '--platform', 'claude-code', '--repo-root', repoRoot, '--cwd', ws);
+    const resume = (cwd: string) => runSession('resume', name, '--platform', 'claude-code', '--repo-root', repoRoot, '--cwd', cwd);
 
-    await resume();
+    await resume(relative);
+    expect(errored).toEqual([]);
     const projects = path.join(mocks.home, '.claude', 'projects');
     const transcript = (fs.readdirSync(projects, { recursive: true }) as string[]).find((f) => f.endsWith('.jsonl'))!;
     const restoredId = path.basename(transcript, '.jsonl');
@@ -1468,7 +1555,7 @@ describe('session resume of a session already restored', () => {
     const before = fs.readFileSync(path.join(projects, transcript), 'utf-8');
     out = [];
 
-    await resume();
+    await resume(ws);
 
     expect(out.join('\n')).toContain(`Session already restored as ${restoredId}, nothing written.`);
     expect(out.join('\n')).toContain(`To continue: claude --resume ${restoredId}`);
@@ -1569,15 +1656,16 @@ describe('session resume on Windows', () => {
 describe('session resume --dry-run', () => {
   it('strips terminal control sequences from the archived title', async () => {
     const title = 'pay\u001b[31mment\u001b[0m';
-    mocks.remotes['/run/dir'] = 'https://github.com/org/alpha.git';
-    const session = mkSession({ title, cwd: '/run/dir', platform: 'claude-code' });
+    const cwd = path.resolve('/run/dir');
+    mocks.remotes[cwd] = 'https://github.com/org/alpha.git';
+    const session = mkSession({ title, cwd, platform: 'claude-code' });
     await new SyncManager(repoRoot).saveSession(
       session,
       defaultSyncMeta(
         {
           platform: 'claude-code',
           author: 'tester',
-          cwd: '/run/dir',
+          cwd,
           sessionId: session.sessionId,
           repoIdentity: 'github.com/org/alpha',
           title,
@@ -1592,7 +1680,7 @@ describe('session resume --dry-run', () => {
 
     await runSession(
       'resume', index.sessions[0].sessionName,
-      '--platform', 'claude-code', '--repo-root', repoRoot, '--cwd', '/run/dir', '--dry-run',
+      '--platform', 'claude-code', '--repo-root', repoRoot, '--cwd', cwd, '--dry-run',
     );
 
     const text = out.join('\n');

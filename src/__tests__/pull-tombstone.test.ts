@@ -454,6 +454,42 @@ describe('pull role-aware sync and cleanup', () => {
     expect(await fse.pathExists(path.join(homeDir, '.claude/skills/keep-skill'))).toBe(true);
   });
 
+  it('ignores traversal and dot tombstones so pull cannot delete sibling or outside directories', async () => {
+    await fse.outputFile(path.join(repoPath, 'skills', 'common', 'live-skill', 'SKILL.md'), '# Live skill\n');
+    await fse.outputFile(path.join(repoPath, 'skills', 'common', 'live-skill', 'refs', 'guide.md'), '# Reference\n');
+    await fse.outputFile(path.join(repoPath, 'rules', 'live-rule.md'), '# Live rule\n');
+
+    const liveSkill = path.join(homeDir, '.claude', 'skills', 'live-skill', 'SKILL.md');
+    const liveRef = path.join(homeDir, '.claude', 'skills', 'live-skill', 'refs', 'guide.md');
+    const liveRule = path.join(homeDir, '.claude', 'rules', 'live-rule.md');
+    const outsideEmpty = path.join(tmpDir, 'outside-empty');
+    await fse.outputFile(liveSkill, '# Live skill\n');
+    await fse.outputFile(liveRef, '# Reference\n');
+    await fse.outputFile(liveRule, '# Live rule\n');
+    await fse.ensureDir(outsideEmpty);
+
+    const delivered: Record<string, string> = {
+      [liveSkill]: (await fileHash(liveSkill))!,
+      [liveRef]: (await fileHash(liveRef))!,
+      [liveRule]: (await fileHash(liveRule))!,
+    };
+    vi.mocked(loadStateForScope).mockImplementation(async () => ({
+      lastPull: null,
+      lastPullByWorkspace: { [await checkoutKey(homeDir)]: { rev: 'old', targets: [], delivered } },
+    }) as unknown as Awaited<ReturnType<typeof loadStateForScope>>);
+
+    const relOutside = path.relative(path.join(homeDir, '.claude', 'skills'), outsideEmpty).split(path.sep).join('/');
+    await fse.writeFile(path.join(repoPath, 'skills', '.removed'), ['.', '../rules', 'live-skill/refs', relOutside].join('\n') + '\n');
+    await fse.writeFile(path.join(repoPath, 'rules', '.removed'), ['.', '../skills/live-skill/SKILL'].join('\n') + '\n');
+
+    await pull({});
+
+    expect(await fse.pathExists(liveSkill)).toBe(true);
+    expect(await fse.pathExists(liveRef)).toBe(true);
+    expect(await fse.pathExists(liveRule)).toBe(true);
+    expect(await fse.pathExists(outsideEmpty)).toBe(true);
+  });
+
   it('should skip tombstone cleanup in dryRun mode', async () => {
     await fse.writeFile(path.join(repoPath, 'rules', '.removed'), 'old-rule\n');
     await fse.writeFile(path.join(homeDir, '.claude/rules', 'old-rule.md'), '# Old');

@@ -234,8 +234,10 @@ export function createToolCaller({ resolveTool = resolveCliPath, resolveScope = 
       try {
         answer = await callOnce(chosen, retryPrompt(answer.text, cap - asked), { ...options, timeout: Math.max(1, deadline - Date.now()) }, answer.session);
       } catch (cause) {
-        // The answer already given stays the result: the caller reports it held no value.
         if (!(cause instanceof CallError)) throw cause;
+
+        if (cause.kind === 'usage_limited') throw new CallError(cause.kind, cause.message, cause.tool, tokens);
+        // For other failures, the caller can still report the last reply and its output mismatch.
         log.debug(`[tool-launch] asking ${chosen.name} again failed: ${cause.message}`);
         asked++;
         break;

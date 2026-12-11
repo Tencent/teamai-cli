@@ -1,4 +1,4 @@
-import type { RepoInfo } from '../types.js';
+import type { RepoInfo } from '@teamai/provider-core/contract';
 
 const SUPPORTED_URL_HINT =
   'expected https://host/group/repo.git, ssh://git@host/group/repo.git, or git@host:group/repo.git';
