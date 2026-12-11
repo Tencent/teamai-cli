@@ -288,8 +288,11 @@ export async function importCmd(opts: ImportOptions): Promise<void> {
         command: opts.fromTools ? 'teamai import --from-tools' : 'teamai import --from-claude',
       });
     } else {
-      // 默认：未指定来源，提示用户
-      log.info('Please specify import source: --dir <path>, --from-repo <url>, --from-repo-list <yaml>, --from-org <org>, --from-mr <url>, --from-tools, or --from-iwiki <id>');
+      // A call that named no source must fail, so a script or agent that
+      // forgot its source (or passed only a source-tuning flag) is not told
+      // the run succeeded. The hint goes to stderr so stdout stays empty.
+      log.error('Please specify import source: --dir <path>, --from-repo <url>, --from-repo-list <yaml>, --from-org <org>, --from-mr <url>, --from-tools, --from-claude, or --from-iwiki <id>');
+      process.exitCode = 1;
 
       return;
     }
