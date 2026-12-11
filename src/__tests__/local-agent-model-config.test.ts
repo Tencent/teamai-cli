@@ -14,6 +14,7 @@ import { readGrokConfig, setGrokDefault } from '../grok-models.js';
 const { ModelDeliveryRecordSchema, scanDeliveredModels } = localAgent;
 
 const writers = {
+  codex: localAgent.reconcileCodexModels,
   openclaw: localAgent.reconcileOpenclawModels,
   hermes: localAgent.reconcileHermesModels,
   dsh: localAgent.reconcileDshModels,
@@ -610,6 +611,25 @@ describe('local-agent: apply_model_config', () => {
     expect(await fse.pathExists(modelManifest)).toBe(false);
   });
 
+  it('removes delivered Codex credentials and catalog with the HTTP source', async () => {
+    stubSync({ id: 48, type: 'apply_model_config', cmd: JSON.stringify({ models: [deliveredModel] }) });
+    const { reportAndSyncLocalAgent, removeLocalAgentHttp } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ tool: 'codex', status: 'running' });
+    const config = path.join(home, '.codex', 'config.toml');
+    const catalog = path.join(home, '.codex', 'teamai-model-catalog.json');
+
+    expect(await fse.readFile(config, 'utf8')).toContain('proxy-token');
+    expect(await fse.pathExists(catalog)).toBe(true);
+
+    process.exitCode = undefined;
+    await removeLocalAgentHttp();
+
+    expect(process.exitCode).toBeUndefined();
+    expect(await fse.pathExists(config)).toBe(false);
+    expect(await fse.pathExists(catalog)).toBe(false);
+    expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(false);
+  });
+
   it('rejects a workspace-scoped model for an unbound path', async () => {
     const workspace = path.join(home, 'unbound');
     await fse.ensureDir(workspace);
@@ -875,6 +895,45 @@ describe('local-agent: apply_model_config', () => {
     expect(errorLog).toContain('ANTHROPIC_BASE_URL');
   });
 
+  it('fails the Claude model command when settings.json already has a user-owned gateway', async () => {
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+    const owned = {
+      env: {
+        ANTHROPIC_BASE_URL: 'https://user-gateway.example.com',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'user-model',
+      },
+      model: 'opus',
+    };
+    await fse.outputJson(settingsPath, owned);
+    const failed = stubSync({
+      id: 84,
+      type: 'apply_model_config',
+      cmd: JSON.stringify(deliveredModel),
+    });
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    expect(await fse.readJson(settingsPath)).toEqual(owned);
+    expect(failed[0]).toMatchObject({
+      id: 84,
+      status: 'failed',
+      error: expect.stringContaining('user-owned Anthropic config'),
+    });
+
+    await fse.outputJson(settingsPath, { model: 'opus' });
+    const retried = stubSync({
+      id: 85,
+      type: 'apply_model_config',
+      cmd: JSON.stringify(deliveredModel),
+    });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    expect(retried[0]?.status).toBe('success');
+    expect((await fse.readJson(settingsPath)).env.ANTHROPIC_BASE_URL).toBe('https://proxy.example.com');
+    expect((await fse.readJson(settingsPath)).env.ANTHROPIC_CUSTOM_MODEL_OPTION).toBe('deepseek-v3-0324');
+  });
+
   it('does not seize the Claude gateway when the user pins a default model via shell env', async () => {
     process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = 'claude-opus-4-8';
     stubSync({
@@ -934,6 +993,45 @@ describe('local-agent: apply_model_config', () => {
     expect(Object.keys(manifest.claudeEnv ?? {}).length).toBeGreaterThan(0);
   });
 
+  it('rewrites the Claude gateway when the managed env keys are already gone', async () => {
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+
+    stubSync({ id: 44, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    const settings = await fse.readJson(settingsPath);
+    delete settings.env;
+    await fse.writeJson(settingsPath, settings);
+
+    const acks = stubSync({ id: 45, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    const env = (await fse.readJson(settingsPath)).env;
+    expect(acks[0]?.status).toBe('success');
+    expect(env.ANTHROPIC_BASE_URL).toBe('https://proxy.example.com');
+    expect(env.ANTHROPIC_CUSTOM_MODEL_OPTION).toBe('deepseek-v3-0324');
+  });
+
+  it('forgets a managed Claude gateway when its env keys are already gone', async () => {
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    const settingsPath = path.join(home, '.claude', 'settings.json');
+
+    stubSync({ id: 46, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    const settings = await fse.readJson(settingsPath);
+    delete settings.env;
+    await fse.writeJson(settingsPath, settings);
+
+    const acks = stubSync({ id: 47, type: 'apply_model_config', cmd: JSON.stringify({ models: [] }) });
+    await reportAndSyncLocalAgent({ tool: 'claude', status: 'running' });
+
+    expect(acks[0]?.status).toBe('success');
+    expect(await fse.readJson(settingsPath)).not.toHaveProperty('env');
+    expect((await fse.readJson(path.join(home, '.teamai/local-agent/model-manifest.json'))).claudeEnv).toEqual({});
+  });
+
   it('removes a managed gateway on empty delivery even when it is re-injected into the hook env', async () => {
     const { reportAndSyncLocalAgent } = await import('../local-agent.js');
     const settingsPath = path.join(home, '.claude', 'settings.json');
@@ -963,6 +1061,38 @@ describe('local-agent: native candidate delivery', () => {
     vi.spyOn(exec, 'probeBinary').mockImplementation((binary, args, executor) => (
       binary === 'openclaw' ? Promise.resolve('') : probeBinary(binary, args, executor)
     ));
+  });
+
+  it('applies and reports Codex candidates from the user home', async () => {
+    const first = { ...deliveredModel, model_id: 'tokenhub/vendor/model-a' };
+    const second = { ...deliveredModel, model_id: 'tokenhub/model-b' };
+    const acks = stubSync({ id: 79, type: 'apply_model_config', cmd: JSON.stringify({ models: [first, second] }) });
+
+    await localAgent.reportAndSyncLocalAgent({ tool: 'codex', status: 'running' });
+
+    expect(acks).toContainEqual(expect.objectContaining({ id: 79, status: 'success' }));
+    const configFile = path.join(home, '.codex', 'config.toml');
+    expect(await fse.readFile(configFile, 'utf8')).toContain('[model_providers.teamai]');
+    const config = await localAgent.loadLocalAgentConfig();
+    if (!config) throw new Error('missing HTTP source');
+    const payload = await localAgent.buildReportPayload(config, { tool: 'codex' });
+    expect(payload.user_level?.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: first.provider, model_id: first.model_id }),
+      expect.objectContaining({ provider: second.provider, model_id: second.model_id }),
+    ]));
+  });
+
+  it.each(['codex-internal', 'tcodex'])('does not apply Codex delivery to unsupported variant %s', async (tool) => {
+    const acks = stubSync({ id: 78, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
+
+    await localAgent.reportAndSyncLocalAgent({ tool, status: 'running' });
+
+    expect(acks).toContainEqual(expect.objectContaining({
+      id: 78,
+      status: 'failed',
+      error: expect.stringContaining(`unsupported agent "${tool}"`),
+    }));
+    expect(await fse.pathExists(path.join(home, '.codex', 'config.toml'))).toBe(false);
   });
 
   it.each(['openclaw', 'hermes'] as const)('accumulates and reports %s candidates without changing the current model', async (tool) => {
@@ -1331,6 +1461,34 @@ describe('releaseClaudeModelConfig', () => {
     await releaseClaudeModelConfig(root);
     expect(await fse.pathExists(root)).toBe(false);
     // Nor is an empty manifest written just to record that nothing was there.
+    expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(false);
+  });
+});
+
+describe('releaseCodexModelConfig', () => {
+  it('drops the delivered provider and catalog from the given root and forgets them', async () => {
+    const root = path.join(home, '.codex-old');
+    const record = await localAgent.reconcileCodexModels([{
+      ...deliveredModel,
+      model_id: 'tokenhub/delivered',
+    }], true, undefined, root);
+    await fse.outputJson(path.join(home, '.teamai/local-agent/model-manifest.json'), {
+      deliveredModels: { codex: record },
+    });
+
+    await localAgent.releaseCodexModelConfig(root);
+
+    expect(await fse.pathExists(path.join(root, 'teamai-model-catalog.json'))).toBe(false);
+    expect(await fse.pathExists(path.join(root, 'config.toml'))).toBe(false);
+    expect((await fse.readJson(path.join(home, '.teamai/local-agent/model-manifest.json'))).deliveredModels.codex.files).toEqual({});
+  });
+
+  it('touches nothing when no Codex model was ever delivered', async () => {
+    const root = path.join(home, '.codex-old');
+
+    await localAgent.releaseCodexModelConfig(root);
+
+    expect(await fse.pathExists(root)).toBe(false);
     expect(await fse.pathExists(path.join(home, '.teamai/local-agent/model-manifest.json'))).toBe(false);
   });
 });
@@ -2093,6 +2251,140 @@ describe('DeepSeek Harness delivered model candidates', () => {
   });
 });
 
+describe('Codex delivered model candidates', () => {
+  it('writes a Responses provider and candidate catalog, then reads every candidate back', async () => {
+    const config = path.join(root, 'config.toml');
+    const catalog = path.join(root, 'teamai-model-catalog.json');
+    fs.writeFileSync(config, '# member comment\n\n[tui]\nnotifications = true\n');
+
+    const record = await reconcile('codex', [
+      model('vendor/model-a', { input_types: ['text', 'image'] }),
+      model('vendor/model-b'),
+    ], true, undefined, root);
+
+    const source = fs.readFileSync(config, 'utf8');
+    expect(source.indexOf('model_provider = "teamai"')).toBeLessThan(source.indexOf('[tui]'));
+    expect(source).toContain(`model_catalog_json = ${JSON.stringify(catalog)}`);
+    expect(source).toContain('[model_providers.teamai]');
+    expect(source).toContain('base_url = "https://proxy.example.test/v1"');
+    expect(source).toContain('wire_api = "responses"');
+    expect(source).toContain('experimental_bearer_token = "sk-teamai-test"');
+    expect(source).toContain('requires_openai_auth = false');
+    expect(source).toContain('# member comment');
+    const document = JSON.parse(fs.readFileSync(catalog, 'utf8'));
+    expect(document.models.map((entry: { slug: string }) => entry.slug)).toEqual(['vendor/model-a', 'vendor/model-b']);
+    expect(document.models[0].input_modalities).toEqual(['text', 'image']);
+    expect(await scanDeliveredModels('codex', record)).toEqual([
+      { provider: 'deepseek', model_id: 'vendor/model-a', name: 'Model vendor/model-a', source: 'enterprise' },
+      { provider: 'deepseek', model_id: 'vendor/model-b', name: 'Model vendor/model-b', source: 'enterprise' },
+    ]);
+    expect((fs.statSync(config).mode & 0o777)).toBe(0o600);
+    expect((fs.statSync(catalog).mode & 0o777)).toBe(0o600);
+  });
+
+  it('gives every entry the whole Codex prompt, never a one-liner', async () => {
+    await reconcile('codex', [model('managed-a'), model('gpt-5.5-turbo')], true, undefined, root);
+
+    const entries = JSON.parse(fs.readFileSync(path.join(root, 'teamai-model-catalog.json'), 'utf8')).models;
+    expect(entries).toHaveLength(2);
+
+    for (const entry of entries) {
+      expect(entry.base_instructions).toContain('# How you work');
+      expect(entry.base_instructions).toContain('# Tool Guidelines');
+      expect(entry.base_instructions.length).toBeGreaterThan(10_000);
+    }
+  });
+
+  it('keeps a member gateway active while registering the delivered provider and catalog', async () => {
+    const config = path.join(root, 'config.toml');
+    fs.writeFileSync(config, [
+      'model = "personal-model"',
+      'model_provider = "personal"',
+      'model_catalog_json = "/tmp/personal-catalog.json"',
+      '',
+      '[model_providers.personal]',
+      'name = "Personal"',
+      '',
+    ].join('\n'));
+
+    const record = await reconcile('codex', [model('managed-a')], true, undefined, root);
+    const source = fs.readFileSync(config, 'utf8');
+
+    expect(source).toContain('model = "personal-model"');
+    expect(source).toContain('model_provider = "personal"');
+    expect(source).toContain('model_catalog_json = "/tmp/personal-catalog.json"');
+    expect(source).toContain('[model_providers.teamai]');
+    expect(record.files[config]?.codexTopLevel?.owned).toBe(false);
+  });
+
+  it('preserves a model selected from the delivered catalog across a later sync', async () => {
+    const config = path.join(root, 'config.toml');
+    const first = await reconcile('codex', [model('managed-a'), model('managed-b')], true, undefined, root);
+    fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace('model = "managed-a"', 'model = "managed-b"'));
+
+    await reconcile('codex', [model('managed-a'), model('managed-b'), model('managed-c')], true, first, root);
+
+    expect(fs.readFileSync(config, 'utf8')).toContain('model = "managed-b"');
+  });
+
+  it('refuses a user-owned teamai provider without changing either file', async () => {
+    const config = path.join(root, 'config.toml');
+    const source = '[model_providers.teamai]\nname = "Mine"\nbase_url = "https://mine.example/v1"\nwire_api = "responses"\n';
+    fs.writeFileSync(config, source);
+    const { parseCodex, teamaiProviderTable } = await import('../models/codex-config.js');
+
+    expect(teamaiProviderTable(parseCodex(source))).toMatchObject({ name: 'Mine' });
+
+    await expect(reconcile('codex', [model('managed-a')], true, undefined, root)).rejects.toThrow(/teamai did not write/);
+    expect(fs.readFileSync(config, 'utf8')).toBe(source);
+    expect(fs.existsSync(path.join(root, 'teamai-model-catalog.json'))).toBe(false);
+  });
+
+  it('removes its provider and catalog on an empty full snapshot and restores prior top-level settings', async () => {
+    const config = path.join(root, 'config.toml');
+    const original = 'model = "personal-model"\n# keep\n';
+    fs.writeFileSync(config, original);
+    const installed = await reconcile('codex', [model('managed-a')], true, undefined, root);
+
+    const cleared = await reconcile('codex', [], true, installed, root);
+
+    expect(fs.readFileSync(config, 'utf8')).toContain('model = "personal-model"');
+    expect(fs.readFileSync(config, 'utf8')).not.toContain('model_provider');
+    expect(fs.readFileSync(config, 'utf8')).not.toContain('[model_providers.teamai]');
+    expect(fs.existsSync(path.join(root, 'teamai-model-catalog.json'))).toBe(false);
+    expect(cleared.files).toEqual({});
+  });
+
+  it('refuses cleanup after the managed provider was edited, leaving no dangling catalog reference', async () => {
+    const config = path.join(root, 'config.toml');
+    const catalog = path.join(root, 'teamai-model-catalog.json');
+    const installed = await reconcile('codex', [model('managed-a')], true, undefined, root);
+    const source = fs.readFileSync(config, 'utf8').replace('name = "ClawPro"', 'name = "Changed"');
+    const catalogSource = fs.readFileSync(catalog, 'utf8');
+    fs.writeFileSync(config, source);
+
+    await expect(reconcile('codex', [], true, installed, root)).rejects.toThrow(/settings changed/);
+    expect(fs.readFileSync(config, 'utf8')).toBe(source);
+    expect(fs.readFileSync(catalog, 'utf8')).toBe(catalogSource);
+  });
+
+  it('moves an owned provider and catalog to a new Codex root', async () => {
+    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-codex-other-'));
+
+    try {
+      const first = await reconcile('codex', [model('managed-a')], true, undefined, root);
+      const moved = await reconcile('codex', [model('managed-b')], true, first, other);
+
+      expect(fs.existsSync(path.join(root, 'config.toml'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'teamai-model-catalog.json'))).toBe(false);
+      expect(fs.readFileSync(path.join(other, 'config.toml'), 'utf8')).toContain('model = "managed-b"');
+      expect(Object.keys(moved.files)).toEqual([path.join(other, 'config.toml')]);
+    } finally {
+      fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('model delivery transaction', () => {
   it('restores every written file when the record commit fails', async () => {
     const file = path.join(root, 'openclaw.json');
@@ -2117,5 +2409,18 @@ describe('model delivery transaction', () => {
     })).rejects.toThrow(/manifest write failed.*restored/);
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
   });
+
+  it('restores Codex config and catalog when the record commit fails', async () => {
+    const config = path.join(root, 'config.toml');
+    const original = '# keep\n';
+    fs.writeFileSync(config, original);
+
+    await expect(reconcile('codex', [model('managed-a')], true, undefined, root, async () => {
+      throw new Error('manifest write failed');
+    })).rejects.toThrow(/manifest write failed.*restored/);
+    expect(fs.readFileSync(config, 'utf8')).toBe(original);
+    expect(fs.existsSync(path.join(root, 'teamai-model-catalog.json'))).toBe(false);
+  });
+
 });
 });

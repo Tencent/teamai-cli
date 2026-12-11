@@ -16,6 +16,7 @@ import { GitAnswers } from './git-answers.js';
 import { gitFindsNoRepository, linkedWorktreesStamp, repositoryStamp } from './git-discovery.js';
 import { log } from '@teamai/shared/log';
 import { mergeTeamConfig } from './yaml.js';
+import { longPathArgs, longPathConfig } from '@teamai/shared/git-long-path';
 
 /** What simple-git accepts as a custom binary without its unsafe opt-in. */
 const SIMPLE_GIT_SAFE_BINARY = /^([a-z]:)?([a-z0-9/.\\_~-]+)$/i;
@@ -199,20 +200,9 @@ export function gitBlockTimeoutMs(): number {
   return 30_000;
 }
 
-/**
- * Git config that lets a checkout hold a path longer than Windows' `MAX_PATH`.
- * Git reads `core.longpaths` per process, so every command teamai starts
- * carries it: the shared clients as config, and a clone started without
- * simple-git as `-c` arguments ({@link longPathArgs}).
- */
-export function longPathConfig(platform: NodeJS.Platform = process.platform): string[] {
-  return platform === 'win32' ? ['core.longpaths=true'] : [];
-}
-
-/** {@link longPathConfig} as command-line arguments, for a `git` started without simple-git. */
-export function longPathArgs(platform: NodeJS.Platform = process.platform): string[] {
-  return longPathConfig(platform).flatMap((entry) => ['-c', entry]);
-}
+// The implementation lives in @teamai/shared, so a provider package carries it without importing src/. Re-exported
+// here for the app's existing callers.
+export { longPathArgs, longPathConfig };
 
 /**
  * Create a SimpleGit instance for a given base path.

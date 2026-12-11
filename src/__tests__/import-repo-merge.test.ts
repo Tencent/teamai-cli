@@ -246,8 +246,8 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
         vi.mocked(extractCodebase).mockRejectedValueOnce(new Error('write failed'));
         vi.mocked(shallowFetch).mockResolvedValue({ sha: CLONE_SHA });
         const options = { incremental: true, skipEnrich: true };
-        const lastSyncPath = path.join(workdir, 'cache', 'github', 'owner', 'mergetest', 'LAST_SYNC');
-        await fs.ensureDir(path.join(path.dirname(lastSyncPath), '.git'));
+        const lastSyncPath = path.join(workdir, 'cache', 'github', 'owner', 'mergetest', '.git', 'LAST_SYNC');
+        await fs.ensureDir(path.dirname(lastSyncPath));
         await fs.writeFile(lastSyncPath, 'previous-sha\n2024-01-01T00:00:00.000Z\n');
 
         expect((await importFromRepo(options)).outputs).toMatchObject({ exit_code: 1, imported: [{ failed: true }] });
@@ -263,7 +263,7 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
         vi.mocked(shallowFetch).mockResolvedValue({ sha: CLONE_SHA });
         const cacheDir = path.join(workdir, 'cache', 'github', 'owner', 'mergetest');
         await fs.ensureDir(path.join(cacheDir, '.git'));
-        await fs.writeFile(path.join(cacheDir, 'LAST_SYNC'), `${CLONE_SHA}\n2024-01-01T00:00:00.000Z\n`);
+        await fs.writeFile(path.join(cacheDir, '.git', 'LAST_SYNC'), `${CLONE_SHA}\n2024-01-01T00:00:00.000Z\n`);
 
         // Another --output (or team repo) imported this commit; this one has nothing yet.
         await importFromRepo({ incremental: true, skipEnrich: true });
