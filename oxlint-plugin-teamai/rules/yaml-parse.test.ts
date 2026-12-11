@@ -9,6 +9,15 @@ import YAML from 'yaml';
 export const parseYaml = (text: string) => YAML.parse(text, { resolveKnownTags: false });
 `, { filename: 'packages/shared/src/yaml.ts' });
 
+rule.valid('allows a local variable that shadows the YAML import', `
+import YAML from 'yaml';
+export function read(YAML: { parse(text: string): string }) { return YAML.parse('text'); }
+export async function dynamic() {
+  const { default: other } = await import('yaml');
+  return ((other: { parse(text: string): string }) => other.parse('text'))({ parse: text => text });
+}
+`);
+
 rule.valid('allows stringify and document parsing', `
 import YAML, { parseDocument } from 'yaml';
 export const text = YAML.stringify({ a: 1 });
