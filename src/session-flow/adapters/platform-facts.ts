@@ -16,14 +16,17 @@ export const SESSION_PLATFORM_FACTS = {
   codebuddy: BUILT_IN_FACTS.codebuddy.platforms.codebuddy,
   'codebuddy-ide': BUILT_IN_FACTS.codebuddy.platforms['codebuddy-ide'],
   workbuddy: BUILT_IN_FACTS.codebuddy.platforms.workbuddy,
+  workbuddypro: BUILT_IN_FACTS.codebuddy.platforms.workbuddypro,
   cursor: BUILT_IN_FACTS.cursor.platforms.cursor,
   opencode: BUILT_IN_FACTS.opencode.platforms.opencode,
   agy: BUILT_IN_FACTS.agy.platforms.agy,
+  grok: BUILT_IN_FACTS.grok.platforms.grok,
   pi: BUILT_IN_FACTS.pi.platforms.pi,
   omp: BUILT_IN_FACTS.pi.platforms.omp,
   muse: BUILT_IN_FACTS.muse.platforms.muse,
   hermes: BUILT_IN_FACTS.hermes.platforms.hermes,
   copilot: BUILT_IN_FACTS.copilot.platforms.copilot,
+  zcode: BUILT_IN_FACTS.zcode.platforms.zcode,
 } satisfies Record<string, SessionPlatformFacts<ToolId>>;
 
 /** A platform teamai has a session adapter for. */
