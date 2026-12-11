@@ -52,6 +52,16 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
 }
 
 /**
+ * `at`, moved back one unit where the cut there would separate the two halves of one character: a high surrogate half
+ * followed by the low surrogate half it belongs with.
+ */
+function cutBetweenCharacters(text: string, at: number): number {
+  const before = text.charCodeAt(at - 1);
+
+  return before >= 0xd800 && before <= 0xdbff && text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff ? at - 1 : at;
+}
+
+/**
  * The start and the end of a stream: its first `head` code units, and the last `tail` once it outgrew both, a newline
  * between them so the line the cut runs through cannot join another. A reader of JSON lines then finds a tool's first
  * lines (Codex's thread) and its last (the reply), whatever it printed between.
@@ -85,9 +95,18 @@ export function boundedEnds({ head, tail }: { head: number; tail: number }): Bou
 
       const room = head - start.length;
 
-      if (room > 0) start += chunk.slice(0, room);
+      if (room <= 0) {
+        end.push(chunk);
 
-      if (chunk.length > room) end.push(chunk.slice(Math.max(room, 0)));
+        return;
+      }
+
+      // The head keeps whole characters too: a chunk that begins with the two halves of one cannot take only the first.
+      const kept = cutBetweenCharacters(chunk, room);
+
+      start += chunk.slice(0, kept);
+
+      if (kept < chunk.length) end.push(chunk.slice(kept));
     },
     text() {
       return whole ?? `${start}\n${end.text()}`;

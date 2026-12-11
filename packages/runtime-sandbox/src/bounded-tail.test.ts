@@ -81,4 +81,9 @@ describe('the start and the end of a stream', () => {
   it('does not leave a dangling high surrogate when truncating the head', () => {
     expect(endsOf(['abc😀xy', 'z'])).toBe('abc\nxyz');
   });
+
+  it('cuts the head between characters when a later chunk starts one of two units', () => {
+    // The overflow cut leaves one unit of head room; the next chunk begins with the two halves of one character.
+    expect(endsOf(['abc😀', '😀x', '😀z'])).toBe('abc\n😀z');
+  });
 });
