@@ -73,4 +73,12 @@ describe('the start and the end of a stream', () => {
   it('keeps the start and the end of a longer one, a newline where the middle was', () => {
     expect(endsOf(['abc', 'defgh', 'ijk', 'lm'])).toBe('abcd\nklm');
   });
+
+  it('keeps a whole surrogate pair that straddles the head and tail', () => {
+    expect(endsOf(['abc', '😀xy'])).toBe('abc😀xy');
+  });
+
+  it('does not leave a dangling high surrogate when truncating the head', () => {
+    expect(endsOf(['abc😀xy', 'z'])).toBe('abc\nxyz');
+  });
 });

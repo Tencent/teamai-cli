@@ -57,13 +57,32 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
  * lines (Codex's thread) and its last (the reply), whatever it printed between.
  */
 export function boundedEnds({ head, tail }: { head: number; tail: number }): BoundedTail {
+  let whole: string | undefined = '';
   let start = '';
-  let pushed = 0;
   const end = boundedTail(tail);
 
   return {
     push(chunk) {
-      pushed += chunk.length;
+      if (whole !== undefined) {
+        whole += chunk;
+
+        if (whole.length <= head + tail) return;
+
+        start = whole.slice(0, head);
+
+        if (
+          start.charCodeAt(start.length - 1) >= 0xd800 &&
+          start.charCodeAt(start.length - 1) <= 0xdbff
+        ) {
+          start = start.slice(0, -1);
+        }
+
+        end.push(whole.slice(head));
+        whole = undefined;
+
+        return;
+      }
+
       const room = head - start.length;
 
       if (room > 0) start += chunk.slice(0, room);
@@ -71,7 +90,7 @@ export function boundedEnds({ head, tail }: { head: number; tail: number }): Bou
       if (chunk.length > room) end.push(chunk.slice(Math.max(room, 0)));
     },
     text() {
-      return pushed > head + tail ? `${start}\n${end.text()}` : `${start}${end.text()}`;
+      return whole ?? `${start}\n${end.text()}`;
     },
   };
 }
