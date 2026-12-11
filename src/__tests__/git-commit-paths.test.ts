@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { hasCommits, commitPaths } from '../utils/git.js';
+import { hasCommits, commitPaths, discardChanges } from '../utils/git.js';
 
 // Real-git integration tests for the self-mode init-commit helpers.
 // (git.test.ts mocks simple-git globally, so these live in their own file.)
@@ -157,5 +157,27 @@ describe('commitPaths', () => {
     expect(gitOutput(['diff', '--cached', '--binary', '--', unrelated])).toBe(stagedBefore);
     expect(fs.readFileSync(path.join(dir, unrelated), 'utf8')).toBe('unrelated working content\n');
     if (state === 'untracked') expect(gitOutput(['ls-files', '--others', '--exclude-standard']).trim()).toBe(unrelated);
+  });
+});
+
+describe('discardChanges', () => {
+  // A failed `teamai remove` puts back what it changed, from inside a team repo that may be a subdirectory of the member's repo (#2467).
+  it('puts the paths back as HEAD has them, skips a path HEAD lacks, and leaves everything else alone', async () => {
+    const team = path.join(dir, 'team');
+    fs.mkdirSync(path.join(team, 'skills', 'payments', 'pay-check'), { recursive: true });
+    fs.writeFileSync(path.join(team, 'skills', 'payments', 'pay-check', 'SKILL.md'), '# Pay');
+    fs.writeFileSync(path.join(dir, 'app.ts'), 'v1');
+    git(['add', '.']);
+    git(['commit', '-qm', 'init']);
+
+    fs.rmSync(path.join(team, 'skills', 'payments'), { recursive: true });
+    fs.writeFileSync(path.join(team, 'skills', '.removed'), 'pay-check\n');
+    git(['add', '-A', 'team']);
+    fs.writeFileSync(path.join(dir, 'app.ts'), 'v2');
+
+    await discardChanges(team, ['skills/', 'rules/', '.codebuddy-plugin/']);
+
+    expect(gitOutput(['status', '--porcelain'])).toBe(' M app.ts\n');
+    expect(fs.readFileSync(path.join(team, 'skills', 'payments', 'pay-check', 'SKILL.md'), 'utf8')).toBe('# Pay');
   });
 });

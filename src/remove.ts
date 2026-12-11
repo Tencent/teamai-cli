@@ -1,8 +1,9 @@
+import path from 'node:path';
 import { autoDetectInit, loadStateForScope, saveStateForScope } from './config.js';
 import { reconcilePlacementRecords } from './utils/pending-push.js';
 import { deliversEveryNamespace } from './resource-namespaces.js';
 import { assertNotReadOnly } from './read-only.js';
-import { DetachedTeamRepoError, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName } from './utils/git.js';
+import { DetachedTeamRepoError, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName, discardChanges } from './utils/git.js';
 import { createPrWithFallback, filterExistingTopLevelPaths, providerOpensPullRequests } from './push.js';
 import { log, spinner } from '@teamai/shared/log';
 import { getHandler } from './resources/index.js';
@@ -152,11 +153,14 @@ async function removeCore(
   // every namespace (#649 review).
   // MCP servers likewise: one name can be defined in mcp/mcp.yaml and in any
   // mcp/<ns>/mcp.yaml, and `<ns>/<name>` is the one in that namespace.
+  // Skills too, at the root of skills/ and in any namespace, whatever the
+  // member's role (#2467).
   const qualified = (item: { name: string; namespace?: string }): string => (
-    (type === 'agents' || type === 'mcp') && item.namespace ? `${item.namespace}/${item.name}` : item.name
+    (type === 'agents' || type === 'mcp' || type === 'skills') && item.namespace ? `${item.namespace}/${item.name}` : item.name
   );
 
-  const allNames = new Set([...teamItems.map(qualified), ...localItems.map((i) => i.name)]);
+  // A skill the team repo does not hold has no source to remove: its tombstone alone would hide the name from everyone.
+  const allNames = new Set([...teamItems.map(qualified), ...type === 'skills' ? [] : localItems.map((i) => i.name)]);
 
   const found: string[] = [];
   const notFound: string[] = [];
@@ -204,6 +208,32 @@ async function removeCore(
       }
 
       continue;
+    }
+
+    if (type === 'skills' && !name.includes('/')) {
+      // As for MCP: the root's skill when the root has one, else the one namespace that does (#2467).
+      const places = teamItems.filter((item) => item.name === name);
+
+      if (!places.some((item) => item.namespace === undefined) && places.length > 1) {
+        log.error(
+          `Skill "${name}" is not at the root of skills/ but in several namespaces (${places.map((item) => item.relativePath).join(', ')}), `
+          + `and each reaches different members. Name the one to remove, e.g. \`teamai remove skills ${places.map(qualified)[0] ?? name}\`.`,
+        );
+        ambiguous = true;
+        continue;
+      }
+
+      const only = places.length === 1 ? places[0] : undefined;
+
+      if (only?.namespace !== undefined) {
+        log.info(`${name} is ${qualified(only)}`);
+        found.push(qualified(only));
+        continue;
+      }
+
+      const others = places.flatMap((item) => (item.namespace === undefined ? [] : [qualified(item)]));
+
+      if (others.length > 0) log.info(`${name} is the skill at the root of skills/; ${others.join(', ')} stays. Name it to remove it instead.`);
     }
 
     if (type === 'agents' && !name.includes('/')) {
@@ -295,12 +325,32 @@ async function removeCore(
 
   const spin = (await spinner(`Removing ${found.length} ${type}...`)).start();
 
+  // What the removal commits, and so what a failed one puts back: a tombstone
+  // left in the working tree would ride along in the next commit (#2467).
+  const candidateDirs = [`${type}/`, 'rules/', '.codebuddy-plugin/'];
+
+  const discard = async (): Promise<void> => {
+    try {
+      await discardChanges(localConfig.repo.localPath, candidateDirs);
+    } catch (e) {
+      log.warn(
+        `Could not put ${candidateDirs.join(', ')} of the team checkout back (${e instanceof Error ? e.message : String(e)}). `
+        + `Run \`git -C ${localConfig.repo.localPath} status\` and discard what this removal left there before the next one.`,
+      );
+    }
+  };
+
   // Remove all resources
   let totalRemoved = 0;
 
-  for (const name of found) {
-    const removedPaths = await handler.removeItem(name, teamConfig, localConfig);
-    totalRemoved += removedPaths.length;
+  try {
+    for (const name of found) {
+      const removedPaths = await handler.removeItem(name, teamConfig, localConfig);
+      totalRemoved += removedPaths.length;
+    }
+  } catch (e) {
+    await discard();
+    throw e;
   }
 
   // Refresh marketplace.json if skills were removed
@@ -320,6 +370,7 @@ async function removeCore(
   if (totalRemoved === 0) {
     spin.fail('Nothing was removed');
     process.exitCode = 1;
+    await discard();
 
     return;
   }
@@ -334,8 +385,6 @@ async function removeCore(
       : `${found.slice(0, 3).map((n) => `"${n}"`).join(', ')} and ${found.length - 3} more`;
 
     const commitMsg = `[teamai] Remove ${found.length} ${type}: ${nameList} by ${localConfig.username}`;
-
-    const candidateDirs = [`${type}/`, 'rules/', '.codebuddy-plugin/'];
 
     const gitFiles = await filterExistingTopLevelPaths(
       localConfig.repo.localPath,
@@ -374,6 +423,7 @@ async function removeCore(
   } catch (e) {
     spin.fail(`Git push failed: ${e instanceof Error ? e.message : String(e)}`);
     process.exitCode = 1;
+    await discard();
 
     return;
   }
@@ -382,7 +432,8 @@ async function removeCore(
   const state = await loadStateForScope(localConfig);
 
   if (type === 'skills') {
-    state.pushedSkills = state.pushedSkills.filter((s) => !found.includes(s));
+    const removedSkills = new Set(found.map((name) => path.posix.basename(name)));
+    state.pushedSkills = state.pushedSkills.filter((s) => !removedSkills.has(s));
   }
 
   if (type === 'rules') {

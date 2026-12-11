@@ -1563,33 +1563,35 @@ export class SkillsHandler extends ResourceHandler {
   /**
    * Remove a skill from the team repo and all local AI tool directories.
    */
-  async removeItem(name: string, teamConfig: TeamaiConfig, localConfig: LocalConfig): Promise<string[]> {
+  async removeItem(qualifiedName: string, teamConfig: TeamaiConfig, localConfig: LocalConfig): Promise<string[]> {
     const removed: string[] = [];
-    const scopedNamespaces = await resolveSkillNamespaces(localConfig);
+    // Found as the listing finds it, at the root of skills/ or in any namespace, whatever the member's role (#2467):
+    // `<ns>/<name>` in that namespace, a bare name at the root, else in the one namespace that has it.
+    const { skills } = await readTeamSkills(localConfig.repo.localPath);
+    const named = skills.filter((skill) => (skill.namespace === undefined ? skill.name : `${skill.namespace}/${skill.name}`) === qualifiedName);
+    const places = named.length > 0 || qualifiedName.includes('/') ? named : skills.filter((skill) => skill.name === qualifiedName);
 
-    const places = scopedNamespaces.length > 0
-      ? scopedNamespaces.map((namespace) => path.join(localConfig.repo.localPath, 'skills', namespace))
-      : [path.join(localConfig.repo.localPath, 'skills')];
+    if (places.length > 1) {
+      throw new Error(
+        `Skill "${qualifiedName}" is not at the root of skills/ but in several namespaces (${places.map((skill) => skill.relativePath).join(', ')}). `
+        + 'Name the one to remove as <ns>/<name>.',
+      );
+    }
 
-    // The skill's folder, or the one file it is kept as; and every team skill of
-    // the name the listing found, since the tombstone hides them all (#2467).
-    const listed = (await readTeamSkills(localConfig.repo.localPath)).skills.filter((skill) => skill.name === name);
+    const [target] = places;
 
-    const teamDirs = [...new Set([
-      ...places.flatMap((place) => [path.join(place, name), path.join(place, `${name}.md`)]),
-      ...listed.map((skill) => path.resolve(skill.source)),
-    ])];
+    // Nothing to remove from the team repo, so nothing to tombstone either: the tombstone alone would hide a name whose source stays.
+    if (target === undefined) return [];
+    const { name } = target;
+    // Skills are delivered by bare name, so while another place keeps one of this name the tools' copy may be that
+    // one's: it stays for pull to settle, and a tombstone would make every pull delete what it delivers.
+    const nameStays = skills.some((skill) => skill !== target && skill.name === name);
 
     // Only teamai's copy in each tool's skills directory goes (#993): one on
     // this checkout's record, what pull writes today from the team source, or
     // a team version by the history. Judged before the team source is
     // deleted below; the local agent's resource cache has no history.
-    const sources: ResourceItem[] = [];
-
-    for (const teamDir of teamDirs) {
-      if (!await pathExists(teamDir)) continue;
-      sources.push({ name, type: 'skills', sourcePath: teamDir, relativePath: path.relative(localConfig.repo.localPath, teamDir).split(path.sep).join('/') });
-    }
+    const sources: ResourceItem[] = [teamSkillItem(target)];
 
     const record = await (await import('../pull.js')).editDeliveryRecord(localConfig);
     const { previous } = record.ledger;
@@ -1597,7 +1599,7 @@ export class SkillsHandler extends ResourceHandler {
     const owned: { tool: string; skillDir: string; files?: string[]; packagedBase?: string }[] = [];
     const install = installOf(teamConfig, localConfig);
 
-    for (const tool of Object.keys(install.toolPaths)) {
+    for (const tool of nameStays ? [] : Object.keys(install.toolPaths)) {
       const where = await locate(tool, 'skills', install);
 
       // Not ours to write to, so not ours to delete from.
@@ -1648,7 +1650,7 @@ export class SkillsHandler extends ResourceHandler {
     }
 
     // Record tombstone so the resource won't be re-pushed
-    await this.addTombstone(name, localConfig);
+    if (!nameStays) await this.addTombstone(name, localConfig);
 
     for (const { tool, skillDir, files, packagedBase } of owned) {
       // Any file of it the repository tracks keeps the whole directory, named once.
