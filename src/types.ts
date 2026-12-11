@@ -2751,7 +2751,7 @@ export interface SearchIndexEntry {
 }
 
 /** Schema version of the on-disk search-index.json (bump on breaking change). */
-export const SEARCH_INDEX_VERSION = 8;
+export const SEARCH_INDEX_VERSION = 9;
 
 /** Per-file derivation only; votes and selection are recomputed on every build. */
 export interface SearchIndexFileCache {
