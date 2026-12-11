@@ -96,6 +96,7 @@ describe('projectsMembers: inherited member root (#735)', () => {
 
   it('warns about a member file it cannot parse instead of silently omitting it', async () => {
     await fse.writeFile(path.join(cloneDir, 'members', 'broken.yaml'), '{{broken yaml [[[');
+    await fse.writeFile(path.join(cloneDir, 'members', 'empty.yaml'), '');
     await fse.writeFile(
       path.join(cloneDir, 'members', 'carol.yaml'),
       YAML.stringify({ username: 'carol', registeredAt: '2025-01-01T00:00:00.000Z', projects: ['checkout'] }),
@@ -104,6 +105,7 @@ describe('projectsMembers: inherited member root (#735)', () => {
     await projectsMembers('checkout', {});
 
     expect(log.warn).toHaveBeenCalledWith('Invalid member file: broken.yaml');
+    expect(log.warn).toHaveBeenCalledWith('Invalid member file: empty.yaml');
     const allOutput = consoleSpy.mock.calls.map((c) => c[0]).join('\n');
     expect(allOutput).toContain('carol');
   });
