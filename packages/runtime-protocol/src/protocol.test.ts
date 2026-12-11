@@ -13,6 +13,12 @@ describe('a reason a runtime gives in init\'s unavailable', () => {
     expect(fitted.endsWith('…')).toBe(true);
     expect(RuntimeMessageSchema.safeParse({ type: 'init', ok: true, can: {}, unavailable: { claude: fitted } }).success).toBe(true);
   });
+
+  it('does not end with half of an emoji when the cut falls between its halves', () => {
+    const fitted = fitReason(`${'x'.repeat(UNAVAILABLE_REASON_MAX - 2)}😀!`);
+
+    expect(fitted).toBe(`${'x'.repeat(UNAVAILABLE_REASON_MAX - 2)}…`);
+  });
 });
 
 
