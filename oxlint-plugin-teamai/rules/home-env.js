@@ -1,7 +1,7 @@
 
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource, isOneOf } from '../utils.js';
+import { inProductionSource, isOneOf, variableOf } from '../utils.js';
 
 /** The one module that owns raw HOME reads. */
 const HOME_OWNER = 'packages/shared/src/home.ts';
@@ -19,6 +19,10 @@ export default defineRule({
         if (node.object.type !== 'MemberExpression' || node.object.computed) return;
 
         if (node.object.object.type !== 'Identifier' || node.object.object.name !== 'process') return;
+        const binding = variableOf(context.sourceCode, node.object.object, 'process')?.defs[0];
+
+        if (binding && !(binding.type === 'ImportBinding' && binding.parent?.type === 'ImportDeclaration'
+          && (binding.parent.source.value === 'node:process' || binding.parent.source.value === 'process'))) return;
 
         if (node.object.property.type !== 'Identifier' || node.object.property.name !== 'env') return;
 
