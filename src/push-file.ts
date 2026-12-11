@@ -359,7 +359,7 @@ async function placementAt(git: ReturnType<typeof createGit>, { base, prefix, de
     return { kind: 'refused', message: `${teamPath} is not a regular file in the team repo, so it is not pushed. Give the path of a file.`, code: 2 };
   }
 
-  if (suiteDir !== undefined && (await entryAt(`${suiteDir}/suite.yaml`))?.type !== 'blob') {
+  if (suiteDir !== undefined && (await entryAt(`${suiteDir}/suite.yaml`))?.type !== 'blob' && (await entryAt(`${suiteDir}/SUITE.yaml`))?.type !== 'blob') {
     return { kind: 'refused', message: `${suiteDir}/suite.yaml does not exist, so ${teamPath} belongs to no suite. Pick a suite the team repo has under benchmarks/.`, code: 1 };
   }
 
