@@ -286,6 +286,9 @@ variables:
   - key: API_ENDPOINT
     value: https://api.example.com
     description: Team API endpoint
+  - key: CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS
+    value: "1"
+    agents: [claude]
 ```
 
 ```yaml
@@ -314,6 +317,13 @@ A shell gets the team env of the directory it starts in, so several projects ope
 - Where git cannot read the repository (git missing, a broken `.git`, `safe.directory`): nothing.
 
 `injectShellProfile: false` turns this off for that team's scope.
+
+`agents: [claude]` also writes the variable to Claude Code's `settings.json`
+`env` object. This reaches Claude and the MCP servers it starts even when the
+host app did not load your shell. TeamAI preserves a value you already set and
+removes the entry later only while it still matches the value TeamAI wrote.
+An environment variable the host app sets when it launches Claude takes
+precedence over this value.
 
 Limits:
 

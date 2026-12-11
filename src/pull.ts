@@ -4178,6 +4178,17 @@ export async function pull(
     await reconcileAutoCompact(reconcileProject, options);
   }
 
+  // 3.9. Apply opted-in team env to Claude's host settings. It follows the
+  //      same deciding scope as auto-compact; a contended user scope waits for
+  //      the next pull instead of writing env from a clone we could not lock.
+  if (userScope) {
+    if (!contended.has(userScope)) await reconcileClaudeSettingsEnv(userScope, options, teamEnvs);
+  } else if (projectMode && !inheritUserScope) {
+    await reconcileClaudeSettingsEnvPastSkippedUser(reconcileProject, options, teamEnvs);
+  } else {
+    await reconcileClaudeSettingsEnv(reconcileProject, options, teamEnvs);
+  }
+
   // 4. Auto-report usage data to all active scopes. Skill usage lives in each
   //    scope's own file (`<dataHome>/usage.jsonl`, the user scope's
   //    `~/.teamai/user-usage.jsonl`), so each target reports and then
@@ -5122,6 +5133,34 @@ async function reconcileAutoCompactPastSkippedUser(projectConfig: LocalConfig | 
 }
 
 /**
+ * The Claude settings.env step of a workspace pull that skipped the user scope.
+ * Its host settings still follow the user scope when one is set up, so read
+ * that config and its env under the user sync lock. A contended lock defers
+ * the step to the next pull.
+ */
+async function reconcileClaudeSettingsEnvPastSkippedUser(
+  projectConfig: LocalConfig | null,
+  options: GlobalOptions,
+  teamEnvs: Map<LocalConfig, TeamEnv>,
+): Promise<void> {
+  if (options.dryRun) return;
+  const lock = path.join(getTeamaiHomeDir(), SYNC_LOCK_FILENAME);
+
+  if (!(await acquireLock(lock))) {
+    log.debug('[claude-settings-env] skipped: another teamai process holds the user scope\'s sync lock; the next pull retries');
+
+    return;
+  }
+
+  try {
+    // oxlint-disable-next-line teamai/config-load-options -- the function returns before acquiring the lock when options.dryRun is true
+    await reconcileClaudeSettingsEnv((await loadLocalConfigForScope('user')) ?? projectConfig, options, teamEnvs);
+  } finally {
+    await releaseLock(lock);
+  }
+}
+
+/**
  * Apply the auto-compact threshold to every installed tool. The files are all
  * per-machine (each tool's home), so one scope decides: the user scope when
  * there is one, else the project's. What teamai wrote is kept in one
@@ -5166,6 +5205,63 @@ async function reconcileAutoCompact(localConfig: LocalConfig | null, options: Gl
     }
   } catch (e) {
     log.debug(`[autocompact] reconcile failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/**
+ * Apply env.yaml variables that opt into Claude settings.env. The files are
+ * per-machine, so this uses the same deciding scope as auto-compact.
+ */
+async function reconcileClaudeSettingsEnv(
+  localConfig: LocalConfig | null,
+  options: GlobalOptions,
+  teamEnvs: Map<LocalConfig, TeamEnv>,
+): Promise<void> {
+  if (options.dryRun || !localConfig) return;
+
+  try {
+    const teamEnv = await scopeEnv(localConfig, teamEnvs);
+
+    if (
+      !teamEnv ||
+      teamEnv.variables.kind !== 'resolved' ||
+      teamEnv.declarations.kind === 'failed' ||
+      teamEnv.variableValues.kind !== 'resolved'
+    ) {
+      log.debug('[claude-settings-env] skipped: team env did not resolve');
+
+      return;
+    }
+
+    const variables = envShVariables(teamEnv.variables.entries, teamEnv.variableValues.values);
+    const { reconcileClaudeSettingsEnvLocked } = await import('./claude-settings-env-reconcile.js');
+    const changes = await reconcileClaudeSettingsEnvLocked(variables, localConfig);
+
+    if (!changes) {
+      log.debug('[claude-settings-env] skipped: another teamai process holds the record lock; the next pull retries');
+
+      return;
+    }
+
+    for (const change of changes) {
+      if (change.action === 'skipped') log.debug(`[claude-settings-env] ${change.tool}: skipped - ${change.reason}`);
+    }
+
+    if (options.silent) return;
+
+    for (const change of changes.filter((item) => item.action === 'updated')) {
+      log.info(`Claude settings.env updated in ${change.file}: ${change.keys?.join(', ')}. Restart Claude Code to apply.`);
+    }
+
+    for (const change of changes.filter((item) => item.action === 'removed')) {
+      log.info(`Claude settings.env entries removed from ${change.file}: ${change.keys?.join(', ')}.`);
+    }
+
+    for (const change of changes.filter((item) => item.notable)) {
+      log.warn(`Claude settings.env not applied to ${change.file}: ${change.reason}.`);
+    }
+  } catch (e) {
+    log.warn(`Claude settings.env was not applied: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 

@@ -4288,10 +4288,32 @@ async function removeConfirmed(
   const excludesLeft = plan.includeShared ? await withdrawWorkspaceInstructionExcludes(teamConfig, localConfig) : [];
   // The rule folder grants a pull added to a tool's user settings (#1787), for every tool or the one uninstalled.
   const grantsLeft = plan.includeShared || (agentKey && plan.ruleFolderGrantKeepers.length === 0) ? await withdrawRuleFolderGrants(localConfig, teamConfig, plan.includeShared ? null : agentKey) : [];
+  const claudeSettingsEnvLeft: string[] = [];
+
+  if (plan.includeShared) {
+    try {
+      const { claudeSettingsEnvRecordPath, removeClaudeSettingsEnvLocked } = await import('./claude-settings-env-reconcile.js');
+      const removed = await removeClaudeSettingsEnvLocked();
+
+      if (!removed) {
+        claudeSettingsEnvLeft.push(claudeSettingsEnvRecordPath());
+        log.warn('Could not remove Claude settings.env entries: another teamai process holds the ownership record lock.');
+      } else {
+        for (const change of removed.changes) {
+          log.info(`Removed Claude settings.env entries from ${change.file}: ${change.keys?.join(', ')}.`);
+        }
+
+        claudeSettingsEnvLeft.push(...removed.left);
+      }
+    } catch (e) {
+      claudeSettingsEnvLeft.push(path.join(getUserHome(), '.teamai', 'claude-settings-env-managed.json'));
+      log.warn(`Failed to remove Claude settings.env entries: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   const { pendingOpencode, hooksLeft, blocksLeft, filesLeft } = await executeRemoval(plan, heldMcp, {
     hooks: dispatchLeft ? [{ what: `the Codex team-hook dispatchers in ${dispatchLeft}`, tool: 'codex' }] : [],
-    files: [...httpSourceLeft, ...plan.keptUnjudged, ...excludesLeft, ...grantsLeft, ...mcpLeft, ...mcpRemovalFailed],
+    files: [...httpSourceLeft, ...plan.keptUnjudged, ...excludesLeft, ...grantsLeft, ...claudeSettingsEnvLeft, ...mcpLeft, ...mcpRemovalFailed],
     mcpEntries,
   }, codexTrustPolicy(localConfig));
 
