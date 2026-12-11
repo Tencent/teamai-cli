@@ -838,6 +838,17 @@ describe('session migrate batch limit', () => {
   });
 });
 
+describe('session migrate empty source', () => {
+  it('reports not_found for a named id absent from an empty source', async () => {
+    fakeAdapter([]);
+
+    await runSession('migrate', 'gone-1', '-s', 'fakeplat', '-t', 'fakeplat', '--cwd', '/run/dir');
+
+    expect(process.exitCode).toBe(1);
+    expect(errored.join(' ')).toContain('No fakeplat session gone-1');
+  });
+});
+
 describe('session migrate interactive picker', () => {
   /**
    * 预先把答案排进 ask() 的队列。
