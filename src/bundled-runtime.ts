@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { getUserHome } from '@teamai/shared/home';
-import { isOnPath, pathDirs } from '@teamai/shared/lookpath';
+import { findOnPath, isOnPath, pathDirs } from '@teamai/shared/lookpath';
 import { log } from '@teamai/shared/log';
 import { type ToolId } from './tools.js';
 import { descriptorOf, toolOf, type DescriptorOf } from './tool-registry.js';
@@ -129,16 +129,16 @@ function resolveWorkbuddyShell(): string | null {
     _wbShellCache = null;
 
     if (process.platform === 'win32') {
-      const dir = workbuddyVersionDirs('PortableGit')[0];
+      // Newest first, but a version dir whose sh has not been unpacked yet holds
+      // no shell: keep looking past it, as the Node resolver does for its binary.
+      for (const dir of workbuddyVersionDirs('PortableGit')) {
+        const shBin = ['bin', path.join('usr', 'bin')]
+          .map(rel => path.join(dir, rel, 'sh.exe'))
+          .find(file => fs.existsSync(file));
 
-      if (dir) {
-        for (const rel of ['bin', path.join('usr', 'bin')]) {
-          const shBin = path.join(dir, rel, 'sh.exe');
-
-          if (fs.existsSync(shBin)) {
-            _wbShellCache = shBin;
-            break;
-          }
+        if (shBin !== undefined) {
+          _wbShellCache = shBin;
+          break;
         }
       }
     }
@@ -207,6 +207,21 @@ export function findGitBashWindows(
   }
 
   return null;
+}
+
+/** PortableGit has no registry entry. Use the git.exe on the command's PATH to
+ * find Bash in the same install, without selecting WSL's bare bash.exe. */
+export function findPortableGitBashWindows(env: NodeJS.ProcessEnv): string | null {
+  const git = findOnPath('git.exe', { platform: 'win32', delimiter: ';', pathEnv: env.PATH ?? env.Path ?? '' });
+
+  if (!git || !path.isAbsolute(git)) return null;
+  const dir = path.dirname(git);
+
+  if (!['cmd', 'bin'].includes(path.basename(dir).toLowerCase())) return null;
+  const root = path.dirname(dir);
+  const bash = path.join(root, 'bin', 'bash.exe');
+
+  return fs.existsSync(path.join(root, 'cmd', 'git.exe')) && fs.existsSync(bash) ? bash : null;
 }
 
 /**

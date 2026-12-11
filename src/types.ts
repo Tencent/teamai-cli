@@ -767,6 +767,17 @@ export const DEFAULT_TOOL_PATHS = {
     mcpProject: '.agents/plugins/teamai/mcp_config.json',
     userScope: { skills: '.gemini/config/skills', rules: '.gemini/config/rules', agents: '.gemini/config/agents' },
   },
+  // Grok reads user files from ~/.grok and project files from <root>/.grok.
+  // MCP servers share config.toml with the rest of the tool's settings.
+  grok: {
+    skills: '.grok/skills',
+    rules: '.grok/rules',
+    agents: '.grok/agents',
+    settings: '.grok/hooks/teamai.json',
+    mcp: '.grok/config.toml',
+    mcpProject: '.grok/config.toml',
+    userScope: { skills: '.grok/skills', rules: '.grok/rules', agents: '.grok/agents', settings: '.grok/hooks/teamai.json' },
+  },
 } satisfies Record<ToolId, z.infer<typeof ToolPathsSchema>>;
 
 export const TeamaiConfigBaseSchema = z.object({

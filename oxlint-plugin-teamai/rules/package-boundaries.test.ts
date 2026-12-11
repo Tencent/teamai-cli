@@ -149,6 +149,9 @@ rule.invalid('rejects src/ importing a runtime package whose name only starts li
 
 rule.valid('allows src/ importing a package that is not a runtime', `import { definition } from '@teamai/tool-core/definition';`, inWorkspace('src/tools.ts'));
 
+// #1722: the app's provider registry still lives in src/providers/ while providers move one package at a time.
+rule.valid('allows the provider registry side importing a moved provider package', `import { provider } from '@teamai/provider-git';`, inWorkspace('src/providers/registry.ts'));
+
 rule.valid('allows src/ importing src/', `import { locate } from './locate.js';`, inWorkspace('src/tools.ts'));
 
 rule.valid('leaves a checkout without workspaces alone', `import { locate } from '../../../src/locate.js';`, { filename: 'packages/tool-core/src/sessions.ts' });
