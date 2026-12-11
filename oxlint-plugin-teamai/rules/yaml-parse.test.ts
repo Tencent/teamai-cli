@@ -42,6 +42,11 @@ export const team = YAML.parse('team: lab');
   expect(output).toContain('parseYaml()');
 });
 
+rule.invalid('rejects computed access to the library parse', `
+import YAML from 'yaml';
+export const team = YAML['parse']('team: lab');
+`);
+
 rule.invalid('rejects the parse named import', `
 import { parse as parseYamlText } from 'yaml';
 export const team = parseYamlText('team: lab');
