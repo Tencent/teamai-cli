@@ -14,8 +14,13 @@ vi.mock('cross-spawn', () => ({
   default: { sync: (...args: unknown[]) => crossSpawnSync(...args) },
 }));
 
+// Same reason as cnb-login-host.test.ts: the real module spreads back in so the
+// Windows exec path keeps isBareCommandName, which onChildPath reads when it
+// checks whether the resolved path is a bare name. A resolveCliPath-only stub
+// fails every case below on Windows, where Linux CI never calls onChildPath.
 const resolveCliPathMock = vi.fn<(...args: unknown[]) => string | null>(() => RESOLVED_CNB);
-vi.mock('@teamai/shared/cli-path', () => ({
+vi.mock('@teamai/shared/cli-path', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@teamai/shared/cli-path')>()),
   resolveCliPath: (...args: unknown[]) => resolveCliPathMock(...args),
 }));
 
