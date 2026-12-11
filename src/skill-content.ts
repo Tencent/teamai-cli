@@ -521,6 +521,13 @@ export async function skillGet(names: string[], options: SkillGetOptions = {}): 
     requested.push(name);
   }
 
+  if (options.all && requested.length > 0) {
+    diagnostic(`--all prints every skill. Drop the name(s): ${requested.join(', ')}`);
+    process.exitCode = 1;
+
+    return;
+  }
+
   const targets: PackagedSkill[] = [];
 
   if (options.all) {

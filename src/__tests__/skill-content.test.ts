@@ -277,6 +277,14 @@ describe('teamai skill get / path against the shipped package', () => {
     expect(stdout).toBe(expected);
   });
 
+  it('refuses a name together with --all instead of silently dropping the name', async () => {
+    await skillGet(['core'], { all: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toContain('--all prints every skill. Drop the name(s): core');
+  });
+
   it('prints the packaged directory of the named skill', async () => {
     const [first] = await listServableSkills();
     await skillPath(first.name);
