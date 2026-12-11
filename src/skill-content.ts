@@ -21,7 +21,7 @@ import type { TeamaiInit } from './config.js';
 //
 //  Output discipline, mirrored from agent-browser: skill content
 //  goes to stdout untouched, every diagnostic goes to stderr, so a
-//  piped `teamai skill get <name> > SKILL.md` stays byte-exact.
+//  piped `teamai skill get <name> > SKILL.md` contains only rendered content.
 //  log.warn()/log.info() write to stdout outside hook mode, so this
 //  module writes its diagnostics with console.error directly.
 //
@@ -219,14 +219,6 @@ export async function contributeHintAllowed(cwd?: string): Promise<boolean> {
     : false;
 }
 
-/** What makes this skill unusable right now, or null. */
-async function blockReason(name: string, team?: TeamDetection): Promise<SkillBlock | null> {
-  if (!RECALL_DEPENDENT_SKILLS.has(name)) return null;
-
-  // `skill get` / `skill path` only read; the Stop hook asks shareGate without options (#893).
-  return (team ? await gateFor(team) : await shareGate(undefined, { dryRun: true })).block;
-}
-
 /** A skill directory that ships inside the npm package. */
 export interface PackagedSkill {
   name: string;
@@ -234,6 +226,7 @@ export interface PackagedSkill {
   dir: string;
   /** True when this copy is the unit deployed into agent skills directories. */
   deployed: boolean;
+  shareLanguage?: TeamaiInit['teamConfig']['language'];
 }
 
 /** The two packaged roots: deployable units and CLI-served content. */
@@ -337,11 +330,15 @@ export async function resolveServableSkill(
   const skill = await resolvePackagedSkill(name, roots);
 
   if (!skill) return { kind: 'not-found', name };
-  const block = await blockReason(skill.name, team);
 
-  if (block) return { kind: 'blocked', name: skill.name, ...block };
+  if (!RECALL_DEPENDENT_SKILLS.has(skill.name)) return { kind: 'found', skill };
 
-  return { kind: 'found', skill };
+  // Skill commands only read config. The Stop hook asks shareGate without options (#893).
+  const gate = team ? await gateFor(team) : await shareGate(undefined, { dryRun: true });
+
+  if (gate.block) return { kind: 'blocked', name: skill.name, ...gate.block };
+
+  return { kind: 'found', skill: { ...skill, shareLanguage: gate.config?.teamConfig.language } };
 }
 
 /** The short note `skill list` prints beside a blocked skill, per reason. */
@@ -445,6 +442,10 @@ export async function renderSkill(skill: PackagedSkill, options: { full?: boolea
   const resolve = (text: string): string => text.split(SKILL_DIR_PLACEHOLDER).join(skill.dir);
 
   let out = withTrailingNewline(resolve(await readRegularFile(path.join(skill.dir, SKILL_MD), 'utf8')));
+
+  if (skill.name === 'share') {
+    out = out.replace('{SHARE_LANGUAGE}', skill.shareLanguage === 'en' ? 'English' : 'Simplified Chinese');
+  }
 
   if (options.full) {
     for (const file of await collectSupplementaryFiles(skill.dir)) {
@@ -620,6 +621,7 @@ interface SkillCatalogEntryFields {
   name: string;
   description: string;
   deployed: boolean;
+  shareLanguage?: TeamaiInit['teamConfig']['language'];
 }
 
 /**

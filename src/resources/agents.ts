@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import matter from 'gray-matter';
+import { parseMatter } from '../utils/frontmatter.js';
 import { z } from 'zod';
 import { FOLDER_MARKERS, holdsMarker } from '../folder-markers.js';
 import { AgentFolders } from './agent-folders.js';
@@ -1949,7 +1949,7 @@ export async function updateJoycodeAgentIndex(
   if (change.kind === 'upsert') {
     let frontmatter: z.infer<typeof JoycodeAgentFrontmatterSchema> = {};
 
-    try { frontmatter = JoycodeAgentFrontmatterSchema.parse(matter(change.content).data); } catch { /* the rendered file is still indexed by filename */ }
+    try { frontmatter = JoycodeAgentFrontmatterSchema.parse(parseMatter(change.content).data); } catch { /* the rendered file is still indexed by filename */ }
 
     const name = frontmatter.name?.trim() ? frontmatter.name : path.basename(change.file, '.md');
 
@@ -2631,7 +2631,7 @@ function warnLegacyAlias(item: ResourceItem, content: string, aliases: ModelAlia
   let model: string | undefined;
 
   try {
-    model = z.string().optional().catch(undefined).parse(matter(content).data['model']);
+    model = z.string().optional().catch(undefined).parse(parseMatter(content).data['model']);
   } catch {
     return;
   }

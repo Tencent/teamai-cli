@@ -66,12 +66,22 @@ export interface HandlerRegistration {
  * ~max(handler timeouts) + node startup/exit, which must stay well under 10s. A
  * unified <5s cap guarantees that with margin. Healthy endpoints answer in well
  * under a second, so this is invisible in normal use; it only bounds the worst
- * case (slow/unreachable endpoint). Any network side-effect truncated here (e.g.
- * a large first-time resource sync) is completed later by the background
- * (detached) pass, which is not awaited by the host. The vote push runs there
- * from the start (votes-push): the exit after a timeout here cuts a git push.
+ * case (slow/unreachable endpoint). A prompt-submit install that would run past
+ * this cap is applied after the hook returns. Session-start installs inline, so
+ * its local-agent handler keeps a longer budget (still under the host's ~10s
+ * kill) and the files are on disk when the session reads them. The vote push
+ * runs in the detached pass from the start (votes-push): the exit after a
+ * timeout here cuts a git push.
  */
 const FOREGROUND_HOOK_TIMEOUT_MS = 4_500;
+
+/**
+ * Session-start local-agent budget: report, sync, and the current workspace's
+ * installs, in this process. Above the shared 4.5s cap so one workspace's
+ * download is not cut off, and below the 9s session-start hard exit in
+ * index.ts, which itself stays under the host's ~10s kill.
+ */
+const SESSION_START_LOCAL_AGENT_TIMEOUT_MS = 8_000;
 
 /**
  * The TodoWrite hint keeps the budget its own 3s entry gave it until #1788,
@@ -83,7 +93,8 @@ const TODOWRITE_HINT_TIMEOUT_MS = 2_500;
 /**
  * Background (detached) local-agent HTTP report/sync. Detached runs are not
  * awaited by the host, so they keep a full budget to complete real work such as
- * resource downloads. Foreground local-agent runs use FOREGROUND_HOOK_TIMEOUT_MS.
+ * resource downloads. Prompt-submit local-agent runs use FOREGROUND_HOOK_TIMEOUT_MS.
+ * Session-start uses SESSION_START_LOCAL_AGENT_TIMEOUT_MS so its install finishes inline.
  */
 const LOCAL_AGENT_TIMEOUT_MS = 15_000;
 
@@ -1366,7 +1377,7 @@ export function buildHandlerRegistry(): HandlerRegistration[] {
     { event: 'session-start', matcher: '*', handler: mrHintStashHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, background: true, gitOnly: true, requiresConfig: true },
     { event: 'session-start', matcher: '*', handler: packageHintHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, requiresConfig: true },
     { event: 'session-start', matcher: '*', handler: teamEnvHintHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, requiresConfig: true },
-    { event: 'session-start', matcher: '*', handler: localAgentHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS },
+    { event: 'session-start', matcher: '*', handler: localAgentHandler, timeoutMs: SESSION_START_LOCAL_AGENT_TIMEOUT_MS },
     // Asked for by the Pi and OMP extensions and the Hermes plugin, which add the result to the prompt.
     { event: 'instructions', matcher: '*', handler: instructionsHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS, requiresConfig: true },
     { event: 'instructions', matcher: '*', handler: localAgentInstructionsHandler, timeoutMs: FOREGROUND_HOOK_TIMEOUT_MS },

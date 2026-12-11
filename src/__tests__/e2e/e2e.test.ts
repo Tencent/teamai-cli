@@ -480,20 +480,12 @@ describe('remote commands', () => {
     },
   );
 
-  // source add + list + remove roundtrip against a public, stable repo.
-  // We use anthropics/skills because:
-  //   - public (no token needed, ~3.5MB clone)
-  //   - permanent (Anthropic-owned, won't disappear)
-  //   - matches the source semantic ("Agent Skills" repo)
-  // Changes only the local working tree of the fixture team-repo
-  // (sourceAdd writes teamai.yaml without committing); the CI cleanup
-  // step (git reset --hard on failure) backs us up either way. We also
-  // explicitly source-remove at the end so the fixture stays clean.
+  // Source changes stay in the sandbox checkout; Vitest retries reuse it.
   it.skipIf(!CAN_RUN_REMOTE)(
     'teamai source add + list + remove — roundtrip on a public repo',
     async () => {
       const PUBLIC_SOURCE = 'https://github.com/anthropics/skills.git';
-      const SOURCE_NAME = 'skills'; // deriveSourceName → repo name
+      const SOURCE_NAME = 'anthropics'; // The default name is the repository owner.
 
       // Pre-clean: in case a previous failed run left it behind.
       await runCLI(['source', 'remove', SOURCE_NAME]);
@@ -514,21 +506,18 @@ describe('remote commands', () => {
         throw new Error(`source add failed unexpectedly:\n${add.output}`);
       }
 
-      expect(add.output).toContain(SOURCE_NAME);
+      expect(add.output).toContain(`Added source "${SOURCE_NAME}"`);
 
       const list = await runCLI(['source', 'list']);
       expect(list.code).toBe(0);
-      expect(list.output).toContain(SOURCE_NAME);
+      expect(list.output).toContain(PUBLIC_SOURCE);
 
       const remove = await runCLI(['source', 'remove', SOURCE_NAME]);
-      expect(remove.code).toBe(0);
+      expect(remove.code, remove.output).toBe(0);
 
-      // Verify gone after remove
       const listAfter = await runCLI(['source', 'list']);
       expect(listAfter.code).toBe(0);
-      // Note: listAfter may still contain "skills" if it's a substring of
-      // other output (e.g. directory hints), so we don't strictly assert
-      // absence — the remove exit code already confirms it.
+      expect(listAfter.output).not.toContain(PUBLIC_SOURCE);
     },
     // Includes a real GitHub clone (~3.5MB) — bump from default 60s.
     90_000,
