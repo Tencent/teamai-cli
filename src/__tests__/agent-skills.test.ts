@@ -125,6 +125,9 @@ describe('truncate', () => {
   it('appends ellipsis when over limit', () => {
     expect(truncate('hello world this is long', 10)).toBe('hello w...');
   });
+  it('does not end with half of an emoji', () => {
+    expect(truncate('😀'.repeat(11), 10)).toBe('😀😀😀...');
+  });
 });
 
 describe('classifySkill', () => {
