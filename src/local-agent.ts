@@ -2218,7 +2218,7 @@ async function askViaTty(prompt: string): Promise<string | null> {
   return askQuestion(prompt, '');
 }
 
-async function promptForProjectBinding(
+export async function promptForProjectBinding(
   workspacePath: string,
   projects: LocalAgentProject[],
 ): Promise<LocalAgentProject | null> {
@@ -2253,7 +2253,13 @@ async function promptForProjectBinding(
   const selection = await askViaTty(`Select a project number (1-${projects.length}, 0 to skip): `);
 
   if (selection === null || selection === '0') return null;
-  const index = selection ? Number.parseInt(selection, 10) : 0;
+  // A project number is a complete decimal, so `1junk`, `1.5` and `1e0` must not
+  // bind the workspace to project 1. Reject anything but digits.
+
+  const trimmed = selection.trim();
+
+  if (!/^\d+$/.test(trimmed)) return null;
+  const index = Number.parseInt(trimmed, 10);
 
   if (Number.isNaN(index) || index < 1 || index > projects.length) return null;
 
