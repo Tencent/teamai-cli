@@ -85,9 +85,13 @@ function buildFilename(title: string, n?: number): string {
 
 /** The file an item is written as: its frontmatter, with the `type:` that routes it, and its summary. */
 function buildMarkdown(item: Classified): string {
-  const tagsYaml = item.tags.length > 0 ? `[${item.tags.map((t) => `"${t}"`).join(', ')}]` : '[]';
+  // A double-quoted YAML scalar: JSON.stringify quotes `"` and `\` and folds a
+  // newline into its `\n` escape, so a title or tag an AI reply, a file name or a
+  // review note carried does not break the frontmatter block every reader parses.
+  const yamlScalar = (value: string): string => JSON.stringify(value);
+  const tagsYaml = item.tags.length > 0 ? `[${item.tags.map((t) => yamlScalar(t)).join(', ')}]` : '[]';
 
-  return ['---', `title: "${item.title}"`, `type: ${item.type}`, 'author: import', `date: ${todayStr()}`, `tags: ${tagsYaml}`, '---', '', item.summary, ''].join('\n');
+  return ['---', `title: ${yamlScalar(item.title)}`, `type: ${item.type}`, 'author: import', `date: ${todayStr()}`, `tags: ${tagsYaml}`, '---', '', item.summary, ''].join('\n');
 }
 
 /** The directory of the team repo an item of `type` lands in. */
