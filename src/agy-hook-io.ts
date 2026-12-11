@@ -46,6 +46,13 @@ const AgentToolListSchema = z.union([
 ]).catch([]);
 
 /**
+ * Legacy agy tool aliases accepted in incoming hook payloads (`CLAUDE_TOOL`)
+ * but omitted when rendering agent frontmatter: agy resolves `view_file` to
+ * `read_file`, so emitting both triggers a tool name conflict at startup.
+ */
+const LEGACY_AGY_TOOL_ALIASES = new Set(['view_file']);
+
+/**
  * agy's names for the Claude Code tools an agent lists, each once, in order; a
  * tool agy has none for is left out. A list arrives as YAML wrote it: an array,
  * or one comma-separated string (`tools: Bash, Read`).
@@ -53,7 +60,11 @@ const AgentToolListSchema = z.union([
 export function agyToolsFor(claudeTools: JsonValue | undefined): string[] {
   const names = AgentToolListSchema.parse(claudeTools);
 
-  const agy = names.flatMap((name) => [...CLAUDE_TOOL].flatMap(([tool, claude]) => (claude === name ? [tool] : [])));
+  const agy = names.flatMap((name) =>
+    [...CLAUDE_TOOL].flatMap(([tool, claude]) =>
+      claude === name && !LEGACY_AGY_TOOL_ALIASES.has(tool) ? [tool] : [],
+    ),
+  );
 
   return [...new Set(agy)];
 }
