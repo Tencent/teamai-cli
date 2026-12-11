@@ -71,6 +71,10 @@ The most common defect is a change that works on the path you tested and is miss
 
 ## Testing before a PR
 
+Identify the host OS before choosing a test command. On Windows, start with `npm run test:windows`: it runs the same unit-test subset as Windows CI, not the full suite. Run any relevant Windows E2E files separately with `npm run test:e2e -- <test-file>`. On Linux and macOS, use `npm test` for the full unit suite; a Windows subset run does not replace it.
+
+When a test fails, distinguish a product bug from a broken fixture or a host environment problem. Rerun the smallest failing case and check its prerequisites before changing code or claiming a regression.
+
 Import boundaries, banned APIs, and required helper calls belong in `oxlint-plugin-teamai`, with fixtures using `ruleHarness`. Do not scan source with `fs` or `web-tree-sitter` in `src/__tests__/`, or repeat helper wiring checks in per-command E2E files. For example, `teamai/remove-delivered` rejects bare deletion at pull call sites; `delivered-copies.test.ts` checks the helper's file and ledger behavior.
 
 Documentation checks run in `npm run lint`.

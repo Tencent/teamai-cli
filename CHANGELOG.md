@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file. See [standa
 
 ## [Unreleased]
 
+- Stop `teamai init` from replacing a present, invalid `teamai.yaml` with the default team skeleton. Empty or missing config files still follow the existing initialization path, and refusal cleanup preserves pre-existing project data ([#1881](https://github.com/Tencent/teamai-cli/issues/1881)).
 - Use `teamai uninstall --keep-shared-hooks` from a workspace if a pre-partition install (with its own `.teamai/config.yaml`) still needs the machine-wide hooks. Such installs are not registered in the partition directory, so uninstall cannot discover them automatically ([#1825](https://github.com/Tencent/teamai-cli/issues/1825)).
 
 ### ✨ Features
