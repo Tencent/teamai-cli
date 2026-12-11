@@ -27,6 +27,8 @@ teamai push --role pm
 
 Shared-root skills keep the existing tag-subscription delivery rules when roles or projects filter skills. `--shared` selects the publishing location.
 
+`teamai remove skills <name>` removes the skill wherever it is in the team repo, whatever your role: the one at the shared root, else the one namespace that has it. When several namespaces have that name and the root does not, it removes nothing and asks for `<ns>/<name>`. A name the team repo does not have fails and changes nothing.
+
 A skill that is only its instructions can be one file in the team repo: `skills/<name>.md`, or `skills/<ns>/<name>.md`. Pull delivers it to each tool as `<name>/SKILL.md`, as it would a folder holding only `SKILL.md`.
 
 - A `.md` file directly in `skills/` or in a namespace is a skill when its frontmatter has a `description`. Any other file there, such as `README.md` or your notes, stays notes and reaches no one.

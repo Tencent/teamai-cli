@@ -27,6 +27,8 @@ teamai push --role pm
 
 角色或项目过滤 skill 时，共享根目录的 skill 仍按原有 tags 订阅规则交付。`--shared` 选择的是发布位置。
 
+`teamai remove skills <name>` 删除团队仓库里这个 skill，不管它在哪、你是什么角色：共享根目录有就删根目录的，否则删唯一有它的命名空间里的。多个命名空间都有这个名字而根目录没有时，什么也不删，并请你写成 `<ns>/<name>`。团队仓库里没有的名字会失败，不做任何改动。
+
 只有说明的 skill 可以在团队仓库里只是一个文件：`skills/<name>.md` 或 `skills/<ns>/<name>.md`。pull 把它交付给每个工具，成为 `<name>/SKILL.md`，和只含 `SKILL.md` 的目录一样。
 
 - `skills/` 或某个命名空间下直接放的 `.md` 文件，只有 frontmatter 里有 `description` 时才是 skill。那里的其他文件，例如 `README.md` 或你的笔记，仍然只是笔记，不会交付给任何人。

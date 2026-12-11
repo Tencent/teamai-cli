@@ -2179,6 +2179,17 @@ export async function resetToCleanMaster(git: SimpleGit, localPath: string): Pro
   }
 }
 
+/** Put `paths` (relative to `localPath`) back as HEAD has them: staged, unstaged and untracked changes under them go. */
+export async function discardChanges(localPath: string, paths: readonly string[]): Promise<void> {
+  const git = createGit(localPath);
+  await git.reset(['-q', 'HEAD', '--', ...paths]);
+  // checkout refuses a pathspec HEAD does not hold.
+  const held = (await git.raw(['ls-tree', '--name-only', 'HEAD', '--', ...paths.map((p) => p.replace(/\/$/, ''))])).split('\n').filter(Boolean);
+
+  if (held.length > 0) await git.checkout(['HEAD', '--', ...held]);
+  await git.clean('f', ['-d', '--', ...paths]);
+}
+
 /** The git blob id of a working-tree file, as `git hash-object` reports it; null if unreadable. */
 export async function hashObject(repoPath: string, filePath: string): Promise<string | null> {
   try {
