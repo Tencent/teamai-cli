@@ -185,9 +185,7 @@ async function walk(directory: string, results: string[], includeTests: boolean)
 }
 
 export function isCodeFile(filePath: string): boolean {
-  return [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".java", ".swift", ".scala", ".json", ".yaml", ".yml", ".toml", ".sql", ".conf", ".ini"].includes(
-    path.extname(filePath).toLowerCase()
-  );
+  return LANGUAGE_BY_EXTENSION.has(path.extname(filePath).toLowerCase());
 }
 
 function isTestPath(filePath: string): boolean {
@@ -196,6 +194,7 @@ function isTestPath(filePath: string): boolean {
 
 const LANGUAGE_BY_EXTENSION = new Map<string, string>([
   [".ts", "typescript"], [".tsx", "typescript"], [".js", "javascript"], [".jsx", "javascript"],
+  [".mjs", "javascript"], [".cjs", "javascript"],
   [".py", "python"], [".go", "go"], [".rs", "rust"], [".java", "java"], [".swift", "swift"], [".scala", "scala"],
   [".json", "json"], [".yaml", "yaml"], [".yml", "yaml"],
   [".toml", "toml"], [".sql", "sql"], [".conf", "toml"], [".ini", "toml"],
@@ -205,6 +204,11 @@ function languageFor(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
 
   return LANGUAGE_BY_EXTENSION.get(ext) ?? "text";
+}
+
+/** Unchanged bytes still need extraction when the previous scan used a different language. */
+export function hasOutdatedLanguages(manifest: SourceManifest): boolean {
+  return manifest.files?.some(file => file?.language !== undefined && file.language !== languageFor(file.relativePath)) ?? false;
 }
 
 export async function gitCommit(root: string): Promise<string | undefined> {

@@ -31,7 +31,7 @@ import {
 } from './wiki-engine/adapters/index.js';
 import type { CodeFact, InterfaceInventory, CallChain } from './wiki-engine/adapters/index.js';
 import type { CodeCollectedFile, SourceManifest } from './wiki-engine/code-knowledge/code-collector.js';
-import { CODE_COLLECTION_VERSION, SourceManifestSchema, gitCommit, isWorkingTreeClean } from './wiki-engine/code-knowledge/code-collector.js';
+import { CODE_COLLECTION_VERSION, SourceManifestSchema, gitCommit, hasOutdatedLanguages, isWorkingTreeClean } from './wiki-engine/code-knowledge/code-collector.js';
 import type { ExtractorContext } from './wiki-engine/code-knowledge/extractors/index.js';
 import { SCALA_DECL_PREFIX, SCALA_WILDCARD_PREFIX } from './wiki-engine/code-knowledge/extractors/index.js';
 import { isMetadataRelation } from './wiki-engine/code-knowledge/code-extractors.js';
@@ -841,7 +841,8 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
   // and a subdirectory extraction never share a baseline, and the git diff
   // helper scopes repository-root-relative paths into the subdirectory (#1502).
   const incrementalBaselineMatches = rootMatchesSource
-    && (!projectManifest || projectMatchesSource);
+    && (!projectManifest || projectMatchesSource)
+    && !hasOutdatedLanguages(projectManifest ?? rootManifest);
 
   const incrementalManifestPath = projectMatchesSource ? projectManifestPath : manifestPath;
   const provenanceManifest = projectMatchesSource ? projectManifest : rootMatchesSource ? rootManifest : null;

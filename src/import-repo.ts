@@ -15,7 +15,7 @@ import { touchCacheEntry } from './utils/cache-index.js';
 import { log } from '@teamai/shared/log';
 import { hasFrontmatter, stripFrontmatter } from './utils/frontmatter.js';
 import { resolveTeamwiki } from './utils/teamwiki-root.js';
-import { SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
+import { hasOutdatedLanguages, SourceManifestSchema } from './wiki-engine/code-knowledge/code-collector.js';
 import { JsonObjectSchema } from '@teamai/shared/json';
 import { readRegularFile } from '@teamai/shared/regular-file';
 
@@ -260,7 +260,7 @@ async function publishedHead(evidenceDest: string | undefined): Promise<string |
         .then((text) => SourceManifestSchema.safeParse(JSON.parse(text)).data)
         .catch(() => undefined);
 
-    return manifest?.cleanCheckout ? manifest.headSha : undefined;
+    return manifest?.cleanCheckout && !hasOutdatedLanguages(manifest) ? manifest.headSha : undefined;
 }
 
 /**

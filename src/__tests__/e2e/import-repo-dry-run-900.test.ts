@@ -283,6 +283,17 @@ describe('import --from-repo --dry-run (#900 C3)', () => {
     expect(result.output).not.toContain('so an incremental run would skip it');
   });
 
+  it('does not skip a cached commit whose JavaScript modules were collected as text', async () => {
+    seedCache(head);
+    const manifest = path.join(teamRepo, 'teamwiki', 'evidence', 'code', 'git__acme__widget', 'source-manifest.json');
+    fs.writeFileSync(manifest, JSON.stringify({
+      project: 'git__acme__widget', headSha: head, files: [{ relativePath: 'entry.mjs', language: 'text', sha256: 'old' }],
+    }));
+    const result = await dryRun(['import', '--from-repo', URL, '--incremental']);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).not.toContain('so an incremental run would skip it');
+  });
+
   it('selects a remote repo before lower-priority unsafe sources', async () => {
     const result = await dryRun(['import', '--from-repo', URL, '--from-iwiki', 'page', '--from-claude']);
     expect(result.code, result.output).toBe(0);

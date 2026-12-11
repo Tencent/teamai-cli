@@ -65,6 +65,33 @@ describe('importCodebase: the extraction every import source shares', () => {
     expect((await fs.readJson(path.join(evidence, 'source-manifest.json'))).project).toBe('github__acme__svc');
   });
 
+  it('extracts JavaScript modules even when a previous import recorded them as text', async () => {
+    const repo = await makeRepo(root, 'svc', 'export const main = 1;\n');
+    await fs.writeFile(path.join(repo, 'entry.mjs'), 'export function runModule() {}\n');
+    await fs.writeFile(path.join(repo, 'config.cjs'), 'module.exports = process.env.APP_PORT;\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'add JavaScript modules');
+    const slug = 'github__acme__svc';
+    await run(repo, slug);
+    const evidence = path.join(wikiRoot, 'evidence', 'code', slug);
+    const manifestPath = path.join(evidence, 'source-manifest.json');
+    const manifest = await fs.readJson(manifestPath);
+    for (const file of manifest.files) {
+      if (file.relativePath.endsWith('.mjs') || file.relativePath.endsWith('.cjs')) file.language = 'text';
+    }
+    await fs.writeJson(manifestPath, manifest);
+
+    expect(await run(repo, slug, true)).toBe(true);
+    expect((await fs.readJson(manifestPath)).files).toEqual(expect.arrayContaining([
+      expect.objectContaining({ relativePath: 'entry.mjs', language: 'javascript' }),
+      expect.objectContaining({ relativePath: 'config.cjs', language: 'javascript' }),
+    ]));
+    const facts = await fs.readFile(path.join(evidence, '.indices', 'facts-cache.json'), 'utf8');
+    expect(facts).toContain('runModule');
+    expect(facts).toContain('process.env.APP_PORT');
+    expect(await run(repo, slug, true)).toBe(false);
+  });
+
   it('never drops published pages on an incremental run that changes no source file', async () => {
     const repo = await makeRepo(root, 'svc', 'export function greet() { return "hi"; }\n');
     await run(repo, 'github__acme__svc');
