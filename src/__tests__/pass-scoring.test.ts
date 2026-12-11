@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +17,7 @@ import type { LocalConfig } from '../types.js';
 import { knownSecrets, resolveWorkflowEnv } from '../env-resolution.js';
 import { scoresDir } from '../scorers/home.js';
 import { PassScoring } from '../scorers/pass-scoring.js';
+import { Subject } from '../scorers/subject.js';
 import { leaseNext, reportAttempt, startRun } from '../workflow/engine.js';
 import { inProcessClient } from '../workflow/protocol.js';
 import { cancelRun } from '../workflow/run-controls.js';
@@ -151,6 +154,67 @@ describe('PassScoring.start', () => {
       fs.chmodSync(started, 0o700);
     }
     expect(await scoreRuns(config)).toEqual([]);
+  });
+});
+
+/** The start key of the one pass of `runId`: `startKey` of pass-scoring.ts, as a test can name it. */
+function startKeyOf(config: LocalConfig, runId: string): string {
+  const subject = { runId, step: 'review', pass: 1 };
+  const hash = createHash('sha256').update(Subject.format({ kind: 'run', subject })).digest('hex').slice(0, 32);
+
+  return path.join(scoresDir(config), 'started', runId, hash);
+}
+
+describe('a start that does not come back', () => {
+  it('leaves the pass to a later drain when the start throws, rather than failing the report that settled it', async () => {
+    const config = await team(review('[quality]'));
+    const runId = await reviewedRun(config);
+    // A driver that is gone throws instead of answering the error envelope a refusal is read from.
+    const gone = { start: () => Promise.reject(new Error('the driver could not be started')) };
+
+    const failed = await PassScoring.start(config, runId, { client: gone, mode: 'attended' });
+
+    expect(failed.runs).toEqual([]);
+    expect(failed.refused).toMatchObject([{ subject: `run:${runId}:review:1`, failure: { code: 'start_failed', message: 'the driver could not be started' } }]);
+    // The key the failed start claimed is not left behind: the next drain starts the pass.
+    const started = await start(config, runId);
+    expect(started.runs).toHaveLength(1);
+    expect(await scoreRuns(config)).toHaveLength(1);
+  });
+
+  it('claims again a key a start left without the run it made, once the process that claimed it is gone', async () => {
+    const config = await team(review('[quality]'));
+    const runId = await reviewedRun(config);
+    const file = startKeyOf(config, runId);
+    // A start killed between the exclusive create and the write that records its run: the claim names a pid no process
+    // has any more, which is what `acquireLock` reads as a holder that is gone.
+    const dead = spawnSync(process.execPath, ['-e', '']).pid ?? 0;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ pid: dead, startedAt: new Date().toISOString() }));
+
+    const started = await start(config, runId);
+
+    expect(started.runs).toHaveLength(1);
+    expect(await scoreRuns(config)).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({ run: started.runs[0]?.run });
+  });
+
+  it('leaves a claim another start is still inside alone, rather than starting the pass twice', async () => {
+    const config = await team(review('[quality]'));
+    const runId = await reviewedRun(config);
+    const file = startKeyOf(config, runId);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+
+    // This process claimed the key and has not recorded its run yet.
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+    expect(await start(config, runId)).toEqual({ runs: [], refused: [] });
+    expect(await scoreRuns(config)).toEqual([]);
+
+    // An empty key, as an older teamai writes it, made a moment ago: still inside that start's own window.
+    fs.writeFileSync(file, '');
+    expect(await start(config, runId)).toEqual({ runs: [], refused: [] });
+    expect(await scoreRuns(config)).toEqual([]);
+    expect(fs.existsSync(file)).toBe(true);
   });
 });
 
