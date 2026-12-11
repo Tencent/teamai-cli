@@ -64,7 +64,8 @@ export default defineRule({
       MemberExpression(node) {
         if (node.object.type !== 'Identifier' || !modules.has(node.object.name)) return;
 
-        if (!node.computed && node.property.type === 'Identifier' && node.property.name === 'parse') context.report({ node, message: MESSAGE });
+        if ((!node.computed && node.property.type === 'Identifier' && node.property.name === 'parse')
+          || (node.computed && stringLiteralValue(node.property) === 'parse')) context.report({ node, message: MESSAGE });
       },
     };
   },
