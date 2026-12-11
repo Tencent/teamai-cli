@@ -261,7 +261,11 @@ ${body}
   return executable;
 }
 
-it('runs CodeBuddy with its Claude-like flags, the prompt on stdin, at best-effort and with full access', async () => {
+it.each([
+  ['JSON lines', false, { structured_output: { label: 'good', reasoning: 'done' }, result: '' }],
+  ['a JSON array', true, { structured_output: { label: 'good', reasoning: 'done' }, result: '' }],
+  ['a JSON array with a prose result', true, { result: 'Here is the score: {"label":"good","reasoning":"done"}' }],
+] as const)('reads CodeBuddy output as %s with its confined launch settings', async (_format, array, reply) => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-judge-'));
   const evidence = path.join(root, 'evidence');
   await fs.mkdir(evidence);
@@ -270,8 +274,9 @@ it('runs CodeBuddy with its Claude-like flags, the prompt on stdin, at best-effo
   vi.stubEnv('GH_TOKEN', 'must-not-leak');
   vi.stubEnv('TEAMAI_MODE', 'unattended');
   const record = path.join(root, 'invocation.json');
-  const executable = await recordingFake(root, record,
-    "console.log(JSON.stringify({type:'result',subtype:'success',result:'',structured_output:{label:'good',reasoning:'done'},usage:{input_tokens:5,output_tokens:2},total_cost_usd:0.02}));");
+  const outcome = { type: 'result', subtype: 'success', ...reply, usage: { input_tokens: 5, output_tokens: 2 }, total_cost_usd: 0.02 };
+  const stdout = array ? JSON.stringify([{ type: 'message', role: 'user' }, outcome], null, 2) : JSON.stringify(outcome);
+  const executable = await recordingFake(root, record, `console.log(${JSON.stringify(stdout)});`);
 
   const result = await judge({ tool: 'codebuddy', evidence, schema: { type: 'object' } }, { resolveTool: () => executable });
 
