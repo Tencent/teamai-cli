@@ -274,5 +274,8 @@ export function titleFromUserText(text: string, maxLen = TITLE_MAX): string {
  * is unaffected).
  */
 export function isRenderableText(text: string): boolean {
-  return /[^\s\-*•·>#`|~_+=()[\]!.,;:?"'\\/0-9—–‘’“”…]/.test(text);
+  // An ordered list marker is decoration only when it holds no item text.
+  if (/^\d+[.)]$/.test(text.trim())) return false;
+
+  return /[^\s\-*•·>#`|~_+=()[\]!.,;:?"'\\/—–‘’“”…]/.test(text);
 }

@@ -43,7 +43,7 @@ import { AgentAdapter, type SessionMeta, type SessionReadRef, type Subagent, typ
 import type { Session, SessionMetadata, Message, ContentBlock, ImageBlock, ThinkingBlock, ToolArguments, ToolCallBlock, ToolResultBlock } from '../sessions/ir.js';
 import { imagePlaceholderText, toolArgumentsFrom } from '../sessions/ir.js';
 import { JsonValueSchema, type JsonValue } from '@teamai/shared/json';
-import { typedTitle, visibleUserText } from '../sessions/title.js';
+import { isRenderableText, typedTitle, visibleUserText } from '../sessions/title.js';
 import { assertSafeSessionFileId, deriveTargetSessionId } from '../sessions/ids.js';
 import { findSqlite3 } from '../sessions/sqlite.js';
 import type { SessionHost } from '../sessions/platform.js';
@@ -242,16 +242,6 @@ function readCodexModelProvider(configPath: string): string {
   } catch {
     return 'openai';
   }
-}
-
-/**
- * Whether the text is worth emitting as a ThreadItem.
- * Source platforms serialize horizontal rules, fences, and empty list items as standalone text blocks ("-" / "---" / "*" / "```" and similar).
- * Rendered as messages they become empty bullets. Skip these pure markdown-decoration blocks and do not emit an item
- * (the response_item still keeps the original text, so fidelity is unaffected).
- */
-function isRenderableText(text: string): boolean {
-  return /[^\s\-*•·>#`|~_+=()[\]!.,;:?"'\\/0-9—–‘’“”…]/.test(text);
 }
 
 /** A rollout line TeamAI writes, before its ordinal is assigned. */
