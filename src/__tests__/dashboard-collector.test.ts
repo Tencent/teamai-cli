@@ -1779,6 +1779,21 @@ describe('local request log', () => {
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0])).toMatchObject({ id: 'current', timestamp: current.timestamp });
   });
+
+  it('reclaims the lock a dead holder left behind, as the events file lock does', async () => {
+    const lockPath = path.join(tmpDir, '.teamai', 'dashboard', 'requests.jsonl.lock');
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+
+    // A reconcile killed mid-run leaves a lock naming its holder, whose pid no
+    // process has any more: exactly the state acquireLock judges stale.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid ?? 0, startedAt: new Date().toISOString(), owner: 'other' }));
+
+    await reconcileRequestLog([{ id: 'logged-anyway', timestamp: new Date().toISOString(), model: 'claude-sonnet-5', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, costMicros: 1, priceVersion: 'v1' }]);
+
+    expect(requestLog()).toHaveLength(1);
+    expect(requestLog()[0]).toMatchObject({ id: 'logged-anyway' });
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
 });
 
 // ─── readLastAssistantOutput ──────────────────────────────
@@ -1945,6 +1960,31 @@ describe('rebuildSessions', () => {
     const sessions = rebuildSessions(events);
     expect(sessions[0].lastTool).toBe('Bash');
     expect(sessions[0].status).toBe('running');
+  });
+
+  it('anchors lastActivity to the surviving slot when a session ends on a collapsed cross-tool pair (#2160)', () => {
+    // A cross-tool duplicate pair is ONE activity observed twice within the
+    // dedup window. The surviving slot keeps the earlier timestamp (dedupe
+    // output stays ascending), so rebuildSessions folds lastActivity from that
+    // anchor — the later carrier must not rewind or fast-forward it — while
+    // the carrier's richer payload still rides on the collapsed slot.
+    const t = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+    const events: DashboardEvent[] = [
+      { type: 'session_start', timestamp: t(-3000), sessionId: 's1', tool: 'claude', cwd: '/proj' },
+      { type: 'tool_use', timestamp: t(-1000), sessionId: 's1', tool: 'claude', toolName: 'Bash' },
+      { type: 'tool_use', timestamp: t(800), sessionId: 's1', tool: 'claude-code', toolName: 'Bash', tokens: { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 } },
+    ];
+    const deduped = dedupeEvents(events);
+
+    // The collapsed slot is the stream's last event, anchored at the earlier time.
+    expect(deduped).toHaveLength(2);
+    expect(deduped[1].timestamp).toBe(events[1].timestamp);
+    expect(deduped[1].tokens).toEqual({ input: 10, output: 5, cacheRead: 0, cacheCreation: 0 });
+
+    const s1 = rebuildSessions(deduped).find((s) => s.sessionId === 's1');
+    expect(s1).toBeDefined();
+    // The later carrier's timestamp must NOT win: one activity, one anchor.
+    expect(s1!.lastActivity).toBe(events[1].timestamp);
   });
 
   it('captures first prompt as summary', () => {
@@ -3020,6 +3060,19 @@ describe('dedupeEvents', () => {
     expect(out[0].tool).toBe('cursor');
     expect(out[0].stoppedOutput).toBe('done');
     expect(out[0].tokens?.input).toBe(100);
+  });
+
+  it('keeps output timestamp-ascending when the richer carrier is a later event', () => {
+    // A later event may be the richer carrier of a collapsed pair. Its timestamp
+    // must not move the collapsed slot past events of other sessions (#2160).
+    const events: DashboardEvent[] = [
+      ev({ sessionId: 's1', type: 'tool_use', tool: 'claude', timestamp: '2026-09-18T00:00:00.000Z', toolName: 'Bash' }),
+      ev({ sessionId: 's2', type: 'tool_use', tool: 'claude', timestamp: '2026-09-18T00:00:01.000Z', toolName: 'Read' }),
+      ev({ sessionId: 's1', type: 'tool_use', tool: 'claude-code', timestamp: '2026-09-18T00:00:02.000Z', toolName: 'Bash', tokens: { input: 10, output: 5, cacheRead: 0, cacheCreation: 0 } }),
+    ];
+    const out = dedupeEvents(events);
+    const times = out.map((e) => Date.parse(e.timestamp));
+    expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
   it('does not merge a cross-tool pair beyond the dedup window', () => {

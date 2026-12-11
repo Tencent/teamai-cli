@@ -44,7 +44,7 @@ const BEFORE: {
   extensionRules: ['pi'],
   agentTools: [
     'claude', 'claude-internal', 'tclaude', 'codebuddy', 'codex', 'codex-internal', 'tcodex', 'cursor', 'copilot', 'joycode',
-    'qoder', 'qoder-cn', 'kiro', 'zcode', 'omp', 'opencode', 'workbuddy', 'workbuddypro', 'muse', 'agy',
+    'qoder', 'qoder-cn', 'kiro', 'zcode', 'omp', 'opencode', 'workbuddy', 'workbuddypro', 'muse', 'agy', 'grok',
   ],
   hookFormats: { copilot: 'copilot', codex: 'codex', 'codex-internal': 'codex', tcodex: 'codex', muse: 'codex', zcode: 'zcode', cursor: 'cursor' },
 };

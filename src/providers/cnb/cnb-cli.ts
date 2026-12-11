@@ -147,7 +147,18 @@ export async function ensureCnbInstalled(): Promise<void> {
  * Parallels the GitHub provider's GITHUB_TOKEN / GH_TOKEN handling.
  */
 export function getCnbToken(): string | null {
-  return process.env.CNB_TOKEN ?? process.env.CNB_ACCESS_TOKEN ?? null;
+  // Trim and treat blank as absent, like getGitLabToken() and githubEnvToken():
+  // CI often declares CNB_TOKEN with an unset secret, and an empty value would
+  // otherwise shadow a valid CNB_ACCESS_TOKEN (`??` skips only null), while a
+  // token read from a CRLF file ends in \r, which git rejects in the clone URL
+  // ("URL rejected: Malformed input to a URL function") before any auth runs.
+  for (const raw of [process.env.CNB_TOKEN, process.env.CNB_ACCESS_TOKEN]) {
+    const token = raw?.trim();
+
+    if (token) return token;
+  }
+
+  return null;
 }
 
 /** Authenticated if an env token is present, or `cnb status` reports logged-in. */
@@ -237,11 +248,43 @@ export class CnbRepoNotFoundError extends Error {
   }
 }
 
-/** Parse a CNB repo URL or bare `owner/repo` (owner may be a nested group path). */
+/**
+ * The host an explicit URL form names (https, ssh:// or scp-style), or null for
+ * the bare path form. Mirrors codeup's host check so a URL that names another
+ * host's repo is refused rather than silently retargeted.
+ */
+function cnbUrlHost(input: string): string | null {
+  const url = /^(?:ssh|https?):\/\/(?:[^@/\s]+@)?([^:/\s]+)/i.exec(input);
+
+  if (url) return url[1].toLowerCase();
+
+  const scp = /^[^@\s]+@([^:\s]+):/i.exec(input);
+
+  return scp ? scp[1].toLowerCase() : null;
+}
+
+/** Parse a CNB repo URL or bare `owner/repo` (owner may be a nested group path); a URL naming another host is refused. */
 export function cnbParseRepoInput(input: string): RepoInfo {
-  const s = input.trim()
+  const trimmed = input.trim();
+
+  // A URL that names another host's repo must not be read as a CNB path:
+  // `init --provider cnb <foreign URL>` would silently retarget it to CNB_HOST,
+  // and a same-named repo there is a different real repo that later pushes and
+  // pull requests would target. GitHub and TGit refuse such URLs through their
+  // anchored patterns, and Codeup refuses them explicitly; only the bare
+  // `owner/repo` form, which names no host, falls through.
+  const host = cnbUrlHost(trimmed);
+
+  if (host !== null && host !== CNB_HOST.toLowerCase()) {
+    throw new Error(
+      `Refusing to parse a repo URL on "${host}" as CNB: only ${CNB_HOST} is supported.`,
+    );
+  }
+
+  const s = trimmed
+    .replace(/^ssh:\/\/[^/]+\//i, '')
     .replace(/^https?:\/\/[^/]+\//i, '')
-    .replace(/^git@[^:]+:/i, '')
+    .replace(/^[^@\s]+@[^:\s]+:/i, '')
     .replace(/\/+$/, '') // drop trailing slash(es) first, so `.git` below still anchors
     .replace(/\.git$/i, '')
     .replace(/\/+$/, '');

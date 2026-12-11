@@ -18,6 +18,33 @@ function tempWiki(): string {
 }
 
 describe('codebase wiki lint output', () => {
+  it.each(['not-a-date', '', null, 0, {}])('reports an invalid lastScan value %j', async (lastScan) => {
+    const wiki = tempWiki();
+    fs.writeFileSync(path.join(wiki, 'source-manifest.json'), JSON.stringify({ lastScan }));
+
+    const report = await lintTeamwiki({ wikiRoot: wiki });
+
+    expect(report.issues).toContainEqual(expect.objectContaining({
+      category: 'manifest-corrupt',
+      location: 'teamwiki/source-manifest.json',
+      message: expect.stringContaining('lastScan'),
+    }));
+  });
+
+  it.each([
+    [{}, []],
+    [{ lastScan: new Date().toISOString() }, []],
+    [{ lastScan: new Date(Date.now() - 61 * 24 * 60 * 60 * 1000).toISOString() }, ['stale-manifest']],
+  ])('keeps the existing freshness behavior for %j', async (manifest, expected) => {
+    const wiki = tempWiki();
+    fs.writeFileSync(path.join(wiki, 'source-manifest.json'), JSON.stringify(manifest));
+
+    const report = await lintTeamwiki({ wikiRoot: wiki });
+
+    expect(report.issues.filter((issue) => ['manifest-corrupt', 'stale-manifest'].includes(issue.category))
+      .map((issue) => issue.category)).toEqual(expected);
+  });
+
   it('reports missing wiki files in English', async () => {
     const output = formatWikiLintReport(await lintTeamwiki({ wikiRoot: tempWiki() }));
 
