@@ -13,7 +13,7 @@
   "src/builtin-hooks.ts": 3,
   "src/ci/extract-mr.ts": 2,
   "src/codebase-extract.ts": 2,
-  "src/dashboard-collector.ts": 5,
+  "src/dashboard-collector.ts": 4,
   "src/dashboard.ts": 1,
   "src/deep-enrich.ts": 3,
   "src/enrich-with-ai.ts": 2,

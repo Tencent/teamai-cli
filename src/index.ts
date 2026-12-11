@@ -244,6 +244,7 @@ program
     + '— skills, knowledge for rules, agents, learnings, docs, env, hooks, mcp, models, and more (from manifest/projects.yaml)')
   .option('--shared', 'Place new resources at the shared root for all roles; cannot combine with --role or --project')
   .option('--branch <name>', 'Push to this destination branch instead of a generated teamai/push branch')
+  .option('--allow-secrets', 'Push past the secret screen when it matches; the matched files are still reported')
   .option('--file <local file>', 'Push exactly this local file, byte for byte, to the team path --path names, as a pull request. '
     + 'No other change in the team clone joins it; requires --path')
   .option('--path <team path>', 'Where --file goes in the team repo, such as benchmarks/frontend/tasks/pod-startup.yaml or scorers/review.md. '
@@ -730,13 +731,43 @@ sourceCmd
   .command('a2a-control', { hidden: true })
   .description('Poll the HTTP source for A2A configuration')
   .option('--agent <name>', 'Agent receiving A2A configuration')
-  .option('--report', 'Refresh the default workspace inventory')
-  .action(async (options: { agent?: string; report?: boolean }) => {
-    if (options.agent && options.agent !== 'openclaw' && options.agent !== 'hermes') {
-      sourceCmd.error('A2A control only supports OpenClaw and Hermes.');
+  .option('--workspace <path>', 'Knot Bot workspace (defaults to cwd)')
+  .option('--knot-agent-id <id>', 'Register the verified Knot Bot ID with this device')
+  .option('--watch', 'Run the registered Knot workspace controller until the device is removed')
+  .option('--report', 'Report the device and refresh any bound workspace inventory')
+  .action(async (options: { agent?: string; workspace?: string; knotAgentId?: string; report?: boolean; watch?: boolean }) => {
+    const { runOpenClawA2aControl, runHermesA2aControl, runKnotA2aControl, watchKnotA2aControl } = await import('./local-agent.js');
+
+    if (options.agent === 'knot') {
+      const workspace = options.workspace ?? process.cwd();
+
+      if (options.watch) {
+        if (options.report || options.knotAgentId !== undefined) {
+          sourceCmd.error('Enroll the Knot device before starting --watch.');
+        }
+
+        if (!await watchKnotA2aControl(workspace)) process.exitCode = 1;
+
+        return;
+      }
+
+      if (options.knotAgentId !== undefined && !options.report) {
+        sourceCmd.error('--knot-agent-id requires --report.');
+      }
+
+      if (!await runKnotA2aControl(workspace, options.report === true, options.knotAgentId)) process.exitCode = 1;
+
+      return;
     }
 
-    const { runOpenClawA2aControl, runHermesA2aControl } = await import('./local-agent.js');
+    if (options.knotAgentId !== undefined || options.watch) {
+      sourceCmd.error('--knot-agent-id and --watch require --agent knot.');
+    }
+
+    if (options.agent && options.agent !== 'openclaw' && options.agent !== 'hermes') {
+      sourceCmd.error('A2A control only supports OpenClaw, Hermes and Knot.');
+    }
+
     const run = options.agent === 'hermes' ? runHermesA2aControl : runOpenClawA2aControl;
 
     if (!await run(options.report === true)) process.exitCode = 1;
@@ -1537,11 +1568,13 @@ program
     // handler, or a pending socket from an aborted fetch keeping the event loop
     // alive. 7s leaves margin below the 10s cap while sitting comfortably above
     // the 4.5s foreground handler budget, so it never truncates legitimate work.
+    // Session-start installs the current workspace before it returns, so its
+    // net sits above that handler's 8s budget and still under the 10s cap.
     // The detached `--bg-only` child is unref'd and not awaited by the host, so
     // it is exempt and keeps its full budget to finish real syncs/downloads.
     // A hook the fast path fell through from read its STDIN before this timer
     // started, bounded by the same 1s EOF deadline (utils/hook-stdin.ts).
-    const HOOK_HARD_EXIT_MS = 7_000;
+    const HOOK_HARD_EXIT_MS = event === 'session-start' ? 9_000 : 7_000;
     // Git (`--tool git`) has no hook timeout to stay under, and a cut here
     // would stop the inline delivery mid-write; its handler bounds itself.
     let hardExit: NodeJS.Timeout | undefined;
@@ -1571,12 +1604,16 @@ program
   .command('bind-project')
   .description('Enroll the current workspace in HTTP local-agent sync and bind it to a ClawPro project. A workspace where this never ran is left alone')
   .option('--project-id <id>', 'Project ID from /projects/mine')
+  .addOption(new Option('--agent <name>', 'Bind the exact current directory for an enrolled Knot device').choices(['knot']))
+  .option('--unbind', 'Unbind the current Knot workspace from its ClawPro project and withdraw A2A scope')
   .option('--skip', 'Enroll the current workspace without a project (never prompt again)')
   .action(async (cmdOpts) => {
     const { bindCurrentProject } = await import('./local-agent.js');
     await bindCurrentProject({
       projectId: cmdOpts.projectId !== undefined ? parseIntOption('--project-id', String(cmdOpts.projectId), 1) : undefined,
       skip: !!cmdOpts.skip,
+      unbind: !!cmdOpts.unbind,
+      agent: cmdOpts.agent,
     });
   });
 
