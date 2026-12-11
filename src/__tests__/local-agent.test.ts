@@ -30,6 +30,7 @@ vi.mock('../codex-trust.js', async (importOriginal) => ({
 
 let tmpDir: string;
 let origHome: string | undefined;
+let origHermesHome: string | undefined;
 let origCopilotHome: string | undefined;
 
 // The hint markers are machine-wide files in os.tmpdir() keyed by session id,
@@ -41,8 +42,17 @@ beforeEach(async () => {
     await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-la-test-')),
   );
   origHome = process.env.HOME;
+  origHermesHome = process.env.HERMES_HOME;
   origCopilotHome = process.env.COPILOT_HOME;
   process.env.HOME = tmpDir;
+  // Hermes defaults to %LOCALAPPDATA%\hermes on Windows (hermesHome in
+  // src/tool-home.ts), which a mocked HOME cannot move: without this the
+  // suite's Hermes tests would write their hook registrations, approvals and
+  // rules into the developer's real Hermes home and then fail reading the
+  // fixture's ~/.hermes copy. Point the home at the fixture, as
+  // hermes-hooks.test.ts does suite-wide (#2336 is the same leak in another
+  // suite).
+  process.env.HERMES_HOME = path.join(tmpDir, '.hermes');
   vi.mocked(trustCodexHooks).mockResolvedValue({ kind: 'trusted', hooks: 1 });
   vi.mocked(keepCodexHookTrust).mockImplementation(async (_req, _retained, write) => {
     await write();
@@ -57,6 +67,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   process.env.HOME = origHome;
+  if (origHermesHome === undefined) delete process.env.HERMES_HOME;
+  else process.env.HERMES_HOME = origHermesHome;
   if (origCopilotHome === undefined) delete process.env.COPILOT_HOME;
   else process.env.COPILOT_HOME = origCopilotHome;
   delete process.env.TEAMAI_BIND_PROMPT_ENABLED;
@@ -4327,7 +4339,11 @@ describe('local-agent: cmds[] migration', () => {
     const config = YAML.parse(await fse.readFile(path.join(tmpDir, '.hermes', 'config.yaml'), 'utf8'));
     const { getTeamHookScriptPath } = await import('../hermes-hooks.js');
     const { shellQuoteValue } = await import('../utils/shell-profile.js');
-    expect(config.hooks[hermesEvent]).toEqual([expect.objectContaining({ command: `${shellQuoteValue(getTeamHookScriptPath())} ${dispatch}` })]);
+    // reportCommand quotes the script with double quotes on Windows and a
+    // POSIX single quote elsewhere (src/hermes-hooks.ts), so expect the form
+    // the platform under test gets, as hermes-hooks.test.ts does.
+    const quoted = process.platform === 'win32' ? `"${getTeamHookScriptPath()}"` : shellQuoteValue(getTeamHookScriptPath());
+    expect(config.hooks[hermesEvent]).toEqual([expect.objectContaining({ command: `${quoted} ${dispatch}` })]);
     expect(JSON.stringify(config.hooks)).not.toContain('echo hermes');
   });
 
