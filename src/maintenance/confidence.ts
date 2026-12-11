@@ -1,7 +1,7 @@
 // -*- coding: utf-8 -*-
 import path from 'node:path';
 
-import matter from 'gray-matter';
+import { parseMatter, stringifyFrontmatter } from '../utils/frontmatter.js';
 import { z } from 'zod';
 
 import { ensureDir, readFileSafe, writeFile, listFiles } from '../utils/fs.js';
@@ -172,13 +172,13 @@ export async function writeBackConfidence(
     if (!content) continue;
 
     try {
-      const { data, content: body } = matter(content);
+      const { data, content: body } = parseMatter(content);
       const existingConf = FrontmatterNumberSchema.parse(data.confidence);
 
       if (existingConf !== undefined && Math.abs(existingConf - newConf) <= 0.05) continue;
 
       data.confidence = newConf;
-      const newContent = matter.stringify(body, data);
+      const newContent = stringifyFrontmatter(data, body);
 
       // An inherited learning lives in a root nothing pushes, so rewriting it
       // there would be discarded by the next realign and never reach the team.

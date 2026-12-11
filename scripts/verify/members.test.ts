@@ -23,11 +23,11 @@ describe('a run id with a member', () => {
 describe("a member's layout", () => {
   it('keeps its HOME and clone under the world, and its TMPDIR beside the world\'s, named after the run and the member', () => {
     expect(memberLayout({ dir: `/w/${RUN}`, runId: RUN }, { name: 'bob', tmpRoot: '/private/tmp' })).toEqual({
-      root: `/w/${RUN}/members/bob`,
-      home: `/w/${RUN}/members/bob/home`,
-      project: `/w/${RUN}/members/bob/project`,
-      writers: `/w/${RUN}/members/bob/writers.json`,
-      tmp: `/private/tmp/teamai-verify-${RUN}-bob`,
+      root: path.normalize(`/w/${RUN}/members/bob`),
+      home: path.normalize(`/w/${RUN}/members/bob/home`),
+      project: path.normalize(`/w/${RUN}/members/bob/project`),
+      writers: path.normalize(`/w/${RUN}/members/bob/writers.json`),
+      tmp: path.normalize(`/private/tmp/teamai-verify-${RUN}-bob`),
     });
   });
 });
