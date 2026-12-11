@@ -492,11 +492,15 @@ describe('session list --finished --all --suite', () => {
   it('refuses a directory that holds no suite, --sizes it cannot read, and --sizes without --suite', async () => {
     const config = await suiteTeam();
     const sizes = (text: string) => `--sizes "${text}" is not S, M and L, each as <name>=<lines>,<files>, such as "S=40,3 M=200,10 L=800,30".`;
+    const grows = (text: string) => `--sizes "${text}" must grow from S to L, in lines and in files, each count at least 1, such as "S=40,3 M=200,10 L=800,30".`;
 
     expect(await shareable(config, { suite: 'benchmarks/other' })).toEqual({ ok: false, code: 'suite_not_found', message: 'No benchmark suite this checkout received is in benchmarks/other. Give a suite\'s directory, such as benchmarks/fix-auth, or run teamai pull for the team\'s newest suites.' });
     expect(await shareable(config, { suite: 'benchmarks/fix-auth', sizes: 'S=40,3 M=200,10' })).toEqual({ ok: false, code: 'invalid_arguments', message: sizes('S=40,3 M=200,10') });
     expect(await shareable(config, { suite: 'benchmarks/fix-auth', sizes: 'S=40 M=200,10 L=800,30' })).toEqual({ ok: false, code: 'invalid_arguments', message: sizes('S=40 M=200,10 L=800,30') });
     expect(await shareable(config, { suite: 'benchmarks/fix-auth', sizes: 'S=1,1 S=2,2 L=3,3' })).toEqual({ ok: false, code: 'invalid_arguments', message: sizes('S=1,1 S=2,2 L=3,3') });
+    expect(await shareable(config, { suite: 'benchmarks/fix-auth', sizes: 'S=800,30 M=200,10 L=40,3' })).toEqual({ ok: false, code: 'invalid_arguments', message: grows('S=800,30 M=200,10 L=40,3') });
+    expect(await shareable(config, { suite: 'benchmarks/fix-auth', sizes: 'S=40,3 M=40,10 L=800,30' })).toEqual({ ok: false, code: 'invalid_arguments', message: grows('S=40,3 M=40,10 L=800,30') });
+    expect(await shareable(config, { suite: 'benchmarks/fix-auth', sizes: 'S=0,0 M=200,10 L=800,30' })).toEqual({ ok: false, code: 'invalid_arguments', message: grows('S=0,0 M=200,10 L=800,30') });
     expect(await shareable(config, { sizes: 'S=40,3 M=200,10 L=800,30' })).toEqual({ ok: false, code: 'invalid_arguments', message: '--sizes sizes the sessions a suite could take a task from, so it takes --suite. Add --suite <dir>.' });
   });
 });

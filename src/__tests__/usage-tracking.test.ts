@@ -1263,6 +1263,21 @@ describe('calculateTeamHealth', () => {
   it('handles empty stats', () => {
     expect(calculateTeamHealth([])).toEqual([]);
   });
+
+  it('scores a skill whose stats file has no lastUsed as stale, not NaN', () => {
+    const stats: UserStats[] = [
+      {
+        username: 'alice',
+        updatedAt: '2026-03-19T10:00:00Z',
+        skills: { 'code-review': { count: 5, lastUsed: '' } },
+      },
+    ];
+
+    const health = calculateTeamHealth(stats);
+    expect(health).toHaveLength(1);
+    expect(health[0].score).toBe(60); // usage-only score, no freshness
+    expect(health[0].stars).toBe('★★★☆☆');
+  });
 });
 
 // ─── skill-recommend tests ─────────────────────────────

@@ -151,6 +151,7 @@ beforeEach(() => {
     ['.cursor', 'projects'],
     ['.local', 'share', 'opencode'],
     ['.workbuddy', 'projects'],
+    ['.workbuddypro', 'projects'],
   ]) {
     fs.mkdirSync(path.join(mocks.home, ...dir), { recursive: true });
   }
