@@ -152,6 +152,9 @@ async function removeCore(
   // every namespace (#649 review).
   // MCP servers likewise: one name can be defined in mcp/mcp.yaml and in any
   // mcp/<ns>/mcp.yaml, and `<ns>/<name>` is the one in that namespace.
+  // Skills stay bare here: a skill's tombstone, origin and team pathspec are
+  // all keyed by the bare name (`skills/**/<name>`), so `<ns>/<name>` is not a
+  // removal target — its ambiguity is refused below instead (#2467).
   const qualified = (item: { name: string; namespace?: string }): string => (
     (type === 'agents' || type === 'mcp') && item.namespace ? `${item.namespace}/${item.name}` : item.name
   );
@@ -225,6 +228,25 @@ async function removeCore(
       if (only && only !== name) {
         log.info(`${name} is ${only}`);
         found.push(only);
+        continue;
+      }
+    }
+
+    // A skill's team source is skills/<name> or skills/<ns>/<name>, and a bare
+    // name reaches the one under the root and the one in every namespace at
+    // once. `SkillsHandler.removeItem` searches them all (#2467); when more
+    // than one holds the name, refuse rather than take them all, and say where
+    // they are — one of them is what the caller meant.
+    if (type === 'skills' && !name.includes('/')) {
+      const sameName = teamItems.filter((item) => item.name === name);
+
+      if (sameName.length > 1) {
+        log.error(
+          `"${name}" is defined in several places (${sameName.map((item) => item.relativePath).join(', ')}), `
+          + 'and removing it would take all of them. Remove the one you mean from the team repo directly, '
+          + 'or rename it so the bare name is unique.',
+        );
+        ambiguous = true;
         continue;
       }
     }
