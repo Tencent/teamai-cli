@@ -165,7 +165,12 @@ export const UNAVAILABLE_REASON_MAX = 500;
 
 /** `reason` cut to `UNAVAILABLE_REASON_MAX` characters, ending with `…` when it was cut, so `init`'s reply still parses. */
 export function fitReason(reason: string): string {
-  return reason.length > UNAVAILABLE_REASON_MAX ? `${reason.slice(0, UNAVAILABLE_REASON_MAX - 1)}…` : reason;
+  if (reason.length <= UNAVAILABLE_REASON_MAX) return reason;
+  const cut = reason.slice(0, UNAVAILABLE_REASON_MAX - 1);
+  const last = cut.charCodeAt(cut.length - 1);
+
+  // Do not leave the first half of a non-BMP character before the ellipsis.
+  return `${last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut}…`;
 }
 
 /** A runtime's options, as a driver definition gives them; the runtime validates them at `init`. */
