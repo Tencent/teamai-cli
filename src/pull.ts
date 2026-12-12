@@ -1633,6 +1633,12 @@ function setAgentModels(record: CheckoutRecord, agentModels: AgentModelRecords):
   else delete record.agentModels;
 }
 
+/** Put what `ledger` delivered on `record`: its copies, and the rule directories pull made, empty too, which says it tracks them. */
+function setDelivered(record: CheckoutRecord, ledger: DeliveryLedger): void {
+  record.delivered = ledger.hashes;
+  record.createdRuleDirs = [...ledger.createdRuleDirs].sort();
+}
+
 /** The ledger a pull of that checkout starts from (see DeliveryLedger), carrying the pull's `recorder` when it has one. */
 async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recorder?: DeliveryRecorder): Promise<DeliveryLedger> {
   const loaded = state ?? await loadStateForScope(localConfig);
@@ -1644,7 +1650,7 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
     .filter(([other]) => other !== storedKey)
     .map(([, other]) => other.delivered ?? {}));
 
-  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords);
+  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords, record?.createdRuleDirs);
 
   return recorder ? { ...ledger, recorder } : ledger;
 }
@@ -1658,17 +1664,18 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
  */
 export async function editDeliveryRecord(localConfig: LocalConfig): Promise<{ ledger: DeliveryLedger; save: () => Promise<void> }> {
   const ledger = await openCheckoutLedger(localConfig);
-  const opened = JSON.stringify(ledger.hashes);
+  const recorded = (): string => JSON.stringify([ledger.hashes, [...ledger.createdRuleDirs]]);
+  const opened = recorded();
 
   return {
     ledger,
     save: async () => {
-      if (JSON.stringify(ledger.hashes) === opened) return;
+      if (recorded() === opened) return;
       const state = await loadStateForScope(localConfig);
       const record = (await checkoutRecordEntry(localConfig, state)).record;
 
       if (!record) return;
-      record.delivered = ledger.hashes;
+      setDelivered(record, ledger);
       await saveStateForScope(state, localConfig);
     },
   };
@@ -1711,7 +1718,7 @@ async function rerenderOutdatedRules(
     const record = localConfig.scope === 'user' ? await userScopeRecord(state) : state.lastPullByWorkspace?.[key];
 
     if (record) {
-      record.delivered = ledger.hashes;
+      setDelivered(record, ledger);
       await saveStateForScope(state, localConfig);
     }
 
@@ -1775,7 +1782,7 @@ async function redeployAgentsWithChangedModels(
     const record = localConfig.scope === 'user' ? await userScopeRecord(state) : state.lastPullByWorkspace?.[key];
 
     if (!record) return held;
-    record.delivered = ledger.hashes;
+    setDelivered(record, ledger);
     setAgentModels(record, ledger.agentModels);
 
     if (held) {
@@ -1844,6 +1851,8 @@ function awaitingFullSync(records: Record<string, CheckoutRecord>): Record<strin
     if (record.root !== undefined) reset.root = record.root;
 
     if (record.delivered) reset.delivered = record.delivered;
+
+    if (record.createdRuleDirs) reset.createdRuleDirs = record.createdRuleDirs;
 
     if (record.agentModels) reset.agentModels = record.agentModels;
 
@@ -3252,7 +3261,7 @@ async function pullForScope(
       record.selection = deliverySelection(localConfig);
       delete record.skippedFolders;
       addPushBaseRev(record, deliveredRev);
-      record.delivered = ledger.hashes;
+      setDelivered(record, ledger);
       record.places = syncedPlaces;
       delete record.skillDirs;
       record.sessionToolHomes = syncedSessionToolHomes;
@@ -3291,7 +3300,9 @@ async function pullForScope(
       const claudeMdExcludes = storedRecord?.claudeMdExcludes;
       const ruleFolderGrants = storedRecord?.ruleFolderGrants;
 
-      const record: CheckoutRecord = { rev: deliveredRev, targets: syncedTargets, delivered: ledger.hashes };
+      const record: CheckoutRecord = { rev: deliveredRev, targets: syncedTargets };
+
+      setDelivered(record, ledger);
 
       if (localConfig.repo.ref !== undefined) record.teamRef = localConfig.repo.ref;
 

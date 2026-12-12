@@ -1423,6 +1423,12 @@ export const StateSchema = z.object({
      * rule and agent folders this scope delivers (#1787), by settings file.
      */
     ruleFolderGrants: z.record(z.string(), z.array(z.string())).optional(),
+    /**
+     * The directories pull made to deliver a rule into, the topmost missing one each time (#2447). A tool's rules
+     * directory goes once teamai's last rule leaves it only when it is one of these or under one: a directory the member
+     * made stays. A record without it, from an older CLI, keeps every rules directory.
+     */
+    createdRuleDirs: z.array(z.string()).optional(),
   })).optional(),
   /**
    * The exclude files holding each git exclude owner's block that this
