@@ -93,3 +93,22 @@ describe('a key inside provider_auth', () => {
     expect(reply).toMatchObject({ ok: false, error: { code: 'bad_option', key: 'provider_auth.VERCEL_TOKN', message: 'On provider vercel, provider_auth takes no key "VERCEL_TOKN". It takes: VERCEL_TOKEN, VERCEL_TEAM_ID, VERCEL_PROJECT_ID, VERCEL_OIDC_TOKEN' } });
   });
 });
+
+describe('e2b', () => {
+  it('accepts a template, a lifetime and a host sign-in source', async () => {
+    const reply = await init({ provider: 'e2b', template: 'acme-agent', timeout: '2h', provider_auth: { E2B_API_KEY: 'env:ACME_E2B' } });
+
+    expect(reply).toMatchObject({ ok: false, error: { code: 'sandbox_unavailable', message: expect.stringContaining('ACME_E2B') } });
+  });
+
+  it.each([
+    [{ template: ' ' }, 'template'],
+    [{ timeout: '25h' }, 'timeout'],
+    [{ timeout: '59s' }, 'timeout'],
+    [{ warm: { prepare: 'make' } }, 'warm'],
+    [{ provider_auth: { E2B_API_KEY: 'raw-value' } }, 'provider_auth.E2B_API_KEY'],
+    [{ provider_auth: { E2B_KEY: 'env:KEY' } }, 'provider_auth.E2B_KEY'],
+  ] as const)('rejects %j', async (options, key) => {
+    expect(await init({ provider: 'e2b', ...options })).toMatchObject({ ok: false, error: { code: 'bad_option', key } });
+  });
+});
