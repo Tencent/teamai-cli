@@ -1,8 +1,8 @@
 # Sandbox runtime
 
-The `sandbox` [step runtime](workflow-advanced.md#driver-definitions-and-step-runtimes) runs each attempt of a workflow step in a sandbox of its own: a Docker Sandboxes microVM, a container from an image your team builds, a sandboxed process on this machine, or a Vercel Sandbox. The agent works on the step's worktree and cannot touch the rest of your machine. The sandbox starts the tool there and keeps the step's limits; teamai reads the result, and commits and pushes on the host.
+The `sandbox` [step runtime](workflow-advanced.md#driver-definitions-and-step-runtimes) runs each attempt of a workflow step in a sandbox of its own: a Docker Sandboxes microVM, a container from an image your team builds, a sandboxed process on this machine, or a hosted sandbox on Vercel or E2B. The agent works on the step's worktree and cannot touch the rest of your machine. The sandbox starts the tool there and keeps the step's limits; teamai reads the result, and commits and pushes on the host.
 
-This version runs `sbx` ([Docker Sandboxes](#sbx-docker-sandboxes)), `docker`, `podman`, `seatbelt`, `bwrap` and `vercel`. It ships with teamai as the executable `teamai-runtime-sandbox`.
+This version runs `sbx` ([Docker Sandboxes](#sbx-docker-sandboxes)), `docker`, `podman`, `seatbelt`, `bwrap`, `vercel` and `e2b`. It ships with teamai as the executable `teamai-runtime-sandbox`.
 
 ## Quick start
 
@@ -83,13 +83,14 @@ When the attempt ends, teamai removes its container. A `teamai workflow cancel` 
 
 ## Sandbox profiles
 
-A sandbox profile says what a sandbox is built from: its provider and that provider's options. The team keeps one as `sandboxes/<name>.yaml`, or as a folder `sandboxes/<name>/` holding a `SANDBOX.yaml` and the files it builds from, such as a `Containerfile`. An entry with `use: sandbox` (or `through: sandbox`) names it with `sandbox: <name>`, and with none it runs the profile `default`. teamai looks for the name in your `~/.teamai/sandboxes/`, then in the team repo, then among its own, where `<name>` is also found as `teamai-<name>`: `default` is teamai's `teamai-default`, an sbx microVM, and `sbx`, `docker`, `podman`, `seatbelt`, `bwrap` and `vercel` are one each to name or copy (`teamai-docker` and `teamai-podman` name no image, so copy them and set one). A folder of the name in your `~/.teamai/sandboxes/` or the team repo with no `SANDBOX.yaml` (missing or misspelt) fails the run naming the folder, rather than passing to the next place. A profile of yours or the team's that takes the name of one of teamai's is said once when a run starts. Each attempt's record names the profile it ran, where it came from, its revision, its provider, and what the sandbox runtime says it enforces there: its isolation, and whether it keeps the network, token and turn limits.
+A sandbox profile says what a sandbox is built from: its provider and that provider's options. The team keeps one as `sandboxes/<name>.yaml`, or as a folder `sandboxes/<name>/` holding a `SANDBOX.yaml` and the files it builds from, such as a `Containerfile`. An entry with `use: sandbox` (or `through: sandbox`) names it with `sandbox: <name>`, and with none it runs the profile `default`. teamai looks for the name in your `~/.teamai/sandboxes/`, then in the team repo, then among its own, where `<name>` is also found as `teamai-<name>`: `default` is teamai's `teamai-default`, an sbx microVM, and `sbx`, `docker`, `podman`, `seatbelt`, `bwrap`, `vercel` and `e2b` are one each to name or copy (`teamai-docker` and `teamai-podman` name no image, so copy them and set one). A folder of the name in your `~/.teamai/sandboxes/` or the team repo with no `SANDBOX.yaml` (missing or misspelt) fails the run naming the folder, rather than passing to the next place. A profile of yours or the team's that takes the name of one of teamai's is said once when a run starts. Each attempt's record names the profile it ran, where it came from, its revision, its provider, and what the sandbox runtime says it enforces there: its isolation, and whether it keeps the network, token and turn limits.
 
 The entry keeps what teamai reads itself, `credentials` and `max_parallel`, in its `options`; any other key there fails before any step runs and names the profile file to move it to. A profile that cannot be read, names an unknown provider, or, as a folder, holds a link, fails the same way and names its file.
 
 | Key | Example | Meaning |
 | --- | --- | --- |
-| `provider` | `docker` | `sbx`, `docker`, `podman`, `seatbelt`, `bwrap` or `vercel` |
+| `provider` | `docker` | `sbx`, `docker`, `podman`, `seatbelt`, `bwrap`, `vercel` or `e2b` |
+| `template` | `acme-agent` | `e2b` only. The default `base` template runs command steps. For prompt steps, choose a template with the tool installed. |
 | `agent` | `claude` | `sbx` only: the agent template each sandbox starts from, `claude` or `codex`, or a kit reference that brings the tools. Leave it out to start each attempt from its own tool's template: a Claude step from `claude`, a Codex step from `codex`, a command step from the bare `shell`. `agent: shell` is refused, since that template holds no agent. |
 | `image` | `ghcr.io/acme/agent:1` | `docker` and `podman` only: the prebuilt image. It needs `/bin/sh` and the tools your steps run: `claude`, `codex` or `codebuddy`. Add `git` for steps that read history. A step runs with `TZ` set to your time zone, which the image applies only with its zoneinfo (`tzdata`), so that a tool's "try again at <time>" is read in your zone: the quick start's image, on Debian's `node:22-bookworm-slim`, has it, and an Alpine image needs `apk add tzdata`. |
 | `warm` | `prepare: npm ci --ignore-scripts` | An image with your package manager's store filled, made once and used by every attempt. See [A warm image](#a-warm-image). |
@@ -220,6 +221,7 @@ A step's tool talks to its model provider, often through a gateway on this machi
 | `seatbelt` | Only the ports its credentials name, on any address of this Mac, so not even a server the step starts itself; a Unix socket only inside its place, and the DNS resolver's | `worktree` |
 | `bwrap` | Every port of this machine, and its abstract Unix sockets: the step shares this machine's network | `worktree` |
 | `vercel` | Nothing: a credential on `localhost` fails `bad_option` | `sandbox`, unattended included |
+| `e2b` | Nothing: a credential on `localhost` fails `bad_option` | `sandbox`, unattended included |
 
 At `worktree`, a step with `requires: { isolation: sandbox }` or `permissions: unattended` is not offered to the runtime, and an app's tool does not run there through [`teamai-sandbox-<tool>`](#through-an-app-teamai-sandbox-tool). On a filtered `docker` step, a client that ignores `HTTPS_PROXY` and `HTTP_PROXY` reaches nothing off this machine, and neither does a step whose environment names a proxy of yours: teamai does not pass the filter's traffic on to another proxy.
 
@@ -514,6 +516,43 @@ When `bwrap` is missing, or AppArmor on Ubuntu 24.04 or later keeps it from crea
 sudo apt install bubblewrap
 ```
 
+## E2B
+
+`e2b` creates a fresh [E2B sandbox](https://e2b.dev/docs) for each attempt. For command steps, set `E2B_API_KEY` on the host and use `sandbox: e2b` in your driver to select the built-in profile. To run Claude, give your team a profile like this one. Replace `acme-agent` with a template that has the Claude CLI installed, provides `tar` and allows root commands to use cgroup v2 with `cgroup.kill`.
+
+```yaml
+# sandboxes/e2b.yaml
+provider: e2b
+template: acme-agent
+timeout: 45m
+provider_auth:
+  E2B_API_KEY: env:E2B_API_KEY
+```
+
+```yaml
+# drivers/e2b.yaml
+schemaVersion: v1alpha1
+name: e2b
+tool: claude
+runtimes:
+  - use: sandbox
+    sandbox: e2b
+    options:
+      credentials:
+        CLAUDE_CODE_OAUTH_TOKEN: env:CLAUDE_CODE_OAUTH_TOKEN
+      max_parallel: 4
+```
+
+```sh
+teamai workflow start review --driver e2b
+```
+
+teamai reads `E2B_API_KEY` on the host. To use a file containing just the key, change its source to `file:~/.config/e2b-key`. Use a key file with a single hard link outside the worktree, run directory, tool homes and read-only paths (including the workflow folder). Keep the key out of the step environment and `credentials`. Only the tool running the prompt gets the Claude credential in this example.
+
+teamai copies the worktree, run directory and tool home to their absolute host paths in the sandbox. The Git directories and workflow folder are read-only. At the end, teamai copies back changes and deletions in the worktree and tool home, the result, and new or changed files in the run directory. Links come back as links. Closing the attempt deletes the sandbox without taking a snapshot.
+
+Set `timeout` between `1m` and `24h`, within your E2B plan's limit. If omitted, the sandbox lives until five minutes after the step's deadline, or for 45 minutes without a deadline. An explicit timeout must also leave those five minutes for copying files back.
+
 ## Vercel
 
 `vercel` runs each attempt in its own [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox), a microVM on Vercel. Its image ships Claude, so it offers Claude steps.
@@ -568,7 +607,7 @@ A team instance runs through a link named after it, and the wrapper runs that in
 ln -s "$(command -v teamai-runtime-sandbox)" ~/.local/bin/teamai-sandbox-acme-claude
 ```
 
-The sandbox is the outer runtime of the entry, never the inner one: a definition that runs `sandbox` through another runtime fails with `driver_invalid`. It must mount the place at its host paths and keep the tool from this machine, so `sbx` and a filtered `docker` serve ([what a step reaches](#what-a-step-reaches-of-this-machine)); `podman`, `seatbelt`, `bwrap` and `vercel` do not.
+The sandbox is the outer runtime of the entry, never the inner one: a definition that runs `sandbox` through another runtime fails with `driver_invalid`. It must mount the place at its host paths and keep the tool from this machine, so `sbx` and a filtered `docker` serve ([what a step reaches](#what-a-step-reaches-of-this-machine)); `podman`, `seatbelt`, `bwrap`, `vercel` and `e2b` do not.
 
 ```yaml
 # drivers/t3-sandboxed.yaml
@@ -632,7 +671,7 @@ When the sandbox runtime itself is killed, however (a crash, `kill -9`), what th
 | Provider | The step's processes |
 | --- | --- |
 | `seatbelt`, `bwrap` | End with the runtime, at once, even while the step is still starting. A process the step started in a session of its own (`setsid`) on `seatbelt` is the exception. |
-| `docker`, `podman`, `sbx`, `vercel` | Keep running in the sandbox; the resumed run stops them as above, and closing the attempt removes the sandbox. |
+| `docker`, `podman`, `sbx`, `vercel`, `e2b` | Keep running in the sandbox; the resumed run stops them as above, and closing the attempt removes the sandbox. |
 
 ```sh
 teamai workflow resume r7c41d09e2b6a5f13 --driver containers
@@ -653,7 +692,7 @@ sbx ls -q
 
 | Error | What happened | Next step |
 | --- | --- | --- |
-| `sandbox_unavailable` | `sbx`, `docker` or `podman` is not installed, its daemon or machine is not running, sbx has no network policy yet, the image cannot be pulled, or your sbx policy does not let a sandbox reach the port of this machine a base URL names. `bwrap` is missing or AppArmor keeps it from making a namespace (Ubuntu 24.04 or later); `seatbelt` runs on macOS older than 14, or inside another macOS sandbox, which macOS does not nest; `vercel` finds no Vercel sign-in. Nothing runs on the host instead. | Install or start it: `sbx daemon start`, Docker Desktop, `sudo systemctl start docker`, or `podman machine start`. For sbx, `sbx policy init balanced`, or the `sbx policy allow network localhost:<port>` the message names. For an image, check its name and `docker login <registry>`. For bwrap, the install command the message names for your distribution, and the AppArmor profile it names; for seatbelt, macOS 14, or start teamai from a terminal outside the app or tool whose sandbox it runs in; for vercel, `VERCEL_TOKEN` with `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID`, or `VERCEL_OIDC_TOKEN` (`vercel link`, then `vercel env pull`). |
+| `sandbox_unavailable` | `sbx`, `docker` or `podman` is not installed, its daemon or machine is not running, sbx has no network policy yet, the image cannot be pulled, or your sbx policy does not let a sandbox reach the port of this machine a base URL names. `bwrap` is missing or AppArmor keeps it from making a namespace (Ubuntu 24.04 or later); `seatbelt` runs on macOS older than 14, or inside another macOS sandbox, which macOS does not nest; `vercel` finds no Vercel sign-in or `e2b` cannot read its API key. Nothing runs on the host instead. | Install or start it: `sbx daemon start`, Docker Desktop, `sudo systemctl start docker`, or `podman machine start`. For sbx, `sbx policy init balanced`, or the `sbx policy allow network localhost:<port>` the message names. For an image, check its name and `docker login <registry>`. For bwrap, the install command the message names for your distribution, and the AppArmor profile it names; for seatbelt, macOS 14, or start teamai from a terminal outside the app or tool whose sandbox it runs in; for vercel, `VERCEL_TOKEN` with `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID`, or `VERCEL_OIDC_TOKEN` (`vercel link`, then `vercel env pull`). For E2B, check `E2B_API_KEY` on the host or the file named in `provider_auth`. |
 | `tool_unavailable` | The step's tool cannot sign in inside the sandbox | The command the message names: on sbx, `sbx run claude <any dir>` then `/login`, or `sbx secret set openai --oauth`; in a container, `claude setup-token`, then export `CLAUDE_CODE_OAUTH_TOKEN` and name it in `credentials` |
 | `credential_missing` | A credential's variable is not set where teamai runs, or a judge got no env credential its tool reads | Set the variable the message names, or add the key it names to `credentials` |
 | `confined_pending` | No runtime of the definition offers the judge's tool: the image lacks `node` or that tool, the definition names no key for it, Docker is older than 26.0.0 (25.0.5, 23.0.11), or the provider is `podman` or `sbx` | Add `node` and the tool to the image, add the tool's key to `credentials`, update Docker, or list `tools` in the definition |

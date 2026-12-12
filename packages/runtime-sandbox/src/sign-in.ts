@@ -1,6 +1,7 @@
 import { fitReason, type InitCredentials, type InitInstance } from '@teamai/runtime-protocol';
 import type { GatewayVariables } from '@teamai/tool-core/launch';
 import { SIGN_INS } from '@teamai/tool-definitions';
+import type { SandboxProviderName } from './options.js';
 import type { Unavailable } from './provider.js';
 import type { LAUNCHABLE } from './providers/cli.js';
 
@@ -20,7 +21,7 @@ import type { LAUNCHABLE } from './providers/cli.js';
 //
 
 /** The providers a tool signs in on, which decides how to sign it in. */
-export type SignInProvider = 'sbx' | 'docker' | 'podman' | 'seatbelt' | 'bwrap' | 'vercel';
+export type SignInProvider = SandboxProviderName;
 
 /**
  * How a tool signs in inside a sandbox: with a credential teamai gives or a login sbx keeps (`credentials`), or with
@@ -64,6 +65,7 @@ export const SIGN_IN = {
       seatbelt: CLAUDE_ON_ITS_OWN_HOME,
       bwrap: CLAUDE_ON_ITS_OWN_HOME,
       vercel: CLAUDE_HOSTED,
+      e2b: CLAUDE_HOSTED,
     },
   },
   codex: {
@@ -77,9 +79,10 @@ export const SIGN_IN = {
       seatbelt: CODEX_IN_A_CONTAINER,
       bwrap: CODEX_IN_A_CONTAINER,
       vercel: CODEX_IN_A_CONTAINER,
+      e2b: CODEX_IN_A_CONTAINER,
     },
   },
-  codebuddy: { by: 'credentials', env: SIGN_INS.codebuddy.variables, hint: { sbx: CODEBUDDY, docker: CODEBUDDY, podman: CODEBUDDY, seatbelt: CODEBUDDY, bwrap: CODEBUDDY, vercel: CODEBUDDY } },
+  codebuddy: { by: 'credentials', env: SIGN_INS.codebuddy.variables, hint: { sbx: CODEBUDDY, docker: CODEBUDDY, podman: CODEBUDDY, seatbelt: CODEBUDDY, bwrap: CODEBUDDY, vercel: CODEBUDDY, e2b: CODEBUDDY } },
   // teamai gives OpenCode no sign-in variable, so in a sandbox it runs its free models.
   opencode: { by: 'free' },
 } satisfies Record<(typeof LAUNCHABLE)[number], SignIn>;

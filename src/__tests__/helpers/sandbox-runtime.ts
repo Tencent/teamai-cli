@@ -13,21 +13,23 @@ const PACKAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.
  * `wrappers(state)` writes teamai's wrapper `teamai-sandbox-claude` for the runtime over `state` into a folder of its
  * own, and gives that folder, for the PATH of an app that runs Claude through the sandbox.
  */
-export async function sandboxOnFake(provider: 'docker' | 'sbx'): Promise<{ command: string; bin: string; args: (state: string) => string[]; wrappers: (state: string) => string; options: { provider: 'docker'; image: string } | { provider: 'sbx'; agent: string } }> {
+export async function sandboxOnFake(provider: 'docker' | 'sbx' | 'e2b'): Promise<{ command: string; bin: string; args: (state: string) => string[]; wrappers: (state: string) => string; options: { provider: 'docker'; image: string } | { provider: 'sbx'; agent: string } | { provider: 'e2b'; template: string } }> {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-sandbox-runtime-')));
-  const executable = await bundleRuntime({ entry: path.join(PACKAGE, 'main.ts'), outfile: path.join(dir, 'teamai-runtime-sandbox.mjs') });
+  const alias = provider === 'e2b' ? { e2b: path.join(PACKAGE, 'testing', 'e2b-fake-sdk.ts') } : undefined;
+  const executable = await bundleRuntime({ alias, entry: path.join(PACKAGE, 'main.ts'), outfile: path.join(dir, 'teamai-runtime-sandbox.mjs') });
 
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, provider), `#!/bin/sh\nFAKE_ENGINE_NAME=${provider} exec "${process.execPath}" "${path.join(PACKAGE, 'testing', 'fake-engine.mjs')}" "$@"\n`, { mode: 0o755 });
+  if (provider !== 'e2b') fs.writeFileSync(path.join(bin, provider), `#!/bin/sh\nFAKE_ENGINE_NAME=${provider} exec "${process.execPath}" "${path.join(PACKAGE, 'testing', 'fake-engine.mjs')}" "$@"\n`, { mode: 0o755 });
   // The fake docker's image, or the fake sbx's agent template: either holds the tools in `bin`. The image holds node, as
   // a docker step's network filter needs to keep the step from this machine; without it the sandbox offers worktree.
   const template = provider === 'docker' ? 'scenario/agent:1' : 'claude';
 
-  if (provider === 'docker') fs.symlinkSync(process.execPath, path.join(bin, 'node'));
+  if (provider !== 'sbx') fs.symlinkSync(process.execPath, path.join(bin, 'node'));
 
   const env = (state: string): string[] => [
     `PATH=${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`, `HOME=${path.join(state, 'home')}`, `FAKE_ENGINE_STATE=${path.join(state, 'engine')}`,
+    ...(provider === 'e2b' ? [`FAKE_VERCEL_STATE=${path.join(state, 'engine')}`, `FAKE_VERCEL_IMAGE=${bin}`, 'E2B_API_KEY=scenario-key'] : []),
     `FAKE_ENGINE_IMAGES=${JSON.stringify({ [template]: bin })}`,
   ];
 
@@ -44,6 +46,6 @@ export async function sandboxOnFake(provider: 'docker' | 'sbx'): Promise<{ comma
 
       return wrappers;
     },
-    options: provider === 'docker' ? { provider, image: template } : { provider, agent: template },
+    options: provider === 'docker' ? { provider, image: template } : provider === 'e2b' ? { provider, template } : { provider, agent: template },
   };
 }
