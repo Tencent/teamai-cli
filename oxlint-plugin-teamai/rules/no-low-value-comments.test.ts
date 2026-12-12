@@ -30,6 +30,34 @@ rule.invalid('rejects a JSDoc type in TypeScript', `
 export function find(name: string) { return name; }
 `);
 
+rule.invalid('rejects an empty parameter description before another tag', `
+/**
+ * @param root
+ * @returns The nearest team directory.
+ */
+export function find(root: string) { return root; }
+`, (output) => {
+  expect(output).toContain('has no description');
+});
+
+rule.invalid('rejects an empty final return tag', `
+/**
+ * @param root The worktree to search.
+ * @return
+ */
+export function find(root: string) { return root; }
+`);
+
+rule.valid('allows JSDoc descriptions that start on the next line', `
+/**
+ * @param root
+ *   Absolute path to the active worktree.
+ * @returns
+ *   The nearest team directory.
+ */
+export function find(root: string) { return root; }
+`);
+
 rule.invalid('rejects a test step label', `
 // Arrange
 export const state = 1;

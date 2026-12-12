@@ -75,7 +75,10 @@ export default defineRule({
 
       if (isTypeScript && lines.some((line) => JSDOC_TYPE.test(line))) return 'Drop the JSDoc type; TypeScript already has it.';
 
-      if (lines.some((line) => EMPTY_JSDOC_TAG.test(line))) return 'Drop the JSDoc tag that has no description.';
+      const emptyTag = lines.some((line, index) => EMPTY_JSDOC_TAG.test(line)
+        && (line === '@param' || index === lines.length - 1 || lines[index + 1]?.startsWith('@')));
+
+      if (emptyTag) return 'Drop the JSDoc tag that has no description.';
 
       if (isLine && lines.every((line) => COMMENTED_CODE.test(line))) return 'Delete commented-out code; git keeps the history.';
 
