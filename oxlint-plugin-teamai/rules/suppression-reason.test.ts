@@ -61,6 +61,21 @@ const settled = false;
 for (let now = Date.now(); !settled; now += 1000) tick(now);
 `);
 
+rule.invalid('rejects an unrelated block comment followed by code on the same line', `
+/** @deprecated Use readConfig instead. */ export const read = load;
+// @ts-expect-error
+export const count: number = 'text';
+`, (output) => {
+  expect(output).toContain('write the reason after the directive');
+}, { filename: 'src/__tests__/tools.type-test.ts' });
+
+rule.valid('allows a standalone multiline block explanation', `
+/* This fixture deliberately sends a string
+   where the API requires a number. */
+// @ts-expect-error
+export const count: number = 'text';
+`, { filename: 'src/__tests__/tools.type-test.ts' });
+
 rule.invalid('rejects a triple-slash TypeScript directive with no reason', `
 /// @ts-expect-error
 export const count: number = 'text';
