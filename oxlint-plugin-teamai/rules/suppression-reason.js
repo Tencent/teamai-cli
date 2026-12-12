@@ -23,9 +23,11 @@ export default defineRule({
         const ownLineCommentsByEndLine = new Map();
 
         for (const comment of comments) {
-          const { line, column } = comment.loc.start;
+          const { start, end } = comment.loc;
+          const before = (sourceCode.lines[start.line - 1] ?? '').slice(0, start.column);
+          const after = (sourceCode.lines[end.line - 1] ?? '').slice(end.column);
 
-          if ((sourceCode.lines[line - 1] ?? '').slice(0, column).trim() === '') ownLineCommentsByEndLine.set(comment.loc.end.line, comment);
+          if (before.trim() === '' && after.trim() === '') ownLineCommentsByEndLine.set(end.line, comment);
         }
 
         /**
