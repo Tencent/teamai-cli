@@ -39,7 +39,7 @@ export default defineRule({
         const command = stringLiteralValue(node.arguments[0]);
 
         if (name && (/^(?:chmod|symlink)(?:Sync)?$/.test(name)
-          || (/^(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)$/.test(name) && command !== undefined && /^(?:ba|z)?sh\b/.test(command)))) context.report({ node, message });
+          || (/^(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)$/.test(name) && command !== undefined && /^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh(?:\.exe)?(?=$|[\s;&|<>])/.test(command)))) context.report({ node, message });
       },
       Literal(node) {
         const value = stringLiteralValue(node);
