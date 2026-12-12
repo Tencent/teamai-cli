@@ -1490,6 +1490,63 @@ export class AgentsHandler extends ResourceHandler {
   }
 
   /**
+   * Remove the copies the last pull delivered of the agents the team repo no
+   * longer has, as one the team deleted with a plain commit: no tombstone names
+   * it, and no team scan finds it (#2449). An agent the repo still has in any
+   * namespace stays, whatever kept it from this pull: a workspace holding it
+   * back because two children ship it differently (#913), a role or project that
+   * does not select it, or a placement elsewhere. A copy the member changed
+   * stays, named unless `removedByTeam` names it, whose passes have said so
+   * already.
+   */
+  async removeUndeliveredCopies(
+    teamConfig: TeamaiConfig,
+    localConfig: LocalConfig,
+    delivered: readonly ResourceItem[],
+    ledger: DeliveryLedger,
+    removedByTeam: ReadonlySet<string>,
+  ): Promise<void> {
+    const previous = ledger.previous;
+
+    if (previous === undefined) return;
+    const live = new Set(delivered.map(({ name }) => name));
+    let teamStems: Set<string> | undefined;
+
+    // Every agent the team repo still has, in any namespace: one present but
+    // not delivered here is not one the team deleted, so its copy stays.
+    const inTeamRepo = async (stem: string): Promise<boolean> => {
+      teamStems ??= new Set((await this.scanTeamForPull(teamConfig, localConfig)).map(({ name }) => name));
+
+      return teamStems.has(stem);
+    };
+
+    for (const { tool, dir, sidecar } of await this.agentToolDirs(teamConfig, localConfig)) {
+      for (const copy of Object.keys(previous).filter((file) => path.dirname(file) === dir)) {
+        const stem = agentStemFromFilename(path.basename(copy));
+
+        if (stem === null || live.has(stem) || BUILTIN_AGENT_NAMES.has(stem)) continue;
+
+        if (await inTeamRepo(stem)) continue;
+
+        // A link is the member's, whatever its target holds (#993).
+        if (await isLink(copy) || !await pathExists(copy)) continue;
+
+        if (!await recordedUnchanged(previous, copy)) {
+          if (!removedByTeam.has(stem)) log.warn(`[${installScopeName(localConfig.scope)}] Kept ${copy}: teamai no longer delivers ${stem} here, but you changed this copy. Delete it when you no longer need it.`);
+          continue;
+        }
+
+        if (await keepsTrackedCopy(copy)) continue;
+        await removeDelivered(ledger, copy);
+        recordAgentModel(ledger.agentModels, stem, tool, undefined);
+
+        if (sidecar !== null) await updateJoycodeAgentIndex(joycodeIndexSidecar(sidecar, dir), { kind: 'remove', file: path.basename(copy) }, ledger);
+        log.debug(`[${installScopeName(localConfig.scope)}] Removed ${stem} from ${tool}: no longer delivered here`);
+      }
+    }
+  }
+
+  /**
    * Every tool that receives `item`, with the path and the bytes `pullItem`
    * writes there.
    *
