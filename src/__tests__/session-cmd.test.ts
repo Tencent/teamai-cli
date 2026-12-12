@@ -897,7 +897,7 @@ describe('session migrate interactive picker', () => {
       filePath: '/tmp/tgt.jsonl',
       fidelity: { score: 1 },
     };
-    feedAnswers(['n', '11']);
+    feedAnswers(['1junk', 'n', '11']);
     await runSession('migrate', '-s', 'fakeplat', '-t', 'tgtplat', '--cwd', '/run/dir');
 
     // The picker is on page 2 by the time the number is entered, and the
