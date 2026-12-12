@@ -253,7 +253,7 @@ import {
   SELF_MODE_AGENT_CHOICES,
   KNOWN_AGENTS,
 } from './known-agents.js';
-import { descriptorOf, TOOL_ORDER } from './tool-registry.js';
+import { descriptorOf, toolOf, TOOL_ORDER } from './tool-registry.js';
 import { reloadToolHomesHistory } from './tool-home.js';
 import { describeToolHomeChange, recordToolHomes, type ToolHomeChange } from './tool-home-record.js';
 import { judgeInstanceHomesAsInit, leftInstanceHookFiles } from './tool-instances.js';
@@ -276,7 +276,11 @@ function unknownAgentIds(agentIds: string[], teamTools: readonly string[]): stri
 function validateGitInitAgentIds(agentIds: string[], teamTools: readonly string[]): boolean {
   const unknown = unknownAgentIds(agentIds, teamTools);
 
-  if (unknown.length === 0) return true;
+  if (unknown.length === 0) {
+    warnAboutUndeliveredAgentIds(agentIds, teamTools);
+
+    return true;
+  }
 
   const subject = unknown.map((id) => '"' + id + '"').join(', ');
 
@@ -290,6 +294,20 @@ function validateGitInitAgentIds(agentIds: string[], teamTools: readonly string[
   );
 
   return false;
+}
+
+/** Warns about the ids of `agentIds` that `teamai pull` writes nothing to: known agents (gemini, windsurf) that are neither a tool teamai ships nor in `teamTools`. */
+function warnAboutUndeliveredAgentIds(agentIds: string[], teamTools: readonly string[]): void {
+  const undelivered = agentIds.filter((id) => toolOf(id) === undefined && !teamTools.includes(id));
+
+  if (undelivered.length === 0) return;
+  const subject = undelivered.map((id) => '"' + id + '"').join(', ');
+
+  log.warn(
+    'teamai pull delivers nothing to ' + subject + ': ' + (undelivered.length === 1 ? 'it is' : 'they are') +
+    ' not a tool teamai ships, and teamai.yaml\'s toolPaths does not name ' + (undelivered.length === 1 ? 'it' : 'them') +
+    '. Add ' + undelivered.map((id) => 'toolPaths.' + id).join(', ') + ' to teamai.yaml in the team repo to deliver to ' + (undelivered.length === 1 ? 'it' : 'them') + '.',
+  );
 }
 
 function warnAboutUncheckedHttpAgentIds(agentIds: string[]): void {

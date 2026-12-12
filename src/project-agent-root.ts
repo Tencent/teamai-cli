@@ -38,6 +38,9 @@ function resolveSkillsPath(
     if (fromTeam) return fromTeam;
   }
 
+  // A known agent that is not a tool teamai ships (gemini, windsurf) gets nothing from pull until teamai.yaml gives it toolPaths, so its root would stay empty.
+  if (toolOf(tool) === undefined) return undefined;
+
   return KNOWN_AGENTS.find((agent) => agent.id === tool)?.skillsPath;
 }
 
