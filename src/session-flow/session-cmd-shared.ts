@@ -61,14 +61,18 @@ export function safeText(value: string): string {
  */
 let lineQueue: string[] = [];
 let lineResolver: ((line: string) => void) | null = null;
-let lineReaderStarted = false;
+let inputEnded = false;
 let sharedRl: readline.Interface | null = null;
 
 function startLineReader(): void {
-  if (lineReaderStarted) return;
-  lineReaderStarted = true;
+  if (sharedRl) return;
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   sharedRl = rl;
+  rl.on('close', () => {
+    inputEnded = true;
+    lineResolver?.('');
+    lineResolver = null;
+  });
   rl.on('line', (line) => {
     if (lineResolver) {
       const r = lineResolver;
@@ -92,6 +96,8 @@ export function closeStdin(): void {
   }
 
   lineResolver = null;
+  inputEnded = false;
+  lineQueue.length = 0;
 }
 
 /**
@@ -101,33 +107,14 @@ export function closeStdin(): void {
 export function ask(question: string): Promise<string> {
   startLineReader();
 
+  const queued = lineQueue.shift();
+
+  if (queued !== undefined) return Promise.resolve(queued);
+
+  if (inputEnded) return Promise.resolve('');
+
   return new Promise((resolve) => {
-    const queued = lineQueue.shift();
-
-    if (queued !== undefined) {
-      resolve(queued);
-
-      return;
-    }
-
-    // When stdin closes (EOF / pipe end), 'line' never fires and the promise
-    // hangs until the event loop drains, then the process exits silently —
-    // a scripted call gets exit 0 and no output, which looks like success.
-    // Resolve an empty string explicitly so callers take their own "Cancelled." branch.
-    const onEnd = () => {
-      if (lineResolver) {
-        const r = lineResolver;
-        lineResolver = null;
-        r('');
-      }
-    };
-
-    sharedRl?.once?.('close', onEnd);
-    lineResolver = (line) => {
-      sharedRl?.off?.('close', onEnd);
-      resolve(line);
-    };
-
+    lineResolver = resolve;
     process.stdout.write(question);
   });
 }
