@@ -309,13 +309,19 @@ async function until(check: () => boolean, ms: number): Promise<boolean> {
 }
 
 /** Waits for `check`, else stops `pid` and fails with what its run printed. */
-async function waitOn(check: () => boolean, ms: number, pid: () => number, running: Promise<RunResult>): Promise<void> {
+async function waitOn(check: () => boolean, ms: number, pid: () => number, running: Promise<RunResult>, describeTimeout?: () => string): Promise<void> {
   if (await until(check, ms)) return;
 
   const timedOutPid = pid();
+  let detail: string | undefined;
+  try {
+    detail = describeTimeout?.();
+  } catch (error) {
+    detail = `Could not collect timeout details: ${String(error)}`;
+  }
   const result = signalPid(timedOutPid, 'SIGTERM');
 
-  expect.fail(`Condition not met within ${ms}ms (pid ${timedOutPid}, SIGTERM: ${result})\n${said(await running)}`);
+  expect.fail(`Condition not met within ${ms}ms (pid ${timedOutPid}, SIGTERM: ${result})\n${detail ? detail + '\n' : ''}${said(await running)}`);
 }
 
 /** The processes, by pid, whose working directory is inside `dir`: what a member or the command of its step left running. */
@@ -613,7 +619,8 @@ describe('the fleet', () => {
 
     let bobPid = 0;
     const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build'], (pid) => { bobPid = pid; });
-    await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking);
+    await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
+        () => `Before SIGTERM: fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
     const command = Number(fs.readFileSync(pidFile, 'utf8'));
     expect(signalPid(bobPid, 'SIGKILL')).toBe('sent');
     await taking;
@@ -652,7 +659,8 @@ describe('the fleet', () => {
       const run = fresh() ?? '';
 
       const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
-      await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking);
+      await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking,
+        () => `Before SIGTERM: fenced.pid exists=${fs.existsSync(pidFile)}; claim states=${records(run).map((record) => record.state).join(',') || '(none)'}`);
       command = Number(fs.readFileSync(pidFile, 'utf8'));
       expect(signalPid(bobPid, signal)).toBe('sent');
       if (signal === 'SIGKILL') await taking;
