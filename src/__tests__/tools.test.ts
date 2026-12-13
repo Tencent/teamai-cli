@@ -71,6 +71,7 @@ describe('TOOLS home', () => {
     'claude.mcp': 'Claude Code keeps its user MCP servers in ~/.claude.json, beside ~/.claude',
     'hermes.claudemd': 'retired ~/AGENTS.md, kept only so cleanup can find it; Hermes reads SOUL.md',
     'workbuddy.claudemd': 'retired ~/AGENTS.md, kept only so cleanup can find it',
+    'workbuddypro.claudemd': 'retired ~/AGENTS.md, kept only so cleanup can find it',
   };
 
   it('holds every user-scope path of the tool, apart from the listed exceptions', () => {

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { loadMemberSettings, ownMemberSettings } from '../config.js';
 import { getDataHome, getUserConfigPath, installScopeName, type LocalConfig } from '../types.js';
 import { expandHome } from '@teamai/shared/home';
+import type { TokenUsage } from '@teamai/tool-core/stdout';
 
 /** Where the member names the tool for teamai's AI work, the most specific first. */
 export type MemberToolSource = 'TEAMAI_AI_TOOL' | 'ai.tool (project)' | 'ai.tool (machine)';
@@ -40,7 +41,7 @@ export type CallErrorKind = 'no_tool' | 'override_invalid' | 'tool_not_accepted'
 
 export class CallError extends Error {
   /** `tool`: the tool the call ran on, for a call that launched one. */
-  constructor(readonly kind: CallErrorKind, message: string, readonly tool?: string) {
+  constructor(readonly kind: CallErrorKind, message: string, readonly tool?: string, readonly tokens?: TokenUsage) {
     super(message);
     this.name = 'CallError';
   }

@@ -105,6 +105,7 @@ describe('detectHomeInstalledAgents', () => {
       'workbuddy',
       'muse',
       'agy',
+      'dsh',
     ]);
   });
 });

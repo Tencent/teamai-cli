@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { hold, recordStore } from './journal.js';
 
@@ -15,7 +15,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  fs.chmodSync(dir, 0o700);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -54,9 +53,16 @@ describe('a record store', () => {
   it('leaves the previous record and no temporary file when a write fails', () => {
     const store = recordStore(dir, PlaceSchema);
     store.write('t3-r1', { handle: 't3-r1', run: 'r1' });
-    fs.chmodSync(dir, 0o500);
+    // A read-only folder fails the rename on POSIX only; on Windows the mode does not stop a write into the directory, so force the failure instead of chmodding it down.
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+    });
 
-    expect(() => store.write('t3-r1', { handle: 't3-r1', run: 'r2' })).toThrow();
+    try {
+      expect(() => store.write('t3-r1', { handle: 't3-r1', run: 'r2' })).toThrow();
+    } finally {
+      rename.mockRestore();
+    }
     expect(store.read('t3-r1')).toEqual({ kind: 'found', record: { handle: 't3-r1', run: 'r1' } });
     expect(fs.readdirSync(dir)).toEqual(['t3-r1.json']);
   });

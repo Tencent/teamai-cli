@@ -3,6 +3,7 @@ import { UNKNOWN, UNKNOWN_READS, type ToolDescriptor } from '@teamai/tool-core/d
 /** Codex and the two internal builds of it, which keep their own home, command and sessions. */
 export const tools = {
   codex: {
+    receivesDeliveredModels: true,
     instances: true,
     home: { dir: '.codex', rootVariable: 'CODEX_HOME' },
     skillLoad: { calls: [], promptForm: '$name' },

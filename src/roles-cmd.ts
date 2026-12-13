@@ -10,15 +10,18 @@ import { log } from '@teamai/shared/log';
 import { pullLatest, runManifestEdit, pushManifestChange } from './manifest-edit.js';
 import type { GlobalOptions, LocalConfig, TeamaiConfig } from './types.js';
 import { askQuestion, askConfirmation } from './utils/prompt.js';
+import { namespacesNamingNothing, withoutNamespaces } from './namespace-resolver.js';
 
 /**
  * Parse a comma-separated string into a trimmed, non-empty string array.
  */
 function parseNamespaces(input: string): string[] {
-    return input
+    // A repeated name is kept once, as `projects add --namespaces` does: two
+    // identical entries in a role's resource lists say nothing new.
+    return [...new Set(input
         .split(',')
         .map((s) => s.trim())
-        .filter(Boolean);
+        .filter(Boolean))];
 }
 
 // ─── roles init ─────────────────────────────────────────
@@ -304,7 +307,7 @@ export async function rolesSet(
     }
 
     // Validate additional roles
-    const additionalRoles = (options.add ?? []).filter((id) => id !== primaryRole);
+    const additionalRoles = [...new Set((options.add ?? []).filter((id) => id !== primaryRole))];
 
     for (const id of additionalRoles) {
         if (!validIds.has(id)) {
@@ -538,11 +541,23 @@ export async function rolesUpdate(
         }
 
         if (hasRemoveNs) {
-            const toRemove = new Set(parseNamespaces(options.removeNamespaces!));
-            updatedNamespaces = updatedNamespaces.filter((ns) => !toRemove.has(ns));
+            const toRemove = parseNamespaces(options.removeNamespaces!);
+            const namingNothing = namespacesNamingNothing(updatedNamespaces, toRemove);
+
+            if (namingNothing.length > 0) {
+                log.error(
+                    `Role "${roleId}" has no namespace ${namingNothing.map((name) => `"${name}"`).join(', ')}. `
+                    + `Its namespaces: ${existingRole.resources.skills.join(', ')}. Nothing was changed.`,
+                );
+                process.exitCode = 1;
+
+                return;
+            }
+
+            updatedNamespaces = withoutNamespaces(updatedNamespaces, toRemove);
         }
 
-        if (updatedNamespaces.length === 0) {
+        if ((hasAddNs || hasRemoveNs) && updatedNamespaces.length === 0) {
             log.error('Cannot remove all namespaces. A role must have at least one namespace.');
             process.exitCode = 1;
 
@@ -552,13 +567,13 @@ export async function rolesUpdate(
         const updatedRole: TeamRole = {
             ...existingRole,
             description: hasDesc ? options.description! : existingRole.description,
-            resources: {
+            resources: hasAddNs || hasRemoveNs ? {
                 // Keeps the hand-declared types (env, hooks, mcp, models, docs).
                 ...existingRole.resources,
                 knowledge: updatedNamespaces,
                 skills: updatedNamespaces,
                 agents: updatedNamespaces,
-            },
+            } : existingRole.resources,
         };
 
         const updatedManifest: RolesManifest = {

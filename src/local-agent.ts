@@ -1,14 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { promisify } from 'node:util';
 import fse from 'fs-extra';
-import { copyRegularFile, copyRegularTree, openRegularFile, readRegularFile, readRegularFileSync } from '@teamai/shared/regular-file';
+import { copyRegularFile, copyRegularTree, openRegularFile, openRegularFileNoLink, readRegularFile, readRegularFileSync } from '@teamai/shared/regular-file';
 import { z } from 'zod';
 import { log } from '@teamai/shared/log';
-import { detachChild } from '@teamai/shared/exec';
+import { detachChild, probeBinary } from '@teamai/shared/exec';
+import { identityOf, isSameProcess, ProcessIdentitySchema, signalPid } from '@teamai/shared/process-group';
 import { parseFrontmatter } from './utils/frontmatter.js';
 import {
   ensureDir,
@@ -34,16 +36,18 @@ import { parseHookEvent } from './dashboard-collector.js';
 import { resolveHookCwd } from './utils/hook-cwd.js';
 import { isInteractive } from './utils/prompt.js';
 import { getAgentVersion } from './agent-version.js';
-import { getMachineId, deriveLocalAgentId } from './machine-id.js';
+import { getMachineId, deriveInstanceId, deriveLocalAgentId } from './machine-id.js';
 import { EXCLUDED_RULE_NAMES } from './builtin-rules.js';
 import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename } from './resources/rule-format.js';
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
-import { resolveTeamaiEntryScript } from './builtin-hooks.js';
+import { resolveCliEntry, resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
+import { grokModelOf, isGrokModelKey, readGrokConfig, setGrokDefault, spliceGrokModel, type GrokConfig, type GrokModel } from './grok-models.js';
 import {
   supportsTransport,
   renderJsonEntry,
-  renderCodexBlock,
+  isTomlMcp,
+  renderTomlMcpBlock,
   entryHash,
   museEntryHash,
   serverNameProblem,
@@ -54,6 +58,7 @@ import {
   isTeamaiBareCopy,
   ownsJsonMcpEntry,
   writeJsonDoc,
+  withMcpLock,
   restoreMcpDoc,
   writeCodexAtomic,
   spliceCodexBlock,
@@ -88,7 +93,7 @@ import {
   retiredFilesOfReached, nativeProjectInstructions,
 } from './instruction-targets.js';
 import { opencodeV1ClaudeFile } from './resources/opencode-config.js';
-import { reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
+import { commandFingerprint, reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
 import {
   resolveBaseDir,
   scopedToolPaths,
@@ -99,7 +104,9 @@ import {
   resolveGitExclude,
   resolveToolRootDir,
   CLAUDE_TOOL_ID,
+  CODEX_TOOL_ID,
   DEFAULT_CLAUDE_ROOT,
+  RELOCATABLE_TOOLS,
   getTokenPath,
   TEAMAI_CLAUDEMD_START,
   TEAMAI_CLAUDEMD_END,
@@ -138,8 +145,22 @@ import { acquireLock, releaseLock } from './update.js';
 import { parseJson, JsonValueSchema, type JsonValue, isJsonObject, JsonObjectSchema, type JsonObject } from '@teamai/shared/json';
 import { editJsonText, parseJsonAs } from './utils/json.js';
 import { parseYaml } from '@teamai/shared/yaml';
+import { getHermesConfigPath } from './hermes-config.js';
 import { resolveOpenclawConfigPath } from './openclaw-home.js';
 import { realHost, toolHome } from './tool-home.js';
+import {
+  codexContainerHash,
+  codexManagedContainer,
+  codexProviderBaseUrl,
+  codexString,
+  hasInlineModelProviders,
+  parseCodex,
+  renderTeamaiProviderBlock,
+  setCodexProviderBlock,
+  setTopLevelString,
+  teamaiProviderTable,
+} from './models/codex-config.js';
+import { CODEX_BASE_INSTRUCTIONS } from './models/codex-instructions.js';
 import YAML from 'yaml';
 import { signalChild } from '@teamai/shared/process-group';
 
@@ -171,8 +192,24 @@ const LOCAL_AGENT_FETCH_TIMEOUT_MS = 15_000;
  */
 const LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS = 3_000;
 
+/**
+ * Soft total budget for foreground session-start sync + inline command execution.
+ * Kept safely below the 8s handler timeout and 9s hard exit so remaining commands
+ * are handed off cleanly to the detached worker instead of being killed mid-flight.
+ */
+const SESSION_START_SOFT_BUDGET_MS = 5_500;
+
+/** Minimum remaining foreground budget required before starting a network download. */
+const MIN_FOREGROUND_DOWNLOAD_BUDGET_MS = 1_500;
+
 /** Active per-fetch timeout; overridden to the hook value inside foreground hooks. */
 let activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+/** Commands a foreground hook wrote aside; spawned after this process releases the sync lock. */
+let deferredApplyFile: string | undefined;
+
+/** Inventory a foreground session-start wrote aside; reported after this process releases the sync lock. */
+let deferredInventoryFile: string | undefined;
 
 type LocalAgentScope = 'instance' | 'user' | 'project';
 
@@ -232,6 +269,9 @@ export interface LocalAgentConfig {
   userGroupId?: number;
   userGroupName?: string;
   workspaceBindings: Record<string, WorkspaceBinding>;
+  /** Knot keeps its device runtime and project binding separate from other tools. */
+  knotRuntime?: KnotA2aRuntime;
+  knotWorkspaceBinding?: { workspace: string; projectId: number };
   /**
    * Optional per-endpoint path overrides. Maps a logical route name to a custom
    * path so a backend that does not use the default `/api/local-agent/*` layout
@@ -363,6 +403,18 @@ const ModelDeliveryEntryRecordSchema = z.object({
   hash: z.string().min(1),
 }).catchall(JsonValueSchema);
 
+const CodexTopLevelBackupSchema = z.object({
+  model: z.string().nullable(),
+  model_provider: z.string().nullable(),
+  model_catalog_json: z.string().nullable(),
+});
+
+const CodexTopLevelRecordSchema = z.object({
+  owned: z.boolean(),
+  previous: CodexTopLevelBackupSchema.optional(),
+  writtenHashes: z.record(z.string(), z.string()).optional(),
+});
+
 const ModelDeliveryFileRecordSchema = z.object({
   agent: ModelConfigToolSchema,
   provider: z.string().min(1),
@@ -373,6 +425,12 @@ const ModelDeliveryFileRecordSchema = z.object({
   rowCreated: z.boolean().optional(),
   /** The DSH llm-pi-ai row already carried a config before teamai wrote it. */
   rowHadConfig: z.boolean().optional(),
+  /** Grok: the `[models] default` teamai set; any other value there is the member's choice. */
+  defaultModel: z.string().min(1).optional(),
+  /** Codex candidate file named by `model_catalog_json`. */
+  catalogFile: z.string().optional(),
+  /** Whether teamai owns Codex's top-level model selection, and what it replaced. */
+  codexTopLevel: CodexTopLevelRecordSchema.optional(),
 }).catchall(JsonValueSchema);
 
 const ModelDeliveryCredentialRecordSchema = z.object({
@@ -464,6 +522,12 @@ function messageOf(cause: unknown): string {
 }
 
 function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
+  // codex-internal and tcodex normalize to codex, but this phase only writes the
+  // real Codex home. Reject them before that fold so their config stays untouched.
+  if (tool === 'codex-internal' || tool === 'tcodex') return undefined;
+
+  if (tool === 'codex') return 'codex';
+
   const normalized = normalizeAgentType(tool ?? '');
 
   if (normalized === 'codebuddy' || normalized === 'codebuddy-internal') return 'codebuddy';
@@ -472,7 +536,7 @@ function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
 
   if (normalized === 'claude') return 'claude';
 
-  if (normalized === 'openclaw' || normalized === 'hermes' || normalized === 'dsh') return normalized;
+  if (normalized === 'openclaw' || normalized === 'hermes' || normalized === 'dsh' || normalized === 'grok') return normalized;
 
   return undefined;
 }
@@ -497,6 +561,7 @@ interface LocalAgentContext {
   tool?: string;
   status?: string;
   event?: DashboardEvent;
+  knotAgentId?: string;
 }
 
 function getTeamaiHomePath(): string {
@@ -539,6 +604,10 @@ function getConfigPath(): string {
   return path.join(getLocalAgentHome(), CONFIG_FILE);
 }
 
+function getHermesA2aOwnerPath(): string {
+  return path.join(getLocalAgentHome(), 'hermes-a2a-owner.json');
+}
+
 function getManifestPath(): string {
   return path.join(getLocalAgentHome(), MANIFEST_FILE);
 }
@@ -572,6 +641,24 @@ function compileClaudemdBlock(contents: string[]): string | null {
 
 function normalizeEndpoint(endpoint: string): string {
   return endpoint.trim().replace(/\/+$/, '');
+}
+
+/**
+ * Only an http(s) URL can be a teamai endpoint. Anything else would be stored
+ * and reported as configured, then fail on every report and sync.
+ */
+export function assertHttpEndpoint(endpoint: string): void {
+  let parsed: URL;
+
+  try {
+    parsed = new URL(endpoint.trim());
+  } catch {
+    throw new Error(`Endpoint must be an http(s) URL: ${endpoint}`);
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Endpoint must be an http(s) URL: ${endpoint}`);
+  }
 }
 
 /** Normalize a route override so it is a leading-slash path (endpoint has no trailing slash). */
@@ -630,7 +717,11 @@ function resolveLocalAgentId(context: LocalAgentContext): string {
   if (envOverride) return envOverride;
   const agentType = context.tool ?? 'workbuddy';
 
-  return deriveLocalAgentId(agentType, getMachineId(), resolveAgentInstallPath(agentType));
+  const installPath = agentType === 'knot' && context.knotAgentId
+    ? path.join(resolveAgentInstallPath(agentType), context.knotAgentId)
+    : resolveAgentInstallPath(agentType);
+
+  return deriveLocalAgentId(agentType, getMachineId(), installPath);
 }
 
 /**
@@ -735,6 +826,16 @@ async function memberToolRoots(workspacePath?: string): Promise<Record<string, s
 /** Claude Code's user root on this machine, honoring a relocated CLAUDE_CONFIG_DIR. */
 async function claudeUserRoot(): Promise<string> {
   return resolveToolRootDir(CLAUDE_TOOL_ID, DEFAULT_CLAUDE_ROOT, await memberToolRoots());
+}
+
+/** Codex's user root: CODEX_HOME, else the root `teamai init` recorded, else ~/.codex. */
+async function codexUserRoot(): Promise<string> {
+  const { envVar, defaultRoot } = RELOCATABLE_TOOLS[CODEX_TOOL_ID];
+  const fromEnv = envVar ? process.env[envVar]?.trim() : undefined;
+
+  if (fromEnv) return fromEnv;
+
+  return resolveToolRootDir(CODEX_TOOL_ID, defaultRoot, await memberToolRoots());
 }
 
 /**
@@ -843,8 +944,10 @@ function getPluginStatePath(): string {
   return path.join(getLocalAgentHome(), 'plugins.json');
 }
 
-async function readPluginState(): Promise<Record<string, PluginState>> {
-  return (await readJson<Record<string, PluginState>>(getPluginStatePath())) ?? {};
+type LocalAgentPluginState = PluginState & { a2a?: A2aPluginRuntime };
+
+async function readPluginState(): Promise<Record<string, LocalAgentPluginState>> {
+  return (await readJson<Record<string, LocalAgentPluginState>>(getPluginStatePath())) ?? {};
 }
 
 /**
@@ -852,7 +955,7 @@ async function readPluginState(): Promise<Record<string, PluginState>> {
  * cannot be acquired within the timeout, throws (the caller skips this cycle
  * rather than writing without the lock — reconcile is throttled, so skipping is safe).
  */
-async function withPluginStateLock(mutate: (m: Record<string, PluginState>) => void): Promise<void> {
+async function withPluginStateLock(mutate: (m: Record<string, LocalAgentPluginState>) => void): Promise<void> {
   const statePath = getPluginStatePath();
   const lockPath = `${statePath}.lock`;
   await ensureDir(path.dirname(lockPath));
@@ -879,7 +982,7 @@ async function withPluginStateLock(mutate: (m: Record<string, PluginState>) => v
   try {
     const m = await readPluginState();
     mutate(m);
-    await writeJson(statePath, m);
+    await writeJsonAtomic(statePath, m);
   } finally {
     await fs.promises.rm(lockPath, { force: true });
   }
@@ -949,6 +1052,13 @@ const TextMapSchema = z.record(z.string(), JsonValueSchema).transform((map) => O
     return text.success ? [[key, text.data]] : [];
   })));
 
+const A2aRuntimePathSchema = z.string().max(512).refine((value) => path.isAbsolute(value) && !/[\0\r\n]/.test(value));
+
+const KnotA2aRuntimeSchema = z.strictObject({
+  agentId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  workspace: A2aRuntimePathSchema,
+});
+
 /**
  * config.json as teamai reads it. A person edits it too (`routes` is set by
  * hand only), so a field of another type reads as absent and a map entry that
@@ -963,6 +1073,8 @@ const StoredLocalAgentConfigSchema = z.looseObject({
   localAgentId: OptionalText,
   createdAt: OptionalText,
   workspaceBindings: z.record(z.string(), JsonValueSchema).catch({}),
+  knotRuntime: KnotA2aRuntimeSchema.optional().catch(undefined),
+  knotWorkspaceBinding: z.object({ workspace: z.string(), projectId: z.number().int().positive() }).optional().catch(undefined),
   userGroupId: z.number().optional().catch(undefined),
   userGroupName: OptionalText,
   routes: TextMapSchema.optional().catch(undefined),
@@ -1427,6 +1539,88 @@ export function tokenForAgent(config: Pick<LocalAgentConfig, 'token' | 'agentTok
   return config.token ?? Object.values(config.agentTokens ?? {})[0];
 }
 
+function a2aEndpointScheme(endpoint: string): 'http' | 'https' | undefined {
+  if (endpoint.startsWith('http://')) return 'http';
+
+  if (endpoint.startsWith('https://')) return 'https';
+
+  return undefined;
+}
+
+type A2aTool = 'openclaw' | 'hermes' | 'knot';
+
+function a2aToken(config: LocalAgentConfig, tool: A2aTool): string | undefined {
+  if (tool === 'knot') {
+    const token = config.agentTokens?.knot;
+
+    return token?.startsWith('sk-') ? token : undefined;
+  }
+
+  if (tool === 'hermes' && !config.agentTokens?.hermes && legacyTokenAgent(config) !== 'hermes') return undefined;
+
+  const token = tokenForAgent(config, tool);
+
+  return token?.startsWith('sk-') ? token : undefined;
+}
+
+function canRunA2aControl(config: LocalAgentConfig, tool: A2aTool): boolean {
+  return os.platform() === 'linux' && a2aEndpointScheme(config.endpoint) !== undefined
+    && a2aToken(config, tool) !== undefined
+    && (!isCloudStudioSandbox() || process.env.TEAMAI_ALLOW_SANDBOX_REPORT === '1');
+}
+
+export function canRunOpenClawA2aControl(config: LocalAgentConfig): boolean {
+  return canRunA2aControl(config, 'openclaw');
+}
+
+/** Serialize OpenClaw service registration with HTTP source shutdown. */
+export async function withOpenClawA2aControlLock(install: () => Promise<void>): Promise<void> {
+  if (!await acquireLocalAgentLock(5_000)) return;
+
+  try {
+    await install();
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+export function canRunHermesA2aControl(config: LocalAgentConfig): boolean {
+  return process.env.HERMES_SAFE_MODE !== '1' && canRunA2aControl(config, 'hermes');
+}
+
+/** The first qualifying Gateway hook pins the profile without rotating its device identity. */
+export async function claimHermesA2aProfile(home: string, install?: () => Promise<boolean>): Promise<boolean> {
+  const config = await loadLocalAgentConfig({ dryRun: true, envFallback: false });
+
+  if (!config || !canRunHermesA2aControl(config)) return false;
+  const profile = await canonicalHermesA2aProfile(home);
+
+  if (!profile || !await acquireLocalAgentLock(5_000)) return false;
+
+  try {
+    const current = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!current || !canRunHermesA2aControl(current)) return false;
+    const owner = await readHermesA2aOwner();
+
+    if (owner?.endpoint === current.endpoint && owner.profile !== profile) return false;
+
+    if (await canonicalHermesA2aProfile(home) !== profile) return false;
+
+    if (owner && owner.profile !== profile && await removeHermesA2aProfileHook(owner.profile)) return false;
+
+    if (install && !await install()) return false;
+
+    if (owner?.endpoint !== current.endpoint) {
+      await writeJsonAtomic(getHermesA2aOwnerPath(), { endpoint: current.endpoint, profile });
+    }
+
+    return true;
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
 /** Request headers by name. */
 interface HttpHeaders {
   [name: string]: string;
@@ -1443,6 +1637,16 @@ function authHeaders(token: string | undefined, json = true): HttpHeaders {
   }
 
   return headers;
+}
+
+class LocalAgentHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'LocalAgentHttpError';
+    this.status = status;
+  }
 }
 
 async function localAgentFetch<T = JsonValue>(
@@ -1486,7 +1690,7 @@ async function localAgentFetch<T = JsonValue>(
       ? String(body.error)
       : text || `${response.status} ${response.statusText}`;
 
-    throw new Error(message);
+    throw new LocalAgentHttpError(response.status, message);
   }
 
   // SAFETY: not checked here. T is the response body the caller names for `route`, as the backend
@@ -1543,12 +1747,42 @@ function redactSecrets(s: string): string {
  * emit 'close', producing a false timeout even though the command itself finished.
  * Rejects on non-zero exit, termination by signal, or timeout.
  */
-export async function execPluginCommand(cmd: string, timeoutMs: number): Promise<void> {
-  const { spawn } = await import('node:child_process');
+export async function execPluginCommand(
+  cmd: string,
+  timeoutMs: number,
+  a2a?: { deviceToken?: string; hermesRuntime?: HermesA2aRuntime; knotRuntime?: KnotA2aRuntime },
+): Promise<void> {
+  const hermesRuntime = a2a?.hermesRuntime;
+  const knotRuntime = a2a?.knotRuntime;
+  let hermesEnv: NodeJS.ProcessEnv | undefined;
+
+  if (hermesRuntime) {
+    const { toolCommandEnv } = await import('./launch-registry.js');
+    hermesEnv = toolCommandEnv('hermes', { kind: 'at', dir: hermesRuntime.profile });
+  }
+
   await new Promise<void>((resolve, reject) => {
+    const env = a2a ? {
+      ...process.env,
+      TEAMAI_CLAWPRO_A2A_DEVICE_TOKEN: a2a.deviceToken,
+      ...(hermesRuntime && {
+        ...hermesEnv,
+        TERMINAL_ENV: 'local',
+        TERMINAL_CWD: hermesRuntime.workspace,
+      }),
+      ...(knotRuntime && {
+        CLAWPRO_A2A_KNOT_APPROVED_BOT_ID: knotRuntime.agentId,
+        TEAMAI_KNOT_AGENT_ID: knotRuntime.agentId,
+        TEAMAI_KNOT_WORKSPACE: knotRuntime.workspace,
+      }),
+    } : undefined;
+
+    const stdio = ['ignore', 'ignore', a2a ? 'ignore' : 'pipe'] as const;
+
+    // Knot needs the worker's runtime environment, including its knot-cli on PATH.
     const child = process.platform === 'win32'
-      ? spawn('cmd', ['/c', cmd], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
-      : spawn('bash', ['-lc', cmd], { stdio: ['ignore', 'ignore', 'pipe'] });
+      ? spawn('cmd', ['/c', cmd], { windowsHide: true, stdio: [...stdio], env })
+      : spawn('bash', [knotRuntime ? '-c' : '-lc', cmd], { stdio: [...stdio], env });
 
     let stderr = '';
     let settled = false;
@@ -1600,7 +1834,7 @@ function getPluginPullStatePath(): string {
   return path.join(getLocalAgentHome(), 'plugin-pull.json');
 }
 
-function buildReconcileDeps(config: LocalAgentConfig, tag: string): ReconcileDeps {
+function buildReconcileDeps(tag: string): ReconcileDeps {
   return {
     readPlugins: () => readPluginState(),
     mutatePlugins: (fn) => withPluginStateLock(fn),
@@ -1618,6 +1852,259 @@ function buildReconcileDeps(config: LocalAgentConfig, tag: string): ReconcileDep
   };
 }
 
+const A2A_PLUGIN_PREFIX = 'clawpro-a2a-';
+const A2A_PLUGIN_RETRY_MS = 60_000;
+const A2A_PLUGIN_RUN_TIMEOUT_MS = 180_000;
+const A2aPluginRevisionSchema = z.string().min(1).max(256);
+const HermesA2aRuntimeSchema = z.strictObject({ profile: A2aRuntimePathSchema, workspace: A2aRuntimePathSchema });
+const HermesA2aOwnerSchema = z.strictObject({ endpoint: z.string(), profile: A2aRuntimePathSchema });
+
+type HermesA2aRuntime = z.infer<typeof HermesA2aRuntimeSchema>;
+
+type KnotA2aRuntime = z.infer<typeof KnotA2aRuntimeSchema>;
+
+/** Only source enrollment and hook installation write this record, while holding the lifecycle lock. */
+async function readHermesA2aOwner() {
+  return HermesA2aOwnerSchema.safeParse(await readJson<JsonValue>(getHermesA2aOwnerPath())).data;
+}
+
+async function isHermesA2aOwner(endpoint: string, profile: string): Promise<boolean> {
+  const owner = await readHermesA2aOwner();
+
+  return owner?.endpoint === endpoint && owner.profile === profile;
+}
+
+const A2aPluginRuntimeFields = {
+  instanceId: z.string().regex(/^local-(?:openclaw|hermes|knot)-[a-f0-9]{6}$/),
+  hermesRuntime: HermesA2aRuntimeSchema.optional(),
+  knotRuntime: KnotA2aRuntimeSchema.optional(),
+};
+
+function matchesA2aRuntime({ instanceId, hermesRuntime, knotRuntime }: z.infer<z.ZodObject<typeof A2aPluginRuntimeFields>>): boolean {
+  return instanceId.startsWith('local-hermes-') === Boolean(hermesRuntime)
+    && instanceId.startsWith('local-knot-') === Boolean(knotRuntime);
+}
+
+const A2aPluginRuntimeSchema = z.strictObject(A2aPluginRuntimeFields).refine(matchesA2aRuntime);
+
+const A2aPluginRequestSchema = z.strictObject({
+  ...A2aPluginRuntimeFields,
+  scope: z.string().regex(/^[a-f0-9]{64}$/),
+  revision: A2aPluginRevisionSchema,
+}).refine(matchesA2aRuntime);
+
+type A2aPluginRuntime = z.infer<typeof A2aPluginRuntimeSchema>;
+
+type A2aPluginRequest = z.infer<typeof A2aPluginRequestSchema>;
+
+type A2aPullState = { observedRevision: string; nextCheckAt: number; hermesRuntime?: HermesA2aRuntime; knotRuntime?: KnotA2aRuntime };
+
+function sameHermesA2aRuntime(a?: HermesA2aRuntime, b?: HermesA2aRuntime): boolean {
+  return a?.profile === b?.profile && a?.workspace === b?.workspace;
+}
+
+function sameKnotA2aRuntime(a?: KnotA2aRuntime, b?: KnotA2aRuntime): boolean {
+  return a?.agentId === b?.agentId && a?.workspace === b?.workspace;
+}
+
+function a2aToolForRuntime(runtime: A2aPluginRuntime): A2aTool {
+  if (runtime.knotRuntime) return 'knot';
+
+  return runtime.hermesRuntime ? 'hermes' : 'openclaw';
+}
+
+function localA2aInstanceId(tool: A2aTool, knotAgentId?: string): string {
+  return deriveInstanceId(tool, resolveLocalAgentId({ tool, knotAgentId }).toLowerCase());
+}
+
+function a2aPluginScope(endpoint: string, instanceId: string): string {
+  return createHash('sha256').update(endpoint + '\0' + instanceId).digest('hex');
+}
+
+function a2aPullStatePath(scope: string): string {
+  return path.join(getLocalAgentHome(), `plugin-pull-a2a-${scope}.json`);
+}
+
+async function a2aPullDue(request: A2aPluginRequest): Promise<boolean> {
+  const state = await readJson<A2aPullState>(a2aPullStatePath(request.scope));
+
+  return state?.observedRevision !== request.revision || !sameHermesA2aRuntime(state.hermesRuntime, request.hermesRuntime)
+    || !sameKnotA2aRuntime(state.knotRuntime, request.knotRuntime)
+    || state.nextCheckAt <= Date.now();
+}
+
+async function scheduleA2aPlugins(
+  config: LocalAgentConfig,
+  identity: AgentIdentityPayload,
+  revision: string,
+  reportedInstanceId?: string,
+  hermesRuntime?: HermesA2aRuntime,
+): Promise<void> {
+  const tool = hermesRuntime ? 'hermes' : 'openclaw';
+
+  if (identity.agent_type !== tool || !a2aEndpointScheme(config.endpoint) || !a2aToken(config, tool)) return;
+  const instanceId = deriveInstanceId(tool, identity.local_agent_id.toLowerCase());
+
+  if (reportedInstanceId !== undefined && reportedInstanceId !== instanceId) return;
+  const request = A2aPluginRequestSchema.safeParse({ scope: a2aPluginScope(config.endpoint, instanceId), instanceId, revision, hermesRuntime });
+
+  if (!request.success) return;
+
+  try {
+    if (!await a2aPullDue(request.data)) return;
+    await spawnPluginReconcile({ TEAMAI_PLUGIN_A2A_REQUEST: JSON.stringify(request.data) });
+  } catch (error) {
+    log.debug(`[local-agent] A2A plugin reconcile spawn skipped: ${messageOf(error)}`);
+  }
+}
+
+async function spawnPluginReconcile(env: Record<string, string>): Promise<void> {
+  if (!process.argv[1]) return;
+
+  const child = spawn(process.execPath, [process.argv[1], 'source', 'reconcile-plugins'], {
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, ...env },
+  });
+
+  child.on('error', (error) => log.debug(`[local-agent] plugin worker failed to start: ${messageOf(error)}`));
+  child.unref();
+}
+
+async function reconcileA2aPlugins(config: LocalAgentConfig, tag: string, request: A2aPluginRequest): Promise<boolean> {
+  const tool = a2aToolForRuntime(request);
+  const token = a2aToken(config, tool);
+  const scheme = a2aEndpointScheme(config.endpoint);
+
+  if (!token || !scheme || request.scope !== a2aPluginScope(config.endpoint, request.instanceId)) return false;
+
+  if (!await a2aPullDue(request)) return true;
+
+  if (request.knotRuntime) {
+    const current = config.knotRuntime ?? KnotA2aRuntimeSchema.safeParse({
+      agentId: process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID,
+      workspace: config.knotWorkspaceBinding?.workspace,
+    }).data;
+
+    if (request.knotRuntime.agentId !== current?.agentId || request.knotRuntime.workspace !== current.workspace
+      || request.instanceId !== localA2aInstanceId(tool, request.knotRuntime.agentId)) return false;
+  }
+
+  if (request.hermesRuntime) {
+    const profile = await canonicalHermesA2aProfile();
+
+    if (!canRunHermesA2aControl(config) || !profile || !await isHermesA2aOwner(config.endpoint, profile)) return false;
+    const current = await resolveHermesA2aRuntime(profile, config.workspaceBindings);
+
+    if (current?.profile !== request.hermesRuntime.profile || current.workspace !== request.hermesRuntime.workspace
+      || request.instanceId !== localA2aInstanceId(tool)) return false;
+  }
+
+  const slug = A2A_PLUGIN_PREFIX + request.scope;
+  const statePath = a2aPullStatePath(request.scope);
+  const deps = buildReconcileDeps(tag);
+  const runtime: A2aPluginRuntime = { instanceId: request.instanceId, hermesRuntime: request.hermesRuntime, knotRuntime: request.knotRuntime };
+
+  const scopedDeps: ReconcileDeps = {
+    ...deps,
+    readPlugins: async () => {
+      const state = (await readPluginState())[slug];
+
+      // The instance pull stamp controls retries, including after a new revision.
+      return state ? { [slug]: { ...state, lastAttemptAt: undefined } } : {};
+    },
+    mutatePlugins: (mutate) => withPluginStateLock((states) => {
+      mutate(states);
+      const state = states[slug];
+
+      if (state && !state.a2a) state.a2a = runtime;
+    }),
+    execCommand: (command, timeout) => execPluginCommand(command, timeout, { deviceToken: token, ...runtime }),
+    runTimeoutMs: A2A_PLUGIN_RUN_TIMEOUT_MS,
+  };
+
+  try {
+    const route = resolveRoute(config, 'getConfig');
+    const query = new URLSearchParams({ config_type: 'a2a', instance_id: request.instanceId });
+
+    if (scheme === 'http') query.set('scheme', scheme);
+    const getConfig = route + (route.includes('?') ? '&' : '?') + query.toString();
+
+    const response = await localAgentFetch({ ...config, routes: { ...config.routes, getConfig } }, tag, 'getConfig',
+      { method: 'GET', redirect: 'error' }, { redactResponseLog: true, tool });
+
+    if (!isJsonObject(response)) throw new Error('Invalid A2A plugin configuration');
+    const keys = Object.keys(response);
+    const desired = parseGetConfig(response).plugins.map((p) => ({ ...p, slug }));
+
+    if (keys.length > 1 || desired.length !== keys.length || keys.some((key) => !/^a2a-[1-9][0-9]*$/.test(key))) {
+      throw new Error('Invalid A2A plugin configuration');
+    }
+
+    const plugin = desired[0];
+    let previous: LocalAgentPluginState | undefined = (await readPluginState())[slug];
+
+    const isCurrent = (state: PluginState | undefined) =>
+      plugin && state?.ready && state.version === plugin.version && state.cmdFingerprint === commandFingerprint(plugin);
+
+    if (plugin) {
+      const commands = [plugin.installCmd, plugin.updateCmd, plugin.runCmd, plugin.uninstallCmd];
+
+      if (plugin.version?.includes(token) || commands.some((command) => command !== undefined && (command.trim() === '' || command.includes(token)))) {
+        throw new Error('Invalid A2A lifecycle command');
+      }
+    }
+
+    const installedRuntime = A2aPluginRuntimeSchema.safeParse(previous?.a2a).data;
+
+    if (installedRuntime && (!sameHermesA2aRuntime(installedRuntime.hermesRuntime, request.hermesRuntime)
+      || !sameKnotA2aRuntime(installedRuntime.knotRuntime, request.knotRuntime))) {
+      await removeA2aPluginsBeforeHandoff(config, slug);
+      previous = undefined;
+    }
+
+    // Keep the cleanup command even if the worker is interrupted during first install.
+    if (plugin && !previous) {
+      await scopedDeps.mutatePlugins((states) => {
+        const recovering: LocalAgentPluginState = { slug, ready: false, uninstallCmd: plugin.uninstallCmd, a2a: runtime };
+        states[slug] = recovering;
+      });
+    }
+
+    await reconcilePlugins(desired, scopedDeps);
+    const current = (await readPluginState())[slug];
+
+    if (plugin ? !isCurrent(current) : current !== undefined) throw new Error('A2A plugin did not converge');
+
+    if (plugin && isCurrent(previous)) {
+      if (current && !current.a2a) {
+        await withPluginStateLock((states) => { if (states[slug]) states[slug].a2a ??= runtime; });
+      }
+
+      await scopedDeps.execCommand(plugin.runCmd, A2A_PLUGIN_RUN_TIMEOUT_MS, slug);
+    }
+
+    await writeJsonAtomic<A2aPullState>(statePath, {
+      observedRevision: request.revision,
+      nextCheckAt: Date.now() + (plugin ? A2A_PLUGIN_RETRY_MS : PLUGIN_PULL_INTERVAL_MS),
+      hermesRuntime: request.hermesRuntime,
+      knotRuntime: request.knotRuntime,
+    });
+
+    return true;
+  } catch {
+    // Responses and process errors may contain sensitive data.
+    deps.log.warn('A2A plugin reconciliation failed and will retry');
+    await writeJsonAtomic<A2aPullState>(statePath, {
+      observedRevision: request.revision, nextCheckAt: Date.now() + A2A_PLUGIN_RETRY_MS,
+      hermesRuntime: request.hermesRuntime, knotRuntime: request.knotRuntime,
+    });
+
+    return false;
+  }
+}
+
 /** On session start, throttle-check and spawn a detached worker for plugin reconcile. Never blocks. */
 async function maybeReconcilePlugins(context: LocalAgentContext): Promise<void> {
   try {
@@ -1629,18 +2116,7 @@ async function maybeReconcilePlugins(context: LocalAgentContext): Promise<void> 
     if (state.lastFailAt && now - state.lastFailAt < PLUGIN_FAIL_BACKOFF_MS) return;
     const tool = context.tool ?? 'workbuddy';
     const localAgentId = `${tool}-${resolveLocalAgentId(context)}`;
-    const { spawn } = await import('node:child_process');
-
-    if (!process.argv[1]) {
-      log.debug('[local-agent] plugin reconcile: no CLI entrypoint (argv[1]), skipping');
-
-      return;
-    }
-
-    const child = spawn(process.execPath, [process.argv[1], 'source', 'reconcile-plugins'],
-      { detached: process.platform !== 'win32', windowsHide: true, stdio: 'ignore', env: { ...process.env, TEAMAI_PLUGIN_LOCAL_AGENT_ID: localAgentId, TEAMAI_PLUGIN_TOOL: tool } });
-
-    child.unref();
+    await spawnPluginReconcile({ TEAMAI_PLUGIN_LOCAL_AGENT_ID: localAgentId, TEAMAI_PLUGIN_TOOL: tool });
   } catch (e) { log.debug(`[local-agent] plugin reconcile spawn skipped: ${messageOf(e)}`); }
 }
 
@@ -1656,6 +2132,20 @@ export async function runPluginReconcileWorker(): Promise<void> {
 
     if (!config) return;
     const tag = '[local-agent] [plugin-reconcile]';
+    const a2aRequest = process.env.TEAMAI_PLUGIN_A2A_REQUEST;
+
+    if (a2aRequest) {
+      try {
+        const request = A2aPluginRequestSchema.safeParse(parseJson(a2aRequest));
+
+        if (request.success) await reconcileA2aPlugins(config, tag, request.data);
+      } catch {
+        log.debug(`${tag} A2A plugin worker failed`);
+      }
+
+      return;
+    }
+
     const statePath = getPluginPullStatePath();
 
     try {
@@ -1694,7 +2184,12 @@ export async function runPluginReconcileWorker(): Promise<void> {
         resolved.push(rp);
       }
 
-      await reconcilePlugins(resolved, buildReconcileDeps(config, tag));
+      const deps = buildReconcileDeps(tag);
+      const legacy = (slug: string) => !slug.startsWith(A2A_PLUGIN_PREFIX);
+      await reconcilePlugins(resolved.filter((p) => legacy(p.slug)), {
+        ...deps,
+        readPlugins: async () => Object.fromEntries(Object.entries(await readPluginState()).filter(([slug]) => legacy(slug))),
+      });
       log.debug(`${tag} reconcile complete (${resolved.length} plugin(s) processed)`);
       await writeJson(statePath, { lastPullAt: Date.now() });
     } catch (e) {
@@ -2147,6 +2642,16 @@ async function resolveWorkspacePath(cwd?: string): Promise<string | undefined> {
   return await canonicalizeWorkspacePath(absolute);
 }
 
+async function resolveAgentWorkspacePath(config: LocalAgentConfig, tool?: string, cwd?: string): Promise<string | undefined> {
+  if ((tool === 'openclaw' || tool === 'hermes') && cwd) {
+    const exact = await canonicalizeWorkspacePath(path.resolve(cwd));
+
+    if (config.workspaceBindings[exact]?.ideType === tool) return exact;
+  }
+
+  return resolveWorkspacePath(cwd);
+}
+
 interface ReportedResource {
   slug: string;
   version?: string;
@@ -2179,22 +2684,31 @@ function resolveSource(slug: string, manifestSlugs: Set<string>): string {
 async function scanSkillsFromDisk(
   skillsDir: string,
   manifestSlugs: Set<string>,
+  workspaceOnly = false,
 ): Promise<ReportedResource[]> {
   if (!(await pathExists(skillsDir))) return [];
+
+  if (workspaceOnly && await fs.promises.realpath(skillsDir) !== skillsDir) return [];
+
   const dirs = (await listDirs(skillsDir)).filter((name) => !name.startsWith('.') && !name.startsWith('_'));
   const results: ReportedResource[] = [];
 
   for (const dir of dirs) {
     const skillMd = path.join(skillsDir, dir, 'SKILL.md');
 
-    if (!(await pathExists(skillMd))) continue;
+    const exists = workspaceOnly
+      ? await fs.promises.lstat(skillMd).then((stat) => stat.isFile(), () => false)
+      : await pathExists(skillMd);
+
+    if (!exists) continue;
     const fm = await readFrontmatter(skillMd);
-    const slug = fm.name || dir;
+    const displayName = fm.name || dir;
+    const slug = workspaceOnly ? dir : displayName;
     const version = fm.version != null ? String(fm.version) : undefined;
     results.push({
       slug,
       version,
-      display_name: slug,
+      display_name: displayName,
       source: resolveSource(slug, manifestSlugs),
     });
   }
@@ -2477,7 +2991,7 @@ async function scanModelsFromDisk(tool: string, workspacePath?: string): Promise
   const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
   const agentKind = modelAgentKind(tool);
 
-  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh')) {
+  if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok' || agentKind === 'codex')) {
     if (workspacePath) return [];
     const record = manifest.deliveredModels?.[agentKind];
 
@@ -2660,14 +3174,21 @@ export type ReportPayload = AgentIdentityPayload & {
   agent_version: string;
   host_name: string;
   os: string;
+  default_workspace?: string;
+  runtime_type?: 'hermes';
+  runtime_profile?: string;
   started_at?: string;
   last_status: string;
   user_level: { group_id: number | undefined } & ReportedScopeResources;
   workspaces?: Array<ReportedWorkspace & ReportedScopeResources>;
 };
 
-/** The body of a local-agent sync. */
-export type SyncPayload = AgentIdentityPayload & { status: string; workspaces?: ReportedWorkspace[] };
+/** The body of a local-agent sync. `workspaces` stays the full list; `active_workspace` is the hook's cwd. */
+export type SyncPayload = AgentIdentityPayload & {
+  status: string;
+  active_workspace?: string;
+  workspaces?: ReportedWorkspace[];
+};
 
 /**
  * Identity fields shared by the local-agent report/sync payloads.
@@ -2684,9 +3205,602 @@ export function buildAgentIdentityPayload(
   };
 }
 
+const OpenclawAgentListSchema = z.array(z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  workspace: z.string(),
+  isDefault: z.boolean().optional(),
+}));
+
+async function openclawDefaultWorkspace(): Promise<string> {
+  try {
+    // oxlint-disable-next-line teamai/launch-through-workflows -- This command reads the native roster without running an agent.
+    const listing = await probeBinary('openclaw', ['agents', 'list', '--json']);
+    const agents = OpenclawAgentListSchema.parse(parseJson(listing));
+    const defaults = agents.filter((agent) => agent.isDefault === true);
+    const main = agents[0];
+    const legacyMain = agents.length === 1 && main?.id === 'main' && main.isDefault === undefined ? main : undefined;
+    const selected = defaults.length === 1 ? defaults[0] : legacyMain;
+
+    if (!selected || !path.isAbsolute(selected.workspace)) return '';
+
+    // Match the recorded workspace identity without promoting an agent inside a checkout to its Git root.
+    const canonical = await fs.promises.realpath(selected.workspace);
+
+    return (await fs.promises.stat(canonical)).isDirectory() ? canonical : '';
+  } catch {
+    return '';
+  }
+}
+
+const HermesTerminalConfigSchema = z.object({
+  terminal: z.object({ backend: z.string().optional(), cwd: z.string().optional() }).optional(),
+});
+
+const IMATE_HERMES_WORKSPACE = '/data/projects';
+
+async function canonicalHermesA2aProfile(home = process.env.HERMES_HOME?.trim() || toolHome('hermes')): Promise<string | undefined> {
+  if (!A2aRuntimePathSchema.safeParse(home).success) return undefined;
+
+  try {
+    const profile = await fs.promises.realpath(home);
+
+    return A2aRuntimePathSchema.safeParse(profile).success && (await fs.promises.stat(profile)).isDirectory() ? profile : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveHermesA2aRuntime(
+  profile: string, bindings: LocalAgentConfig['workspaceBindings'], env = process.env,
+): Promise<HermesA2aRuntime | null | undefined> {
+  try {
+    const raw = await readFileSafe(getHermesConfigPath(profile));
+
+    if (raw === null) return undefined;
+    const { terminal } = HermesTerminalConfigSchema.parse(parseYaml(raw) ?? {});
+    const backend = env.TERMINAL_ENV?.trim() || terminal?.backend?.trim() || 'local';
+
+    if (backend !== 'local') return null;
+    const configuredCwd = terminal?.cwd?.trim();
+    const gatewayCwd = env.TERMINAL_CWD?.trim();
+    const binding = bindings[IMATE_HERMES_WORKSPACE];
+
+    // Hermes substitutes the Gateway user's home for an implicit terminal cwd.
+    const useImateWorkspace = profile === path.join(IMATE_HERMES_WORKSPACE, '.hermes')
+      && (!configuredCwd || terminal?.cwd === '.') && binding?.ideType === 'hermes' && binding.projectId > 0
+      && (!gatewayCwd || (path.isAbsolute(gatewayCwd) && await isUserHomeDir(gatewayCwd)));
+
+    const cwd = useImateWorkspace ? IMATE_HERMES_WORKSPACE : gatewayCwd || configuredCwd;
+
+    if (!cwd || !A2aRuntimePathSchema.safeParse(cwd).success) return null;
+
+    const workspace = await fs.promises.realpath(cwd).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+
+      throw error;
+    });
+
+    if (!workspace || (useImateWorkspace && workspace !== IMATE_HERMES_WORKSPACE)
+      || !(await fs.promises.stat(workspace)).isDirectory()) return null;
+
+    return HermesA2aRuntimeSchema.safeParse({ profile, workspace }).data ?? null;
+  } catch {
+    return undefined;
+  }
+}
+
+const A2aWorkspaceBindingSchema = z.object({
+  id: z.number().int().positive(),
+  project_id: z.number().int().positive(),
+  workspace: z.string().min(1).max(512),
+  runtime_profile: A2aRuntimePathSchema.optional(),
+});
+
+async function reportA2aWorkspace(
+  config: LocalAgentConfig,
+  tag: string,
+  context: LocalAgentContext & { tool: A2aTool },
+  workspace: string,
+  instanceId: string,
+  bindingTaskId?: number,
+  hermesRuntime?: HermesA2aRuntime,
+): Promise<void> {
+  const body = await buildReportPayload(config, context, workspace || undefined);
+
+  if (context.tool === 'hermes') {
+    body.runtime_type = 'hermes';
+    body.default_workspace = workspace;
+    body.runtime_profile = hermesRuntime?.profile ?? '';
+  }
+
+  const response = await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
+    method: 'POST', body: JSON.stringify({ ...body, a2a_binding_task_id: bindingTaskId }), redirect: 'error',
+  }, { tool: context.tool });
+
+  if (response?.instance_id !== instanceId) throw new Error(`${context.tool === 'openclaw' ? 'OpenClaw' : 'Hermes'} A2A report returned a different instance`);
+}
+
+async function readA2aControl(config: LocalAgentConfig, tag: string, identity: AgentIdentityPayload, tool: A2aTool) {
+  return localAgentFetch<{
+    ok?: boolean;
+    plugin_config_revision?: unknown;
+    a2a_workspace_binding?: unknown;
+  }>(config, tag, 'sync', {
+    method: 'POST',
+    body: JSON.stringify({ ...identity, status: 'running', a2a_control: true }),
+    redirect: 'error',
+  }, { redactResponseLog: true, tool });
+}
+
+/** One Gateway tick, independent of per-workspace/session enrollment. */
+async function runA2aControl(tool: A2aTool, refreshReport: boolean): Promise<boolean> {
+  const eligible = tool === 'openclaw' ? canRunOpenClawA2aControl : canRunHermesA2aControl;
+  const stored = await loadLocalAgentConfig({ dryRun: true, envFallback: false });
+
+  if (!stored || !eligible(stored)) return true;
+
+  if (!await acquireLocalAgentLock()) return false;
+
+  try {
+    const config = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!config || !eligible(config)) return true;
+
+    const context = { tool };
+    const tag = localAgentTag(context);
+    const identity = buildAgentIdentityPayload(context);
+    const instanceId = deriveInstanceId(tool, identity.local_agent_id.toLowerCase());
+    let resolvedHermes: HermesA2aRuntime | null | undefined;
+
+    if (tool === 'hermes') {
+      const profile = await canonicalHermesA2aProfile();
+
+      if (!profile || !await isHermesA2aOwner(config.endpoint, profile)) return true;
+      resolvedHermes = await resolveHermesA2aRuntime(profile, config.workspaceBindings);
+    }
+
+    if (tool === 'hermes' && !resolvedHermes) {
+      if (resolvedHermes === undefined) return false;
+
+      try {
+        if (refreshReport) await reportA2aWorkspace(config, tag, context, '', instanceId);
+      } finally {
+        const slug = A2A_PLUGIN_PREFIX + a2aPluginScope(config.endpoint, instanceId);
+
+        await removeA2aPluginsBeforeHandoff(config, slug);
+      }
+
+      return true;
+    }
+
+    const hermesRuntime = resolvedHermes ?? undefined;
+    let workspace = hermesRuntime?.workspace ?? (refreshReport ? await openclawDefaultWorkspace() : undefined);
+
+    if (refreshReport && workspace) await reportA2aWorkspace(config, tag, context, workspace, instanceId, undefined, hermesRuntime);
+
+    let response = await readA2aControl(config, tag, identity, tool);
+
+    if (response?.ok !== true) return false;
+
+    const binding = A2aWorkspaceBindingSchema.safeParse(response.a2a_workspace_binding).data;
+
+    if (binding) {
+      workspace ??= await openclawDefaultWorkspace();
+
+      // Native discovery can transiently fail while the Gateway is changing.
+      if (!workspace) return false;
+
+      const { projected, error } = await prepareA2aWorkspaceBinding(config, binding, workspace, tool, hermesRuntime);
+
+      if (projected) {
+        // Let the server verify the intent is still current before changing
+        // local state. The acknowledgement attests that it reached disk.
+        await reportA2aWorkspace(projected, tag, context, workspace, instanceId, binding.id, hermesRuntime);
+
+        if (projected !== config) await saveLocalAgentConfig(projected);
+      }
+
+      await localAgentFetch(config, tag, 'ack', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: binding.id, type: 'bind_a2a_workspace', local_agent_id: identity.local_agent_id,
+          status: error ? 'failed' : 'success', error,
+        }),
+        redirect: 'error',
+      }, { tool });
+
+      // Read the revision created by a successful acknowledgement, since
+      // the previous revision could still be 'absent'.
+      if (!error) response = await readA2aControl(config, tag, identity, tool);
+    }
+
+    const revision = A2aPluginRevisionSchema.safeParse(response?.plugin_config_revision).data;
+
+    if (response?.ok === true && revision) await scheduleA2aPlugins(config, identity, revision, instanceId, hermesRuntime);
+
+    return response?.ok === true && (!refreshReport || Boolean(workspace));
+  } catch (error) {
+    const name = tool === 'openclaw' ? 'OpenClaw' : 'Hermes';
+    log.debug(`[local-agent] ${name} A2A control tick failed: ${messageOf(error)}`);
+
+    return false;
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+export async function runOpenClawA2aControl(refreshReport: boolean): Promise<boolean> {
+  return runA2aControl('openclaw', refreshReport);
+}
+
+export async function runHermesA2aControl(refreshReport: boolean): Promise<boolean> {
+  return runA2aControl('hermes', refreshReport);
+}
+
+function parseKnotSkillDisplayName(content: string, fallback: string): string {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+
+  if (!match) return fallback;
+  const nameLine = match[1]?.match(/^name\s*:\s*(.+)$/m)?.[1]?.trim();
+
+  if (!nameLine) return fallback;
+  const unquoted = nameLine.replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+
+  return unquoted && unquoted.length <= 64 && !/[\0\r\n]/.test(unquoted) ? unquoted : fallback;
+}
+
+export async function scanKnotA2aSkills(workspace: string): Promise<Array<ReportedResource & { content_sha256: string }>> {
+  const root = path.join(workspace, '.agent', 'skills');
+  const maxSkillBytes = 1024 * 1024;
+
+  if (await fs.promises.realpath(root).catch(() => null) !== root) return [];
+
+  const skills: Array<ReportedResource & { content_sha256: string }> = [];
+
+  for (const slug of (await listDirs(root)).sort()) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(slug)) continue;
+    const file = path.join(root, slug, 'SKILL.md');
+    const info = await fs.promises.lstat(file).catch(() => null);
+
+    if (!info?.isFile() || info.size === 0 || await fs.promises.realpath(file).catch(() => null) !== file) continue;
+
+    if (info.size > maxSkillBytes) {
+      log.warn(`Skipping Knot skill "${slug}": SKILL.md (${info.size} bytes) exceeds the ${maxSkillBytes}-byte A2A limit.`);
+      continue;
+    }
+
+    const handle = await openRegularFileNoLink(file).catch(() => null);
+
+    if (!handle) continue;
+    let bytes: Buffer;
+
+    try {
+      const opened = await handle.stat();
+
+      if (opened.dev !== info.dev || opened.ino !== info.ino) continue;
+      const limit = info.size + 1;
+      const buffer = Buffer.alloc(limit);
+      let total = 0;
+
+      while (total < limit) {
+        const { bytesRead } = await handle.read(buffer, total, limit - total, total);
+
+        if (bytesRead === 0) break;
+        total += bytesRead;
+      }
+
+      bytes = buffer.subarray(0, total);
+    } finally {
+      await handle.close();
+    }
+
+    if (bytes.length !== info.size) continue;
+    const displayName = parseKnotSkillDisplayName(bytes.toString('utf8'), slug);
+    skills.push({ slug, display_name: displayName, source: 'local', content_sha256: createHash('sha256').update(bytes).digest('hex') });
+  }
+
+  return skills;
+}
+
+type KnotControlOutcome = 'ok' | 'failed' | 'revoked';
+
+async function runKnotA2aControlDetailed(workspacePath: string, refreshReport: boolean, enrollAgentId?: string): Promise<KnotControlOutcome> {
+  const tool = 'knot';
+  const workspace = await fs.promises.realpath(workspacePath).catch(() => undefined);
+
+  if (!await acquireLocalAgentLock(5_000)) {
+    log.warn('Knot A2A control skipped because the local agent lock is busy.');
+
+    return 'failed';
+  }
+
+  let stage = 'checking device enrollment';
+  let pendingReconcile: { config: LocalAgentConfig; tag: string; request: A2aPluginRequest } | undefined;
+  let revokeCleanup: { config: LocalAgentConfig; scope: string } | undefined;
+
+  try {
+    const config = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!config || !canRunA2aControl(config, tool)) throw new Error('Knot requires Linux and its own ClawPro access token.');
+    const binding = config.knotWorkspaceBinding;
+    const legacyAgentId = process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID;
+    const persisted = config.knotRuntime;
+
+    const runtime = KnotA2aRuntimeSchema.safeParse({
+      agentId: enrollAgentId ?? persisted?.agentId ?? legacyAgentId,
+      workspace,
+    }).data;
+
+    const context: LocalAgentContext = { tool, knotAgentId: runtime?.agentId ?? persisted?.agentId };
+    const identity = buildAgentIdentityPayload(context);
+    const tag = localAgentTag(context);
+    const instanceId = deriveInstanceId(tool, identity.local_agent_id.toLowerCase());
+    const scope = a2aPluginScope(config.endpoint, instanceId);
+    revokeCleanup = { config, scope };
+
+    if (enrollAgentId !== undefined && (!refreshReport || !runtime || await isUserHomeDir(runtime.workspace))) {
+      throw new Error('Knot enrollment requires a verified Agent ID and its actual workspace.');
+    }
+
+    if (persisted && (persisted.agentId !== runtime?.agentId || persisted.workspace !== workspace)) {
+      throw new Error('The Knot device is already registered to a different Bot or workspace.');
+    }
+
+    if (enrollAgentId !== undefined && binding && binding.workspace !== workspace) {
+      throw new Error('The Knot device already has a project binding in a different workspace.');
+    }
+
+    const base = { ...identity, host_name: os.hostname(), os: os.platform(), last_status: 'running' };
+
+    const report = async (body: Partial<ReportPayload> & { knot_agent_id?: string }) => {
+      const result = await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
+        method: 'POST', body: JSON.stringify(body), redirect: 'error',
+      }, { tool });
+
+      if (result?.instance_id !== instanceId) throw new Error('Knot A2A report returned a different instance.');
+    };
+
+    if (!runtime || (binding && binding.workspace !== runtime.workspace)) {
+      stage = 'withdrawing the approved workspace';
+
+      try {
+        await report({ ...base, default_workspace: '', knot_agent_id: '' });
+      } finally {
+        await removeA2aPluginsBeforeHandoff(config, A2A_PLUGIN_PREFIX + scope);
+      }
+
+      return 'failed';
+    }
+
+    if (refreshReport) {
+      stage = 'checking Knot CLI';
+      const { stdout } = await execFileAsync('knot-cli', ['--version'], { timeout: 5_000, maxBuffer: 4_096, cwd: runtime.workspace });
+      const version = stdout.match(/\bv?(\d+\.\d+\.\d+)\b/)?.[1];
+
+      if (!version) throw new Error('Could not detect the Knot CLI version.');
+
+      // Bind an unbound token (or heartbeat before project binding) with a basic report.
+      // Once enrolled and bound, report the full workspace scope directly in one request.
+      if (!persisted || !binding) {
+        stage = 'reporting the Knot device';
+        await report({ ...base, agent_version: version });
+
+        if (!persisted && enrollAgentId !== undefined) {
+          await saveLocalAgentConfig({ ...config, knotRuntime: runtime });
+          config.knotRuntime = runtime;
+        }
+
+        if (!binding) {
+          log.success(`Knot device enrolled: ${instanceId}`);
+
+          return 'ok';
+        }
+      }
+
+      stage = 'reporting the bound Knot workspace';
+      await report({
+        ...base, agent_version: version, default_workspace: runtime.workspace, knot_agent_id: runtime.agentId,
+        workspaces: [{ path: runtime.workspace, name: path.basename(runtime.workspace), ide_type: tool,
+          project_id: binding.projectId, skills: await scanKnotA2aSkills(runtime.workspace) }],
+      });
+    }
+
+    if (!binding) return 'ok';
+
+    stage = 'reading A2A configuration';
+    const response = await readA2aControl(config, tag, identity, tool);
+    const revision = A2aPluginRevisionSchema.safeParse(response?.plugin_config_revision).data;
+
+    if (response?.ok !== true || !revision) return 'failed';
+
+    pendingReconcile = { config, tag, request: { instanceId, scope, revision, knotRuntime: runtime } };
+  } catch (error) {
+    const detail = redactSecrets(messageOf(error));
+    log.warn(`Knot A2A control failed while ${stage}: ${detail}`);
+
+    if (error instanceof LocalAgentHttpError && error.status === 401 && revokeCleanup) {
+      try {
+        await removeA2aPluginsBeforeHandoff(revokeCleanup.config, A2A_PLUGIN_PREFIX + revokeCleanup.scope);
+      } catch {
+        // Best-effort cleanup when the platform has revoked this device token.
+      }
+
+      return 'revoked';
+    }
+
+    return 'failed';
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+
+  if (!pendingReconcile) return 'ok';
+
+  // Run the potentially long-running sidecar installation/health check under a
+  // Knot-dedicated lock so other local tools are never blocked for up to 180s.
+  const reconcileLock = path.join(getLocalAgentHome(), 'knot-a2a-reconcile.lock');
+
+  if (!await acquireLock(reconcileLock)) {
+    log.info('Knot A2A plugin reconciliation is already in progress.');
+
+    return 'ok';
+  }
+
+  try {
+    const ok = await reconcileA2aPlugins(pendingReconcile.config, pendingReconcile.tag, pendingReconcile.request);
+
+    return ok ? 'ok' : 'failed';
+  } finally {
+    await releaseLock(reconcileLock);
+  }
+}
+
+/** A tick run by the Knot host's managed worker (or crond) under the enrolled user. */
+export async function runKnotA2aControl(workspacePath: string, refreshReport: boolean, enrollAgentId?: string): Promise<boolean> {
+  return (await runKnotA2aControlDetailed(workspacePath, refreshReport, enrollAgentId)) === 'ok';
+}
+
+const KnotWatcherRecordSchema = ProcessIdentitySchema.extend({
+  endpoint: z.string(),
+  agentId: z.string(),
+  workspace: z.string(),
+});
+
+export async function stopStaleKnotWatcher(metaPath: string, expected: { endpoint: string; agentId: string; workspace: string }): Promise<boolean> {
+  const existing = KnotWatcherRecordSchema.safeParse(await readJson<JsonValue>(metaPath)).data;
+
+  if (!existing || existing.pid <= 1 || existing.pid === process.pid) return false;
+
+  if (existing.endpoint === expected.endpoint && existing.agentId === expected.agentId && existing.workspace === expected.workspace) {
+    return false;
+  }
+
+  if (await isSameProcess(existing) !== 'same') return false;
+
+  return signalPid(existing.pid, 'SIGTERM') === 'sent';
+}
+
+/** One controller per enrolled host device. Prefer crond single-tick; --watch is fallback when crond is unavailable. */
+export async function watchKnotA2aControl(workspacePath: string): Promise<boolean> {
+  const workspace = await fs.promises.realpath(workspacePath).catch(() => undefined);
+  const config = await loadLocalAgentConfig({ envFallback: false, dryRun: true });
+  const runtime = config?.knotRuntime;
+
+  if (!config || !runtime || runtime.workspace !== workspace || !canRunA2aControl(config, 'knot')) {
+    log.warn('Register the Knot Bot and run the controller from its workspace.');
+
+    return false;
+  }
+
+  const lock = path.join(getLocalAgentHome(), 'knot-a2a-worker.lock');
+  const metaPath = path.join(getLocalAgentHome(), 'knot-a2a-worker.json');
+  const expected = { endpoint: config.endpoint, agentId: runtime.agentId, workspace: runtime.workspace };
+
+  let acquired = await acquireLock(lock);
+
+  if (!acquired && await stopStaleKnotWatcher(metaPath, expected)) {
+    const deadline = Date.now() + 3_000;
+
+    while (!acquired && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      acquired = await acquireLock(lock);
+    }
+  }
+
+  if (!acquired) {
+    log.info('Knot workspace controller is already running.');
+
+    return true;
+  }
+
+  const stopController = new AbortController();
+  let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let wakeResolve: (() => void) | undefined;
+
+  const onStop = () => {
+    stopController.abort();
+
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeResolve?.();
+  };
+
+  process.once('SIGTERM', onStop);
+  process.once('SIGINT', onStop);
+
+  try {
+    await writeJsonAtomic(metaPath, { ...(await identityOf(process.pid)), startedAt: new Date().toISOString(), ...expected });
+    log.info('Knot workspace controller is running.');
+
+    while (!stopController.signal.aborted) {
+      const current = await loadLocalAgentConfig({ envFallback: false, dryRun: true });
+
+      if (!current || current.endpoint !== config.endpoint || current.agentTokens?.knot !== config.agentTokens?.knot
+        || !sameKnotA2aRuntime(current.knotRuntime, runtime)) return true;
+
+      if (current.knotWorkspaceBinding) {
+        const outcome = await runKnotA2aControlDetailed(runtime.workspace, true);
+
+        if (outcome === 'revoked') {
+          log.warn('Knot device credential was revoked; stopping workspace controller.');
+
+          return false;
+        }
+      }
+
+      if (stopController.signal.aborted) break;
+      await new Promise<void>((resolve) => {
+        wakeResolve = resolve;
+        wakeTimer = setTimeout(resolve, 60_000);
+      });
+      wakeTimer = undefined;
+      wakeResolve = undefined;
+    }
+
+    return true;
+  } finally {
+    process.off('SIGTERM', onStop);
+    process.off('SIGINT', onStop);
+    await remove(metaPath).catch(() => undefined);
+    await releaseLock(lock);
+  }
+}
+
+async function prepareA2aWorkspaceBinding(
+  config: LocalAgentConfig,
+  binding: z.infer<typeof A2aWorkspaceBindingSchema>,
+  workspace: string,
+  tool: A2aTool,
+  hermesRuntime?: HermesA2aRuntime,
+): Promise<
+  { projected: LocalAgentConfig; error?: undefined }
+  | { projected?: undefined; error: 'default_workspace_changed' | 'workspace_binding_conflict' }
+> {
+  if (binding.workspace !== workspace || (hermesRuntime && binding.runtime_profile !== hermesRuntime.profile)) {
+    return { error: 'default_workspace_changed' };
+  }
+
+  const existing = config.workspaceBindings[workspace];
+  const checkout = await resolveWorkspacePath(workspace);
+  const checkoutBinding = checkout ? config.workspaceBindings[checkout] : undefined;
+  const conflictingProject = [existing, checkoutBinding].some((row) => row && row.projectId > 0 && row.projectId !== binding.project_id);
+
+  if (conflictingProject || (existing?.ideType && existing.ideType !== tool)) return { error: 'workspace_binding_conflict' };
+
+  if (existing?.projectId === binding.project_id && existing.ideType === tool) return { projected: config };
+
+  // The default agent executes in this physical directory even when it sits
+  // inside a checkout. Leave the checkout's general TeamAI binding as written.
+  const workspaceBinding: WorkspaceBinding = {
+    projectId: binding.project_id, ideType: tool, boundAt: new Date().toISOString(),
+    projectName: existing?.projectId === binding.project_id ? existing.projectName : undefined,
+  };
+
+  return { projected: { ...config, workspaceBindings: { ...config.workspaceBindings, [workspace]: workspaceBinding } } };
+}
+
 export async function buildReportPayload(
   config: LocalAgentConfig,
   context: LocalAgentContext,
+  a2aDefaultWorkspace?: string,
 ): Promise<ReportPayload> {
   const manifest = await loadManifest();
 
@@ -2711,8 +3825,17 @@ export async function buildReportPayload(
 
     if (!toolPath) return { skills: [], rules: [] };
     const install = installOf(teamConfig, localConfig);
-    const skillsDir = ownOf(await locate(tool, 'skills', install))?.path ?? null;
-    const skills = skillsDir === null ? [] : await scanSkillsFromDisk(skillsDir, manifestSkillSlugs);
+
+    const hermesA2aWorkspace = tool === 'hermes' && workspacePath !== undefined && workspacePath === a2aDefaultWorkspace;
+
+    // OpenClaw's default workspace may belong to a different native agent.
+    const skillsDir = tool === 'openclaw' && workspacePath
+      ? path.join(workspacePath, 'skills')
+      : hermesA2aWorkspace
+        ? path.join(workspacePath, '.agents', 'skills')
+        : ownOf(await locate(tool, 'skills', install))?.path ?? null;
+
+    const skills = skillsDir === null ? [] : await scanSkillsFromDisk(skillsDir, manifestSkillSlugs, hermesA2aWorkspace);
     const rulesDir = ownOf(await locate(tool, 'rules', install));
     const diskRules = rulesDir?.kind === 'dir' ? await scanRulesFromDisk(rulesDir.path) : [];
 
@@ -2728,7 +3851,11 @@ export async function buildReportPayload(
     return { skills, rules };
   };
 
-  const userScope = await scanScope();
+  const [userScope, defaultWorkspace, agentVersion] = await Promise.all([
+    scanScope(),
+    tool === 'openclaw' ? a2aDefaultWorkspace ?? openclawDefaultWorkspace() : a2aDefaultWorkspace,
+    getAgentVersion(tool),
+  ]);
 
   const userLevel: ReportPayload['user_level'] = { group_id: config.userGroupId };
 
@@ -2762,7 +3889,7 @@ export async function buildReportPayload(
 
   const payload: ReportPayload = {
     ...buildAgentIdentityPayload(context, tool),
-    agent_version: await getAgentVersion(tool),
+    agent_version: agentVersion,
     host_name: os.hostname(),
     os: os.platform(),
     started_at: config.createdAt,
@@ -2774,13 +3901,16 @@ export async function buildReportPayload(
     user_level: userLevel,
   };
 
-  const currentPath = await resolveWorkspacePath(context.cwd);
+  if (defaultWorkspace !== undefined) payload.default_workspace = defaultWorkspace;
+  const currentPath = a2aDefaultWorkspace ?? await resolveAgentWorkspacePath(config, tool, context.cwd);
   const currentTool = normalizeAgentType(tool);
-  const targetPaths = selectToolWorkspaces(config, currentPath, currentTool);
+  const targetPaths = new Set(selectToolWorkspaces(config, currentPath, currentTool));
 
-  if (targetPaths.length > 0) {
+  if (defaultWorkspace && (a2aDefaultWorkspace || canRunOpenClawA2aControl(config))) targetPaths.add(defaultWorkspace);
+
+  if (targetPaths.size > 0) {
     const workspaceResults = await Promise.all(
-      targetPaths.map(async (wsPath) => {
+      Array.from(targetPaths, async (wsPath) => {
         const wsScope = await scanScope(wsPath);
         const wsBinding = config.workspaceBindings[wsPath];
 
@@ -2788,10 +3918,12 @@ export async function buildReportPayload(
           path: wsPath,
           name: path.basename(wsPath),
           ide_type: currentTool,
-          project_id: wsBinding?.projectId,
+          project_id: !wsBinding?.ideType || wsBinding.ideType === currentTool ? wsBinding?.projectId : undefined,
         };
 
-        if (wsScope.skills.length > 0) workspace.skills = wsScope.skills;
+        if (wsScope.skills.length > 0 || currentTool === 'openclaw' || (currentTool === 'hermes' && wsPath === a2aDefaultWorkspace)) {
+          workspace.skills = wsScope.skills;
+        }
 
         if (wsScope.rules.length > 0) workspace.rules = wsScope.rules;
         const wsMcps = await scanMcpFromManifest('project', tool, wsPath);
@@ -2820,9 +3952,13 @@ export async function buildSyncPayload(
     status: context.status ?? 'running',
   };
 
-  const currentPath = await resolveWorkspacePath(context.cwd);
+  const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
   const currentTool = normalizeAgentType(context.tool ?? 'workbuddy');
   const targetPaths = selectToolWorkspaces(config, currentPath, currentTool);
+
+  // The list stays complete so the server can replace its snapshot. This field
+  // tells it to diff and return commands for the workspace this hook is in.
+  if (currentPath) payload.active_workspace = currentPath;
 
   if (targetPaths.length > 0) {
     payload.workspaces = targetPaths.map((wsPath) => {
@@ -4399,6 +5535,20 @@ async function removeWorkspaceModels(): Promise<string[]> {
   }
 
   const left: string[] = [];
+  // Like the other tools' home configs, Grok's own ~/.grok/config.toml keeps its models.
+  const grokHome = path.join(toolHome('grok'), 'config.toml');
+  let grok = manifest.deliveredModels?.grok;
+
+  for (const [file, record] of Object.entries(grok?.files ?? {})) {
+    if (record.agent !== 'grok' || file === grokHome) continue;
+
+    try {
+      grok = await reconcileGrokModels([], true, grok, file);
+    } catch (e) {
+      left.push(file);
+      log.warn(`Could not remove teamai's models from ${file}: ${messageOf(e)}`);
+    }
+  }
 
   for (const [workspacePath, scopeManifest] of Object.entries(manifest.workspaceModels ?? {})) {
     // oxlint-disable-next-line teamai/tool-facts -- the keys of a workspace's buddy models record (BuddyAgent)
@@ -4411,6 +5561,22 @@ async function removeWorkspaceModels(): Promise<string[]> {
         left.push(buddyModelsPath(agentKind, workspacePath));
         log.warn(`Could not remove teamai's models from ${buddyModelsPath(agentKind, workspacePath)}: ${messageOf(e)}`);
       }
+    }
+  }
+
+  const deliveredCodex = manifest.deliveredModels?.codex;
+
+  if (deliveredCodex && Object.keys(deliveredCodex.files).length > 0) {
+    try {
+      await reconcileCodexModels([], true, deliveredCodex, await codexUserRoot(), async (record) => {
+        await writeJsonAtomic(getModelManifestPath(), {
+          ...manifest,
+          deliveredModels: { ...manifest.deliveredModels, codex: record },
+        });
+      });
+    } catch (e) {
+      left.push(...Object.keys(deliveredCodex.files));
+      log.warn(`Could not remove teamai's Codex models from ${Object.keys(deliveredCodex.files).join(', ')}: ${messageOf(e)}`);
     }
   }
 
@@ -4568,6 +5734,26 @@ function claudeEnvForModel(model: DeliveredModel): ClaudeGatewayEnv {
 }
 
 /**
+ * Drop the Codex provider and candidate catalog the agent delivered into `codexRoot`.
+ * For `teamai init` moving the Codex root: a leftover `model_provider = "teamai"`
+ * or catalog path would stop Codex from starting. No-op when nothing was delivered.
+ */
+export async function releaseCodexModelConfig(codexRoot: string): Promise<void> {
+  const manifest = (await readJson<ModelConfigManifest>(getModelManifestPath())) ?? {};
+  const previous = manifest.deliveredModels?.codex;
+
+  if (!previous || Object.keys(previous.files).length === 0) return;
+
+  await reconcileCodexModels([], true, previous, codexRoot, async (record) => {
+    await writeJsonAtomic(getModelManifestPath(), {
+      ...manifest,
+      deliveredModels: { ...manifest.deliveredModels, codex: record },
+    });
+  });
+  log.info(`Removed the delivered Codex model config from ${codexRoot}`);
+}
+
+/**
  * Drop the gateway env and model profile the agent delivered into `claudeRoot`,
  * and forget them in the manifest. For `teamai init` moving the Claude root:
  * the credentials would otherwise stay in a profile nothing syncs any more.
@@ -4601,11 +5787,15 @@ async function reconcileClaudeModels(
   const env = { ...rawEnv };
 
   if (models.length === 0) {
-    const canRemoveGateway = Object.entries(previousHashes).every(
-      ([key, hash]) => entryHash(env[key]) === hash,
+    // A key the member already removed is not a value. Hashing it throws, and
+    // there is nothing left to delete.
+    const recorded = Object.entries(previousHashes);
+
+    const canRemoveGateway = recorded.every(
+      ([key, hash]) => env[key] === undefined || entryHash(env[key]) === hash,
     );
 
-    if (canRemoveGateway && Object.keys(previousHashes).length > 0) {
+    if (canRemoveGateway && recorded.some(([key]) => env[key] !== undefined)) {
       for (const key of Object.keys(previousHashes)) delete env[key];
       settings.env = env;
       await writeModelJson(settingsPath, settings);
@@ -4682,13 +5872,16 @@ async function reconcileClaudeModels(
   ));
 
   if (!canManage) {
-    manifest.claudeEnv = {};
-
-    return;
+    // A success ack tells the server this model is delivered, so it stops sending
+    // the command. Fail instead: the member's gateway stays put, and a later sync
+    // can write it once those keys are gone.
+    throw new Error(
+      'apply_model_config: skipped claude gateway: settings.json already has a user-owned Anthropic config',
+    );
   }
 
   for (const [key, hash] of Object.entries(previousHashes)) {
-    if (entryHash(env[key]) === hash) delete env[key];
+    if (env[key] !== undefined && entryHash(env[key]) === hash) delete env[key];
   }
 
   Object.assign(env, desired);
@@ -4715,11 +5908,11 @@ async function applyModelConfig(
   // OpenClaw, Hermes and DSH read delivered models only in their home config,
   // so a workspace command writes that file, as their skills already land where
   // the tool reads them. No project scope to honour, nothing to refuse.
-  const scope = agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh'
+  const scope = agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'codex'
     ? 'user' : normalizeScope(command.scope);
 
   const workspacePath = scope === 'project'
-    ? await resolveWorkspacePath(command.workspace_path ?? context.cwd)
+    ? await resolveAgentWorkspacePath(config, context.tool, command.workspace_path ?? context.cwd)
     : undefined;
 
   if (scope === 'project' && !workspacePath) {
@@ -4738,7 +5931,7 @@ async function applyModelConfig(
 
   // The record is saved through `commit`, after the writes land: a failed record write rolls the files back instead
   // of leaving the member with models the manifest does not know teamai delivered.
-  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh') => async (record: ModelDeliveryRecord): Promise<void> => {
+  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok' | 'codex') => async (record: ModelDeliveryRecord): Promise<void> => {
     await writeJsonAtomic(getModelManifestPath(), {
       ...manifest,
       deliveredModels: { ...manifest.deliveredModels, [kind]: record },
@@ -4759,6 +5952,32 @@ async function applyModelConfig(
 
   if (agentKind === 'dsh') {
     await reconcileDshModels(models, fullSnapshot, manifest.deliveredModels?.dsh, toolHome('dsh'), saveDelivered('dsh'));
+
+    return;
+  }
+
+  if (agentKind === 'grok') {
+    if (scope === 'project' && !workspacePath) {
+      throw new Error('apply_model_config: workspace command is missing workspace_path');
+    }
+
+    const file = workspacePath
+      ? path.join(workspacePath, '.grok', 'config.toml')
+      : path.join(toolHome('grok'), 'config.toml');
+
+    await reconcileGrokModels(models, fullSnapshot, manifest.deliveredModels?.grok, file, saveDelivered('grok'), workspacePath !== undefined);
+
+    return;
+  }
+
+  if (agentKind === 'codex') {
+    // An explicit profile switch takes precedence over server delivery. Keep
+    // both the Agent config and delivery manifest intact for a later restore.
+    const { isModelProfileManaged } = await import('./models/switch.js');
+
+    if (await isModelProfileManaged('codex')) return;
+
+    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.codex, await codexUserRoot(), saveDelivered('codex'));
 
     return;
   }
@@ -4981,6 +6200,8 @@ async function runHookRuleCommand(
     throw new Error(`${command.type}: missing slug`);
   }
 
+  assertSafeResourceName(slug);
+
   const manifest = await loadAgentHookManifest();
 
   if (command.type === 'uninstall_hook_rule') {
@@ -5069,6 +6290,12 @@ function mcpConfigToDef(slug: string, cfg: NonNullable<LocalAgentCommand['mcp_co
 
   if (transport === undefined) {
     throw new Error(`install_mcp: unsupported transport "${cfg.transport}" for server "${slug}"`);
+  }
+
+  const requiredField = transport === 'stdio' ? 'command' : 'url';
+
+  if (!z.string().trim().min(1).safeParse(cfg[requiredField]).success) {
+    throw new Error(`install_mcp: ${transport} transport requires a non-blank ${requiredField} for server "${slug}"`);
   }
 
   return {
@@ -5290,8 +6517,8 @@ async function installMcpServer(
   const unreadableRecord = elsewhere.unreadable.length === 0 ? ''
     : '; an ownership record could not be read, so repair it if that server is teamai\'s';
 
-  if (format === 'codex') {
-    const block = renderCodexBlock(def);
+  if (isTomlMcp(format)) {
+    const block = renderTomlMcpBlock(format, def);
     const hash = entryHash(block);
     let source = (await readFileIfExists(targetFile)) ?? '';
     const present = new Set(codexServerNames(source));
@@ -5566,7 +6793,7 @@ async function uninstallMcpServer(
 
     if (shared) {
       // Nothing to write: the record below is all this scope gives up. The entry stays for its other owner.
-      if (format === 'codex') {
+      if (isTomlMcp(format)) {
         const block = codexBlockIn((await readFileIfExists(targetFile)) ?? '', slug);
 
         if (block !== null) keptHash = entryHash(block);
@@ -5577,7 +6804,7 @@ async function uninstallMcpServer(
 
         if (doc?.servers[slug] !== undefined) keptHash = entryHash(doc.servers[slug]);
       }
-    } else if (format === 'codex') {
+    } else if (isTomlMcp(format)) {
       const source = (await readFileIfExists(targetFile)) ?? '';
       const next = spliceCodexBlock(source, slug, null);
 
@@ -5680,7 +6907,7 @@ async function runMcpCommand(
   const scope = normalizeScope(command.scope);
 
   const workspacePath = scope === 'project'
-    ? await resolveWorkspacePath(command.workspace_path ?? context.cwd)
+    ? await resolveAgentWorkspacePath(config, tool, command.workspace_path ?? context.cwd)
     : undefined;
 
   if (scope === 'project' && !workspacePath) {
@@ -5692,10 +6919,10 @@ async function runMcpCommand(
   // keeps its scope: the server's file is the user one (`locate` writes there),
   // while its ownership record stays the workspace's, as every other tool's.
   if (command.type === 'install_mcp') {
-    return installMcpServer(config, command, tool, slug, scope, workspacePath);
+    return withMcpLock(() => installMcpServer(config, command, tool, slug, scope, workspacePath));
   }
 
-  await uninstallMcpServer(config, tool, slug, scope, workspacePath);
+  await withMcpLock(() => uninstallMcpServer(config, tool, slug, scope, workspacePath));
 
   return command.version;
 }
@@ -5735,7 +6962,7 @@ async function executeCommand(
   const scope = normalizeScope(command.scope);
 
   const workspacePath = scope === 'project'
-    ? await resolveWorkspacePath(command.workspace_path ?? context.cwd)
+    ? await resolveAgentWorkspacePath(config, context.tool, command.workspace_path ?? context.cwd)
     : undefined;
 
   if (scope === 'project' && !workspacePath) {
@@ -5754,15 +6981,75 @@ async function executeCommand(
   return commandVersion(command, kind);
 }
 
+interface ProcessCommandsOptions {
+  /** Soft wall-clock deadline (epoch ms); remaining commands hand off cleanly once reached. */
+  softDeadlineMs?: number;
+  /** Whether remaining commands can be handed off to the detached background worker. */
+  allowDefer?: boolean;
+}
+
+interface ProcessCommandsResult {
+  modelConfigApplied: boolean;
+  deferredCommands: LocalAgentCommand[];
+  executedProjectCopyChange: boolean;
+}
+
+/** The name of a caught error that stands for a timeout or abort. */
+const TransientTimeoutNameSchema = z.object({ name: z.enum(['TimeoutError', 'AbortError']) });
+
+/**
+ * Whether `cause` represents a transient local fetch timeout / abort (e.g.
+ * `AbortSignal.timeout`) rather than a deterministic installation error.
+ * Transient timeouts must NOT be acked as `failed`, which would otherwise
+ * pollute backend status and trigger retry storms on subsequent syncs.
+ */
+function isTransientTimeoutError(cause: unknown): boolean {
+  return TransientTimeoutNameSchema.safeParse(cause).success;
+}
+
+/** A download URL that names something to fetch. */
+const DownloadUrlSchema = z.string().refine((url) => url.trim().length > 0);
+
+/** Whether executing `command` requires a network download (`downloadResource`). */
+function commandRequiresDownload(command: LocalAgentCommand): boolean {
+  return commandAction(command) === 'install'
+    && commandKind(command) !== null
+    && DownloadUrlSchema.safeParse(command.download_url).success;
+}
+
+/**
+ * Order commands for foreground session-start execution: fast local-only commands
+ * (model config, MCP, hook rules, uninstalls) run first so they are immediately
+ * ready for the session; network downloads run afterward and hand off cleanly if
+ * the foreground budget runs low. Relative order within each bucket is preserved.
+ */
+function orderCommandsForForeground(commands: LocalAgentCommand[]): LocalAgentCommand[] {
+  const localOnly: LocalAgentCommand[] = [];
+  const downloads: LocalAgentCommand[] = [];
+
+  for (const command of commands) {
+    if (commandRequiresDownload(command)) downloads.push(command);
+    else localOnly.push(command);
+  }
+
+  return [...localOnly, ...downloads];
+}
+
 async function processCommands(
   config: LocalAgentConfig,
   commands: LocalAgentCommand[],
   context: LocalAgentContext,
-): Promise<boolean> {
+  options?: ProcessCommandsOptions,
+): Promise<ProcessCommandsResult> {
   const tag = localAgentTag(context);
   let modelConfigApplied = false;
+  let executedProjectCopyChange = false;
+  const deferredCommands: LocalAgentCommand[] = [];
+  const savedFetchTimeoutMs = activeFetchTimeoutMs;
 
-  for (const command of commands) {
+  for (let i = 0; i < commands.length; i++) {
+    const command = commands[i];
+
     // Keep these special types aligned with executeCommand's direct branches.
     // Resource commands are recognized generically by commandKind/action;
     // everything else is a future protocol extension and must be skipped.
@@ -5779,21 +7066,54 @@ async function processCommands(
       continue;
     }
 
+    if (options?.softDeadlineMs !== undefined) {
+      const remainingMs = options.softDeadlineMs - Date.now();
+      const needsDownload = commandRequiresDownload(command);
+      const minRequiredMs = needsDownload ? MIN_FOREGROUND_DOWNLOAD_BUDGET_MS : 250;
+
+      if (options.allowDefer && remainingMs < minRequiredMs) {
+        deferredCommands.push(...commands.slice(i));
+        log.debug(
+          `${tag} foreground budget low (${remainingMs}ms left); handing off ${deferredCommands.length} remaining command(s) to background`,
+        );
+        break;
+      }
+
+      if (remainingMs > 0) {
+        activeFetchTimeoutMs = Math.max(500, Math.min(savedFetchTimeoutMs, remainingMs));
+      }
+    }
+
     try {
       const version = await executeCommand(config, command, context);
       await ackCommand(config, tag, command, 'success', version, undefined, context.tool ?? 'workbuddy');
 
       if (command.type === 'apply_model_config') modelConfigApplied = true;
+
+      if (changesProjectCopies(command)) executedProjectCopyChange = true;
       log.debug(`${tag} command ${command.id} (${command.type ?? ''}) succeeded`);
 
       // Uninstall succeeded — skip remaining commands; the hook process exits naturally.
       if (command.type === 'uninstall_teamai') {
         log.debug(`${tag} uninstall_teamai completed — remaining commands skipped`);
 
-        return modelConfigApplied;
+        return { modelConfigApplied, deferredCommands, executedProjectCopyChange };
       }
     } catch (e) {
       const error = messageOf(e);
+
+      if (isTransientTimeoutError(e)) {
+        log.error(`${tag} command ${command.id} timed out: ${error} (skipping failed ack)`);
+
+        if (options?.allowDefer) {
+          deferredCommands.push(...commands.slice(i));
+          log.debug(`${tag} handing off timed-out command ${command.id} and ${deferredCommands.length - 1} remaining command(s) to background`);
+          break;
+        }
+
+        continue;
+      }
+
       log.error(`${tag} command ${command.id} failed: ${error}`);
 
       try {
@@ -5801,10 +7121,12 @@ async function processCommands(
       } catch (ackError) {
         log.debug(`${tag} failed to ack command ${command.id}: ${messageOf(ackError)}`);
       }
+    } finally {
+      activeFetchTimeoutMs = savedFetchTimeoutMs;
     }
   }
 
-  return modelConfigApplied;
+  return { modelConfigApplied, deferredCommands, executedProjectCopyChange };
 }
 
 /** Whether `command` installs or removes a project skill, rule or prompt, which the `local-agent` block lists (#915). */
@@ -5822,14 +7144,26 @@ export async function reportAndSyncLocalAgent(context: LocalAgentContext): Promi
     return false;
   }
 
+  deferredApplyFile = undefined;
+  deferredInventoryFile = undefined;
+
   try {
     return await syncLocalAgent(context);
   } finally {
     await releaseLock(localAgentLockPath());
+    const handoff = deferredApplyFile;
+    const inventory = deferredInventoryFile;
+    deferredApplyFile = undefined;
+    deferredInventoryFile = undefined;
+
+    if (handoff) spawnForegroundCommandApply(handoff);
+
+    if (inventory) spawnInventoryReport(inventory);
   }
 }
 
 async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
+  const runStartedAt = Date.now();
   const config = await loadLocalAgentConfig();
 
   if (!config) return false;
@@ -5840,7 +7174,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   // its main checkout's entry, and a workspace an earlier release delivered to
   // is enrolled. A session outside any workspace (HOME, a task dir) runs user
   // scope.
-  const currentPath = await resolveWorkspacePath(context.cwd);
+  const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
 
   if (currentPath && !await enrollWorkspace(config, context.cwd, currentPath)) {
     log.debug(`[local-agent] workspace not enrolled, skipping: ${currentPath}`);
@@ -5903,15 +7237,41 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
   let changedProjectCopies = false;
   const tool = context.tool ?? 'workbuddy';
+  let reportedInstanceId: string | undefined;
+
+  // A foreground fetch dies at 3s. Reporting every workspace's skills, rules and
+  // MCPs holds the server for longer than that, so the report is aborted and the
+  // sync this session needs never starts. Prompt-submit leaves the inventory to
+  // a later pass. Session-start hands it to a detached process once this one
+  // releases the lock; that process keeps the full fetch budget and does not
+  // block the IDE. A session-start that is not inside the foreground cap still
+  // reports here, as do post-tool-use and stop.
+  const deferInventoryReport = context.event?.type === 'prompt_submit'
+    || (activeFetchTimeoutMs === LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS && context.event?.type === 'session_start');
+
+  if (!skipReport && deferInventoryReport && context.event?.type === 'session_start') {
+    try {
+      deferredInventoryFile = await writeInventoryHandoff(context);
+      log.debug(`${tag} inventory report handed to a background process`);
+    } catch (error) {
+      deferredInventoryFile = undefined;
+      log.debug(`${tag} could not hand the inventory report off (${messageOf(error)})`);
+    }
+  }
 
   try {
-    if (!skipReport) {
+    if (!skipReport && !deferInventoryReport) {
       const reportPayload = await buildReportPayload(config, context);
-      await localAgentFetch(config, tag, 'report', {
+
+      const report = await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
         method: 'POST',
         body: JSON.stringify(reportPayload),
       }, { tool });
+
+      reportedInstanceId = report?.instance_id;
       log.debug(`${tag} report OK`);
+    } else if (!skipReport && deferInventoryReport) {
+      log.debug(`${tag} inventory report deferred; sync still runs`);
     }
 
     const syncPayload = await buildSyncPayload(config, context);
@@ -5920,6 +7280,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       ok?: boolean;
       cmds?: LocalAgentCommand[];
       commands?: LocalAgentCommand[];
+      plugin_config_revision?: unknown;
     }>(
       config,
       tag,
@@ -5927,6 +7288,10 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       { method: 'POST', body: JSON.stringify(syncPayload) },
       { redactResponseLog: true, tool },
     );
+
+    const a2aRevision = A2aPluginRevisionSchema.safeParse(syncResponse.plugin_config_revision).data;
+
+    if (!skipReport && a2aRevision) await scheduleA2aPlugins(config, syncPayload, a2aRevision, reportedInstanceId);
 
     // Prefer the unified cmds[] (source of truth). Fall back to the legacy
     // commands[] for older backends that do not yet emit cmds. An empty cmds[]
@@ -5940,10 +7305,49 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
     if (commands.length > 0) {
       log.debug(`${tag} sync returned ${commands.length} command(s): ${commands.map((c) => `${c.type}#${c.id}`).join(', ')}`);
-      changedProjectCopies = commands.some(changesProjectCopies);
-      const modelConfigApplied = await processCommands(config, commands, context);
+    }
 
-      if (modelConfigApplied && !skipReport) {
+    if (commands.length > 0 && shouldDeferForegroundCommands(context.event?.type)) {
+      try {
+        deferredApplyFile = await writeForegroundCommandHandoff(commands, context);
+        log.debug(`${tag} handed ${commands.length} command(s) to a background apply`);
+      } catch (error) {
+        deferredApplyFile = undefined;
+        log.debug(`${tag} could not hand commands off (${messageOf(error)}); applying them here`);
+      }
+    }
+
+    if (!deferredApplyFile && commands.length > 0) {
+      const isForegroundSessionStart = context.event?.type === 'session_start'
+        && activeFetchTimeoutMs === LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS;
+
+      const orderedCommands = isForegroundSessionStart ? orderCommandsForForeground(commands) : commands;
+
+      const result = await processCommands(
+        config,
+        orderedCommands,
+        context,
+        isForegroundSessionStart
+          ? {
+              softDeadlineMs: runStartedAt + SESSION_START_SOFT_BUDGET_MS,
+              allowDefer: canSpawnForegroundHandoff(),
+            }
+          : undefined,
+      );
+
+      changedProjectCopies = result.executedProjectCopyChange;
+
+      if (result.deferredCommands.length > 0) {
+        try {
+          deferredApplyFile = await writeForegroundCommandHandoff(result.deferredCommands, context);
+          log.debug(`${tag} handed ${result.deferredCommands.length} remaining command(s) to a background apply`);
+        } catch (error) {
+          deferredApplyFile = undefined;
+          log.debug(`${tag} could not hand remaining commands off (${messageOf(error)})`);
+        }
+      }
+
+      if (result.modelConfigApplied && !skipReport && !deferInventoryReport) {
         const reportPayload = await buildReportPayload(config, context);
         await localAgentFetch(config, tag, 'report', {
           method: 'POST',
@@ -5953,23 +7357,281 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       }
     }
 
-    log.debug(`${tag} sync OK (${commands.length} command(s))`);
+    log.debug(`${tag} sync OK (${commands.length} command(s), handed_off=${deferredApplyFile ? 'yes' : 'no'})`);
+
+    if (!deferredApplyFile || changedProjectCopies) {
+      await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
+    }
+
+    return true;
   } catch (e) {
     const error = messageOf(e);
     log.error(`${tag} sync FAILED: ${error}`);
     await appendErrorLog({ error, context });
   }
 
+  if (!deferredApplyFile) await finishLocalAgentSync(config, context, currentPath, changedProjectCopies);
+
+  return false;
+}
+
+function canSpawnForegroundHandoff(): boolean {
+  const entry = resolveCliEntry();
+
+  if (!entry) return false;
+  const base = path.basename(entry);
+
+  return base === 'index.js' || base === 'index.ts' || base === 'teamai';
+}
+
+/**
+ * Prompt-submit still has about 4.5s, so its installs wait until the hook has
+ * returned. Session-start runs local commands inline and hands off remaining
+ * downloads when approaching SESSION_START_SOFT_BUDGET_MS.
+ */
+function shouldDeferForegroundCommands(eventType?: string): boolean {
+  if (eventType === 'session_start') return false;
+
+  if (activeFetchTimeoutMs !== LOCAL_AGENT_HOOK_FETCH_TIMEOUT_MS) return false;
+
+  return canSpawnForegroundHandoff();
+}
+
+async function writeForegroundCommandHandoff(
+  commands: LocalAgentCommand[],
+  context: LocalAgentContext,
+): Promise<string> {
+  const dir = getLocalAgentHome();
+  await ensureDir(dir);
+  const file = path.join(dir, `foreground-commands-${process.pid}-${Date.now()}.json`);
+
+  await writeJsonAtomic(file, {
+    commands,
+    context: {
+      cwd: context.cwd,
+      tool: context.tool,
+      status: context.status,
+      eventType: context.event?.type,
+    },
+  });
+
+  return file;
+}
+
+const InventoryReportHandoffSchema = z.object({
+  cwd: z.string().optional(),
+  tool: z.string().optional(),
+  status: z.string().optional(),
+  eventType: z.string().optional(),
+});
+
+async function writeInventoryHandoff(context: LocalAgentContext): Promise<string> {
+  const dir = getLocalAgentHome();
+  await ensureDir(dir);
+  const file = path.join(dir, `inventory-report-${process.pid}-${Date.now()}.json`);
+
+  await writeJsonAtomic(file, {
+    cwd: context.cwd,
+    tool: context.tool,
+    status: context.status,
+    eventType: context.event?.type,
+  });
+
+  return file;
+}
+
+function spawnInventoryReport(file: string): void {
+  const entry = resolveCliEntry();
+
+  if (!entry) return;
+
+  const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, TEAMAI_LOCAL_AGENT_INVENTORY_REPORT: file },
+  });
+
+  child.on('error', () => {});
+  detachChild(child);
+}
+
+/**
+ * Report the inventory a foreground session-start set aside. Runs in its own
+ * process, after that hook released the lock, with the full fetch budget.
+ */
+export async function reportDeferredInventory(file: string): Promise<void> {
+  const payload = InventoryReportHandoffSchema.safeParse(await readJson(file));
+  await remove(file).catch(() => undefined);
+
+  if (!payload.success) return;
+
+  const context: LocalAgentContext = {
+    cwd: payload.data.cwd,
+    tool: payload.data.tool,
+    status: payload.data.status,
+    // SAFETY: the handoff is written from context.event.type, which is a DashboardEvent type.
+    event: payload.data.eventType
+      ? { type: payload.data.eventType } as DashboardEvent
+      : undefined,
+  };
+
+  const tag = localAgentTag(context);
+  activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+  if (!await acquireLocalAgentLock(10_000)) {
+    log.debug(`${tag} inventory report skipped: could not acquire the HTTP source lock`);
+
+    return;
+  }
+
+  try {
+    const config = await loadLocalAgentConfig();
+
+    if (!config) return;
+    const body = await buildReportPayload(config, context);
+    await localAgentFetch(config, tag, 'report', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }, { tool: context.tool ?? 'workbuddy' });
+    log.debug(`${tag} inventory report OK`);
+  } catch (error) {
+    log.error(`${tag} inventory report FAILED: ${messageOf(error)}`);
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+function spawnForegroundCommandApply(file: string): void {
+  const entry = resolveCliEntry();
+
+  if (!entry) return;
+
+  const child = spawn(process.execPath, [entry, 'hook-dispatch', 'session-start', '--bg-only'], {
+    detached: process.platform !== 'win32',
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, TEAMAI_LOCAL_AGENT_APPLY_FILE: file },
+  });
+
+  child.on('error', () => {});
+  detachChild(child);
+}
+
+const HandoffMcpConfigSchema = z.object({
+  transport: z.string(),
+  url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  command: z.string().optional(),
+  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
+  timeout: z.number().optional(),
+  requires: z.array(z.string()).optional(),
+});
+
+const HandoffCommandSchema = z.object({
+  id: z.number(),
+  type: OptionalText,
+  scope: OptionalText,
+  workspace_path: OptionalText,
+  download_url: OptionalText,
+  skill_slug: OptionalText,
+  skill_version: OptionalText,
+  rule_slug: OptionalText,
+  rule_version: OptionalText,
+  rule_type: OptionalText,
+  handle_type: OptionalText,
+  claudemd_slug: OptionalText,
+  claudemd_version: OptionalText,
+  resource_slug: OptionalText,
+  resource_version: OptionalText,
+  slug: OptionalText,
+  name: OptionalText,
+  version: OptionalText,
+  display_name: OptionalText,
+  cmd: OptionalText,
+  event: OptionalText,
+  matcher: OptionalText,
+  timeout: z.number().optional(),
+  mcp_config: HandoffMcpConfigSchema.optional(),
+});
+
+const ForegroundCommandHandoffSchema = z.object({
+  commands: z.array(HandoffCommandSchema),
+  context: z.object({
+    cwd: z.string().optional(),
+    tool: z.string().optional(),
+    status: z.string().optional(),
+    eventType: z.string().optional(),
+  }),
+});
+
+/** Run commands a foreground hook saved so the hook process could return inside its budget. */
+export async function applyForegroundCommandHandoff(file: string): Promise<void> {
+  const payload = ForegroundCommandHandoffSchema.safeParse(await readJson(file));
+  await remove(file).catch(() => undefined);
+
+  if (!payload.success) return;
+
+  if (!await acquireLocalAgentLock(10_000)) {
+    log.debug('[local-agent] background apply skipped: could not acquire the HTTP source lock');
+
+    return;
+  }
+
+  const savedFetchTimeoutMs = activeFetchTimeoutMs;
+  activeFetchTimeoutMs = LOCAL_AGENT_FETCH_TIMEOUT_MS;
+
+  try {
+    const config = await loadLocalAgentConfig();
+
+    if (!config) return;
+    const commands: LocalAgentCommand[] = payload.data.commands;
+
+    const context: LocalAgentContext = {
+      cwd: payload.data.context.cwd,
+      tool: payload.data.context.tool,
+      status: payload.data.context.status,
+      // SAFETY: the handoff is written from context.event.type, which is a DashboardEvent type.
+      event: payload.data.context.eventType
+        ? { type: payload.data.context.eventType } as DashboardEvent
+        : undefined,
+    };
+
+    const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
+    const tag = localAgentTag(context);
+    const { modelConfigApplied, executedProjectCopyChange } = await processCommands(config, commands, context);
+
+    if (modelConfigApplied) {
+      const reportPayload = await buildReportPayload(config, context);
+      await localAgentFetch(config, tag, 'report', {
+        method: 'POST',
+        body: JSON.stringify(reportPayload),
+      }, { tool: context.tool ?? 'workbuddy' });
+      log.debug(`${tag} model config report OK`);
+    }
+
+    await finishLocalAgentSync(config, context, currentPath, executedProjectCopyChange);
+  } finally {
+    activeFetchTimeoutMs = savedFetchTimeoutMs;
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+async function finishLocalAgentSync(
+  config: LocalAgentConfig,
+  context: LocalAgentContext,
+  currentPath: string | undefined,
+  changedProjectCopies: boolean,
+): Promise<void> {
   // Every session start, and after project installs and uninstalls, failed ones included (a failure may have
   // written part of its copies), also when the sync failed: the manifest and the flags decide, not the backend.
   // Also when the sync failed: what an install wrote is on disk either way. Also after an uninstall_teamai:
   // one that removed teamai's servers and records leaves nothing to list, and one that failed or kept the
   // shared files (another agent remains) leaves what still needs keeping out of git.
   await moveAgentHooksToBridge(config);
-  await protectWorkspaceMcpConfigs(config, context.cwd);
+  await protectWorkspaceMcpConfigs(config, currentPath);
   await keepLocalAgentGitExclude(config, context.event?.type === 'session_start' || changedProjectCopies);
-
-  return true;
 }
 
 /**
@@ -5979,14 +7641,12 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
  * already in place. The workspace and its files resolve as `install_mcp`
  * resolves them.
  */
-async function protectWorkspaceMcpConfigs(config: LocalAgentConfig, cwd?: string): Promise<void> {
-  const workspacePath = await resolveWorkspacePath(cwd);
-
+async function protectWorkspaceMcpConfigs(config: LocalAgentConfig, workspacePath?: string): Promise<void> {
   if (!workspacePath) return;
-  // First, what an earlier install left in a file the tool no longer gets it from (#915).
-  await moveWorkspaceMcpServers(config, workspacePath);
 
   try {
+    // First, what an earlier install left in a file the tool no longer gets it from (#915).
+    await withMcpLock(() => moveWorkspaceMcpServers(config, workspacePath));
     const { resolveDataHomeForScope } = await import('./config.js');
     const dataHome = await resolveDataHomeForScope('project', workspacePath);
     const localConfig = await createResourceLocalConfig(config, 'project', getUserHome(), workspacePath);
@@ -6053,7 +7713,7 @@ async function moveToLocalScope(
   const localKey = mcpManifestKey(local);
   const records = manifest[treeKey] ?? [];
 
-  if (records.length === 0 || tree.format === 'codex') return;
+  if (records.length === 0 || isTomlMcp(tree.format)) return;
   const serverKey = mcpKeyOf(tree);
   const there = describeMcpLocation(local);
   const from = await readJsonDoc(tree.file, serverKey, { syntax: tree.syntax, format: tree.format });
@@ -6320,37 +7980,93 @@ export function validateLocalAgentTokenReplacement(options: {
   }
 }
 
-/**
- * Point the HTTP local agent at `endpoint`. A caller that must not replace
- * another one checks `assertNoLocalAgentReplacement` first; `force` overwrites
- * what this endpoint already holds.
- */
-export async function initLocalAgentHttp(options: {
+type InitLocalAgentHttpOptions = {
   endpoint: string;
   token?: string;
   force?: boolean;
   replaceToken?: boolean;
   filterAgents?: string[];
-}): Promise<void> {
+};
+
+/**
+ * Point the HTTP local agent at `endpoint`. A caller that must not replace
+ * another one checks `assertNoLocalAgentReplacement` first; `force` overwrites
+ * what this endpoint already holds.
+ */
+export async function initLocalAgentHttp(options: InitLocalAgentHttpOptions): Promise<void> {
   const endpoint = normalizeEndpoint(options.endpoint);
 
   if (!endpoint) {
     throw new Error('HTTP endpoint is required.');
   }
 
-  validateLocalAgentTokenReplacement(options);
+  assertHttpEndpoint(endpoint);
 
+  validateLocalAgentTokenReplacement(options);
+  await configureLocalAgentHttpLocked(endpoint, options);
+
+  const knotOnly = options.filterAgents?.length === 1 && normalizeAgentType(options.filterAgents[0]) === 'knot';
+
+  if (knotOnly) {
+    log.success(`Knot HTTP device credentials saved at ${getConfigPath()}`);
+    log.info('Next: run `teamai source a2a-control --agent knot --workspace <dir> --knot-agent-id <id> --report`, then `teamai bind-project --agent knot` to choose a project.');
+
+    return;
+  }
+
+  const teamConfig = createLocalAgentTeamConfig(endpoint);
+  // The local agent is always user-scope and always rooted at HOME, so resolve
+  // the user-scope paths (Qoder CN's user config lives under ~/.qoder-cn).
+  const toolRoots = await memberToolRoots();
+
+  await injectHooksToAllTools(
+    scopedToolPaths(teamConfig, { scope: 'user', toolRoots }),
+    getUserHome(),
+    options.filterAgents,
+    toolRoots,
+    await memberCodexTrust(),
+  );
+  log.success(`HTTP local agent initialized at ${getConfigPath()}`);
+  log.info('Run `teamai bind-project` once in each workspace it should sync; it leaves any other workspace alone.');
+}
+
+export async function prepareLocalAgentHttpEndpointReplacement(options: InitLocalAgentHttpOptions): Promise<void> {
+  const endpoint = normalizeEndpoint(options.endpoint);
+
+  if (endpoint && await pathExists(getConfigPath())) await configureLocalAgentHttpLocked(endpoint, options, true);
+}
+
+async function configureLocalAgentHttpLocked(
+  endpoint: string, options: InitLocalAgentHttpOptions, onlyEndpointReplacement = false,
+): Promise<void> {
+  if (!await acquireLocalAgentLock(30_000)) throw new Error('The HTTP local agent is busy. Wait for the current operation to finish and retry.');
+
+  try {
+    await configureLocalAgentHttp(endpoint, options, onlyEndpointReplacement);
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+async function configureLocalAgentHttp(endpoint: string, options: InitLocalAgentHttpOptions, onlyEndpointReplacement: boolean): Promise<void> {
   // `init --http` writes the user config.yaml and saves the API key before this
   // runs, and a missing config.json is backfilled from them (loadLocalAgentConfig).
   // That backfill is this command's own footprint, not an install to refuse, so
   // only a config.json that existed before this call counts as "already initialized".
   const configExisted = await pathExists(getConfigPath());
-  const existing = await loadLocalAgentConfig();
+  const existing = await loadLocalAgentConfig({ dryRun: onlyEndpointReplacement });
   const token = options.token?.trim() || undefined;
   const sameEndpoint = existing !== null && normalizeEndpoint(existing.endpoint) === endpoint;
   const namedCount = options.filterAgents?.length ?? 0;
   // The agents that already hold a credential of this endpoint.
   const held = sameEndpoint ? Object.keys(existing?.agentTokens ?? {}) : [];
+
+  if (!existing && await interruptedRemovalConfig() && Object.keys(await readPluginState()).some((slug) => slug.startsWith(A2A_PLUGIN_PREFIX))) {
+    throw new Error('The previous A2A installation still needs cleanup. Retry `teamai source remove-http` before enrolling again.');
+  }
+
+  if (onlyEndpointReplacement && (!existing || sameEndpoint)) return;
+
   // Only an agent access token (`sk-`) is bound to one agent; a user token
   // (`hk-`) works for every agent, so it stays in the shared slot.
   const agentScoped = isAgentToken(token);
@@ -6368,7 +8084,9 @@ export async function initLocalAgentHttp(options: {
   // A replacement is refused earlier by assertNoLocalAgentReplacement.
   const replaces = !sameEndpoint || (token !== undefined && token !== existing?.token);
 
-  if (existing && configExisted && !options.force && replaces && !(perAgent && sameEndpoint)) {
+  const hasSource = configExisted || agent === 'knot';
+
+  if (existing && hasSource && !options.force && replaces && !(perAgent && sameEndpoint)) {
     throw new Error('HTTP local agent is already initialized. Re-run with --force to overwrite.');
   }
 
@@ -6439,31 +8157,64 @@ export async function initLocalAgentHttp(options: {
   const userGroupId = existing?.userGroupId;
   const userGroupName = existing?.userGroupName;
 
+  const keepKnotEnrollment = sameEndpoint && agentTokens.knot && agentTokens.knot === existing?.agentTokens?.knot;
+  const clearedKnotEnrollment = Boolean(existing?.knotRuntime || existing?.knotWorkspaceBinding) && !keepKnotEnrollment;
+  const knotRuntime = keepKnotEnrollment ? existing?.knotRuntime : undefined;
+  const knotWorkspaceBinding = keepKnotEnrollment ? existing?.knotWorkspaceBinding : undefined;
+
   // Never carry a token to another endpoint: a shared one stays only here.
   const config: LocalAgentConfig = Object.keys(agentTokens).length > 0
-    ? { endpoint, token: sharedToken, agentTokens, createdAt, workspaceBindings, userGroupId, userGroupName }
+    ? { endpoint, token: sharedToken, agentTokens, createdAt, workspaceBindings, knotRuntime, knotWorkspaceBinding, userGroupId, userGroupName }
     : { endpoint, token: sharedToken, createdAt, workspaceBindings, userGroupId, userGroupName };
+
+  const [namedAgent] = options.filterAgents ?? [];
+  const explicitHermes = namedCount === 1 && namedAgent !== undefined && normalizeAgentType(namedAgent) === 'hermes';
+  const owner = await readHermesA2aOwner();
+  const profile = explicitHermes && canRunHermesA2aControl(config) ? await canonicalHermesA2aProfile() : undefined;
+
+  if (existing && !sameEndpoint) await removeA2aPluginsBeforeHandoff(existing);
+
+  if (existing && sameEndpoint && owner && profile && owner.profile !== profile) {
+    const slug = A2A_PLUGIN_PREFIX + a2aPluginScope(existing.endpoint, localA2aInstanceId('hermes'));
+    await removeA2aPluginsBeforeHandoff(existing, slug);
+  }
+
+  if (owner && (profile ? owner.profile !== profile : owner.endpoint !== endpoint)) {
+    if (await removeHermesA2aProfileHook(owner.profile)) {
+      throw new Error(`Could not remove the previous Hermes A2A startup hook in ${owner.profile}. Fix its permissions and retry enrollment.`);
+    }
+  }
 
   await ensureDir(getLocalAgentHome());
   await saveLocalAgentConfig(config);
+
+  if (clearedKnotEnrollment) {
+    await stopStaleKnotWatcher(path.join(getLocalAgentHome(), 'knot-a2a-worker.json'), {
+      endpoint: '', agentId: '', workspace: '',
+    });
+
+    const cleared = existing?.knotWorkspaceBinding
+      ? `Knot runtime and project binding (project id=${existing.knotWorkspaceBinding.projectId}, ${existing.knotWorkspaceBinding.workspace})`
+      : `Knot runtime registration (${existing?.knotRuntime?.agentId ?? 'unknown'})`;
+
+    log.warn(
+      `Cleared the previous ${cleared} because the Knot device credential changed. `
+      + 'Re-enroll with `teamai source a2a-control --agent knot --workspace <dir> --knot-agent-id <id> --report` '
+      + 'and re-bind with `teamai bind-project --agent knot`.',
+    );
+  }
 
   if (token) {
     await writeTokenFile(getTokenPath(), perAgent ? agentTokens[agent!] : token);
   }
 
-  const teamConfig = createLocalAgentTeamConfig(endpoint);
-  // The local agent is always user-scope and always rooted at HOME, so resolve
-  // the user-scope paths (Qoder CN's user config lives under ~/.qoder-cn).
-  const toolRoots = await memberToolRoots();
-  await injectHooksToAllTools(
-    scopedToolPaths(teamConfig, { scope: 'user', toolRoots }),
-    getUserHome(),
-    options.filterAgents,
-    toolRoots,
-    await memberCodexTrust(),
-  );
-  log.success(`HTTP local agent initialized at ${getConfigPath()}`);
-  log.info('Run `teamai bind-project` once in each workspace it should sync; it leaves any other workspace alone.');
+  if (profile) {
+    if (owner?.endpoint !== endpoint || owner.profile !== profile) {
+      await writeJsonAtomic(getHermesA2aOwnerPath(), { endpoint, profile });
+    }
+  } else if (owner && owner.endpoint !== endpoint) {
+    await remove(getHermesA2aOwnerPath());
+  }
 }
 
 export async function pullLocalAgentForCwd(context?: LocalAgentContext): Promise<boolean> {
@@ -6523,6 +8274,62 @@ function parseScopeKey(key: string): ScopeOfKey {
   return { scope: key === 'instance' ? 'instance' : 'user' };
 }
 
+async function legacyA2aPluginRuntime(config: LocalAgentConfig, slug: string): Promise<A2aPluginRuntime | undefined> {
+  const openClawId = localA2aInstanceId('openclaw');
+
+  if (slug === A2A_PLUGIN_PREFIX + a2aPluginScope(config.endpoint, openClawId)) return { instanceId: openClawId };
+  const hermesId = localA2aInstanceId('hermes');
+
+  if (slug !== A2A_PLUGIN_PREFIX + a2aPluginScope(config.endpoint, hermesId)) return;
+  const owner = await readHermesA2aOwner();
+  const hermesRuntime = owner?.endpoint === config.endpoint ? await resolveHermesA2aRuntime(owner.profile, config.workspaceBindings, {}) : undefined;
+
+  if (!hermesRuntime) throw new Error('Could not recover the enrolled Hermes A2A profile and workspace.');
+
+  return { instanceId: hermesId, hermesRuntime };
+}
+
+async function teardownLocalAgentPluginState(config: LocalAgentConfig, select: (slug: string) => boolean = () => true): Promise<void> {
+  const deps = buildReconcileDeps('[local-agent] [uninstall]');
+  const plugins = Object.fromEntries(Object.entries(await readPluginState()).filter(([slug]) => select(slug)));
+
+  await teardownAllPlugins({
+    ...deps,
+    readPlugins: async () => plugins,
+    execCommand: async (cmd, timeout, slug) => {
+      if (!slug.startsWith(A2A_PLUGIN_PREFIX)) return deps.execCommand(cmd, timeout, slug);
+      const stored = A2aPluginRuntimeSchema.safeParse(plugins[slug]?.a2a).data;
+      const runtime = stored ?? await legacyA2aPluginRuntime(config, slug);
+
+      // An endpoint change may leave local files behind, but its token belongs only to the new endpoint.
+      const deviceToken = runtime && slug === A2A_PLUGIN_PREFIX + a2aPluginScope(config.endpoint, runtime.instanceId)
+        ? a2aToken(config, a2aToolForRuntime(runtime))
+        : undefined;
+
+      if (!stored && runtime) {
+        await withPluginStateLock((states) => { if (states[slug]) states[slug].a2a = runtime; });
+      }
+
+      await execPluginCommand(cmd, timeout, { deviceToken, hermesRuntime: runtime?.hermesRuntime, knotRuntime: runtime?.knotRuntime });
+    },
+  });
+}
+
+async function removeA2aPluginsBeforeHandoff(config: LocalAgentConfig, onlySlug?: string): Promise<void> {
+  const selected = (slug: string) => slug.startsWith(A2A_PLUGIN_PREFIX) && (onlySlug === undefined || slug === onlySlug);
+  const previous = Object.keys(await readPluginState()).filter(selected);
+
+  await teardownLocalAgentPluginState(config, selected);
+
+  if (Object.keys(await readPluginState()).some(selected)) throw new Error('Could not uninstall the previous A2A runtime. Retry after correcting the cleanup failure.');
+
+  for (const slug of previous) {
+    const scope = slug.slice(A2A_PLUGIN_PREFIX.length);
+
+    if (/^[a-f0-9]{64}$/.test(scope)) await remove(a2aPullStatePath(scope));
+  }
+}
+
 /**
  * Run each installed plugin's uninstall_cmd (stop daemons, deregister autostart,
  * remove packages) using the persisted plugin manifest. No-op when no HTTP source
@@ -6537,7 +8344,7 @@ export async function teardownLocalAgentPlugins(): Promise<void> {
     const config = await loadLocalAgentConfig();
 
     if (!config) return;
-    await teardownAllPlugins(buildReconcileDeps(config, '[local-agent] [uninstall]'));
+    await teardownLocalAgentPluginState(config);
   } catch (e) {
     log.warn(`[local-agent] plugin teardown failed: ${e instanceof Error ? e.message : String(e)}`);
   }
@@ -6630,11 +8437,49 @@ async function interruptedRemovalConfig(): Promise<LocalAgentConfig | null> {
   return isJsonObject(marker) && marker.disabled === true ? storedLocalAgentConfig(marker.removing)?.config ?? null : null;
 }
 
+async function removeHermesA2aProfileHook(profile?: string): Promise<string | undefined> {
+  try {
+    if (profile !== undefined) {
+      const canonical = await fs.promises.realpath(profile).catch((error) => {
+        if (errnoCode(error) !== 'ENOENT') throw error;
+      });
+
+      if (!canonical) return;
+
+      if (canonical !== profile) throw new Error(`Hermes profile path has changed: ${profile}`);
+    }
+
+    const { removeHermesA2aControl } = await import('./hermes-hooks.js');
+
+    await removeHermesA2aControl(profile, { strict: profile !== undefined });
+  } catch (error) {
+    log.warn(`[local-agent] Failed to remove the Hermes A2A control service: ${messageOf(error)}`);
+
+    return profile;
+  }
+}
+
+async function removeOpenClawA2aControlHooks(): Promise<string[]> {
+  const { OPENCLAW_A2A_CONTROL_RECORD, removeRecordedOpenClawA2aControls } = await import('./openclaw-hooks.js');
+
+  try {
+    return await removeRecordedOpenClawA2aControls();
+  } catch (error) {
+    log.warn(`[local-agent] Failed to remove OpenClaw A2A control services: ${messageOf(error)}`);
+
+    return [path.join(getLocalAgentHome(), OPENCLAW_A2A_CONTROL_RECORD)];
+  }
+}
+
 async function removeLocalAgentHttpLocked(retry: string): Promise<'none' | 'removed' | 'incomplete'> {
   const config = await loadLocalAgentConfig() ?? await interruptedRemovalConfig();
+  const hermesOwner = await readHermesA2aOwner();
 
   if (!config) {
     if (!await disabledSourceLeftovers()) return 'none';
+
+    const openClawHooksLeft = await removeOpenClawA2aControlHooks();
+    const hermesHookLeft = hermesOwner ? await removeHermesA2aProfileHook(hermesOwner.profile) : undefined;
     // A retry: the caches an earlier run could not delete are still in the manifest.
     const cachesLeft: string[] = [];
 
@@ -6649,19 +8494,28 @@ async function removeLocalAgentHttpLocked(retry: string): Promise<'none' | 'remo
     const blocks = await removeLocalAgentGitExclude(await localAgentCheckouts());
     const models = await removeWorkspaceModels();
 
-    return finishAgentHookTeardown(retry, { models, caches: cachesLeft, blocks: [...blocks, ...await releaseModelKeyLines()] });
+    return finishAgentHookTeardown(retry, { models, caches: cachesLeft, openClawHooksLeft, hermesHookLeft, blocks: [...blocks, ...await releaseModelKeyLines()] });
   }
 
   // Read before the marker and the teardown below delete what names them (#915).
   const checkouts = await localAgentCheckouts();
+  const { rememberExistingOpenClawA2aControl } = await import('./openclaw-hooks.js');
+
+  await rememberExistingOpenClawA2aControl();
 
   // No sync or plugin worker can write after this point until teardown finishes.
   // The marker keeps the config until every entry is uninstalled, for a retry.
   await writeJsonAtomic(getConfigPath(), { disabled: true, removing: config });
 
+  await stopStaleKnotWatcher(path.join(getLocalAgentHome(), 'knot-a2a-worker.json'), {
+    endpoint: '', agentId: '', workspace: '',
+  });
+  const openClawHooksLeft = await removeOpenClawA2aControlHooks();
+  const hermesHookLeft = await removeHermesA2aProfileHook(hermesOwner?.profile);
+
   // Tear down installed plugins before removing teamai's local-agent state.
   try {
-    await teardownAllPlugins(buildReconcileDeps(config, '[local-agent] [uninstall]'));
+    await teardownLocalAgentPluginState(config);
   } catch (e) { log.warn(`[local-agent] plugin teardown failed: ${messageOf(e)}`); }
 
   const kinds: CommandResourceKind[] = ['skill', 'rule', 'claudemd'];
@@ -6696,7 +8550,7 @@ async function removeLocalAgentHttpLocked(retry: string): Promise<'none' | 'remo
   const models = await removeWorkspaceModels();
 
   return finishAgentHookTeardown(retry, {
-    models, caches: cachesLeft, entries: entriesLeft, removing: entriesLeft.length > 0 ? config : undefined,
+    models, caches: cachesLeft, entries: entriesLeft, removing: config, openClawHooksLeft, hermesHookLeft,
     // The lines of models files the teardown deleted, with any an earlier run could not write.
     blocks: [...blocks, ...await releaseModelKeyLines()],
   });
@@ -6756,8 +8610,15 @@ async function removeWorkspaceCache(workspacePath: string): Promise<boolean> {
 async function disabledSourceLeftovers(): Promise<boolean> {
   if (Object.keys(await loadAgentHookManifest()).length > 0) return true;
 
+  if (await pathExists(getHermesA2aOwnerPath())) return true;
+  const { hasRecordedOpenClawA2aControl } = await import('./openclaw-hooks.js');
+
+  if (await hasRecordedOpenClawA2aControl()) return true;
+
   // A teardown keeps these only for what it could not remove.
   if (await pathExists(getModelManifestPath()) || await pathExists(getManifestPath())) return true;
+
+  if (Object.keys(await readPluginState()).some((slug) => slug.startsWith(A2A_PLUGIN_PREFIX))) return true;
 
   for (const owner of [localAgentGitExcludeOwner(), credentialsGitExcludeOwner()]) {
     // A record that cannot be read may name blocks still in place.
@@ -6777,15 +8638,34 @@ async function disabledSourceLeftovers(): Promise<boolean> {
  */
 async function finishAgentHookTeardown(
   retry: string,
-  left: { models: string[]; caches: string[]; entries?: string[]; removing?: LocalAgentConfig; blocks?: string[] } = { models: [], caches: [] },
+  left: {
+    models: string[];
+    caches: string[];
+    entries?: string[];
+    removing?: LocalAgentConfig;
+    blocks?: string[];
+    hermesHookLeft?: string;
+    openClawHooksLeft?: string[];
+  } = { models: [], caches: [] },
 ): Promise<'removed' | 'incomplete'> {
   const entries = left.entries ?? [];
   const blocks = [...new Set(left.blocks ?? [])];
   const hooksLeft = await removeAllAgentHooks();
   const home = getLocalAgentHome();
   const keep = new Set([path.basename(getConfigPath())]);
+  const a2aLeft = Object.keys(await readPluginState()).some((slug) => slug.startsWith(A2A_PLUGIN_PREFIX));
 
   if (hooksLeft.length > 0) keep.add(path.basename(getAgentHookManifestPath()));
+
+  if (left.hermesHookLeft || a2aLeft) keep.add(path.basename(getHermesA2aOwnerPath()));
+
+  if (left.openClawHooksLeft?.length) {
+    const { OPENCLAW_A2A_CONTROL_RECORD } = await import('./openclaw-hooks.js');
+
+    keep.add(OPENCLAW_A2A_CONTROL_RECORD);
+  }
+
+  if (a2aLeft) keep.add(path.basename(getPluginStatePath()));
 
   if (left.models.length > 0) keep.add(path.basename(getModelManifestPath()));
 
@@ -6796,7 +8676,8 @@ async function finishAgentHookTeardown(
 
   // Only an empty object or array is a record with nothing left in it.
   if (!(recorded instanceof Object) || Object.keys(recorded).length > 0) keep.add(path.basename(gitExcludeRecord));
-  await writeJsonAtomic(getConfigPath(), left.removing ? { disabled: true, removing: left.removing } : { disabled: true });
+  const removing = a2aLeft || entries.length > 0 ? left.removing : undefined;
+  await writeJsonAtomic(getConfigPath(), removing ? { disabled: true, removing } : { disabled: true });
 
   for (const entry of await fse.readdir(home)) {
     if (!keep.has(entry)) await remove(path.join(home, entry));
@@ -6804,6 +8685,9 @@ async function finishAgentHookTeardown(
 
   const held = [
     ...hooksLeft.length > 0 ? [`agent hooks ${hooksLeft.map((h) => `${h.slug} (${h.tool})`).join(', ')}`] : [],
+    ...left.openClawHooksLeft?.length ? [`OpenClaw A2A control services in ${left.openClawHooksLeft.join(', ')}`] : [],
+    ...left.hermesHookLeft ? [`the Hermes A2A startup hook in ${left.hermesHookLeft}`] : [],
+    ...a2aLeft ? ['the ClawPro A2A plugin'] : [],
     ...left.models.length > 0 ? [`teamai's models in ${left.models.join(', ')}`] : [],
     ...left.caches.length > 0 ? [`the local agent's cache in ${left.caches.map((dir) => path.join(dir, '.teamai')).join(', ')}`] : [],
     ...entries.length > 0 ? [`the installs ${entries.join(', ')}`] : [],
@@ -6823,7 +8707,138 @@ async function finishAgentHookTeardown(
   return 'removed';
 }
 
-export async function bindCurrentProject(options?: { projectId?: number; skip?: boolean; cwd?: string }): Promise<void> {
+async function unbindKnotProject(cwd: string): Promise<void> {
+  const workspace = await fs.promises.realpath(cwd);
+
+  if (!await acquireLocalAgentLock(5_000)) throw new Error('The HTTP local agent is busy. Retry unbinding after it finishes.');
+
+  try {
+    const config = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!config || !a2aToken(config, 'knot')) throw new Error('Enroll Knot with a dedicated ClawPro access token first.');
+
+    if (config.knotWorkspaceBinding && config.knotWorkspaceBinding.workspace !== workspace) {
+      throw new Error(`The Knot device is bound to a different workspace (${config.knotWorkspaceBinding.workspace}). Run --unbind from that directory.`);
+    }
+
+    const agentId = config.knotRuntime?.agentId ?? process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID;
+    const context: LocalAgentContext = { tool: 'knot', knotAgentId: agentId };
+    const identity = buildAgentIdentityPayload(context);
+    const tag = localAgentTag(context);
+    const instanceId = deriveInstanceId('knot', identity.local_agent_id.toLowerCase());
+    const scope = a2aPluginScope(config.endpoint, instanceId);
+
+    delete config.knotWorkspaceBinding;
+    await saveLocalAgentConfig(config);
+
+    try {
+      await localAgentFetch<{ instance_id?: string }>(config, tag, 'report', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...identity,
+          host_name: os.hostname(),
+          os: os.platform(),
+          last_status: 'running',
+          default_workspace: '',
+          knot_agent_id: '',
+        }),
+        redirect: 'error',
+      }, { tool: 'knot' });
+    } catch (error) {
+      log.warn(`Knot scope withdrawal report failed: ${redactSecrets(messageOf(error))}`);
+    } finally {
+      await removeA2aPluginsBeforeHandoff(config, A2A_PLUGIN_PREFIX + scope);
+    }
+
+    log.success(`Knot workspace unbound from project: ${workspace}`);
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+}
+
+async function bindKnotProject(cwd: string, projectId?: number): Promise<void> {
+  const workspace = await fs.promises.realpath(cwd);
+
+  if (!A2aRuntimePathSchema.safeParse(workspace).success
+    || !await fs.promises.stat(workspace).then((info) => info.isDirectory()) || await isUserHomeDir(workspace)) {
+    throw new Error('Knot A2A requires an explicit workspace directory (not HOME).');
+  }
+
+  if (!await acquireLocalAgentLock(5_000)) throw new Error('The HTTP local agent is busy. Retry binding after it finishes.');
+
+  let shouldReportNow = false;
+
+  try {
+    const config = await loadLocalAgentConfig({ envFallback: false });
+
+    if (!config || !a2aToken(config, 'knot')) throw new Error('Enroll Knot with a dedicated ClawPro access token first.');
+
+    if (config.knotRuntime && config.knotRuntime.workspace !== workspace) {
+      throw new Error('Use the registered Knot Bot workspace to bind its project.');
+    }
+
+    const projects = await fetchUserProjects(config, 'knot');
+
+    if (projectId === undefined) {
+      if (projects.length === 0) {
+        log.info('No ClawPro projects are available to this Knot device.');
+      } else {
+        log.info('Available ClawPro projects for this Knot device:');
+
+        for (const item of projects) log.info(`  [${item.id}] ${item.name}`);
+        log.info('Run `teamai bind-project --agent knot --project-id <id>` from this workspace to bind, or `--unbind` to withdraw.');
+      }
+
+      if (config.knotWorkspaceBinding) {
+        log.info(`Current Knot binding: project id=${config.knotWorkspaceBinding.projectId} (${config.knotWorkspaceBinding.workspace})`);
+      }
+
+      return;
+    }
+
+    const project = projects.find((item) => item.id === projectId);
+
+    if (!project) throw new Error('The project is not available to the enrolled Knot device.');
+    const existing = config.knotWorkspaceBinding;
+    const knotAgentId = config.knotRuntime?.agentId ?? process.env.CLAWPRO_A2A_KNOT_APPROVED_BOT_ID;
+
+    if (existing && (existing.workspace !== workspace || existing.projectId !== project.id)) {
+      await removeA2aPluginsBeforeHandoff(config, A2A_PLUGIN_PREFIX + a2aPluginScope(config.endpoint, localA2aInstanceId('knot', knotAgentId)));
+    }
+
+    config.knotWorkspaceBinding = { workspace, projectId: project.id };
+    await saveLocalAgentConfig(config);
+    log.success(`Knot workspace bound to project: ${project.name} [id=${project.id}]`);
+    shouldReportNow = config.knotRuntime?.workspace === workspace && canRunA2aControl(config, 'knot');
+  } finally {
+    await releaseLock(localAgentLockPath());
+  }
+
+  if (shouldReportNow) {
+    await runKnotA2aControl(workspace, true);
+  }
+}
+
+export async function bindCurrentProject(options?: { projectId?: number; skip?: boolean; unbind?: boolean; cwd?: string; agent?: 'knot' }): Promise<void> {
+  if (options?.agent === 'knot') {
+    if (options.skip) throw new Error('Use `--unbind` to withdraw a Knot workspace binding, or specify `--project-id <id>`.');
+
+    if (options.unbind) {
+      if (options.projectId !== undefined) throw new Error('Do not combine `--unbind` with `--project-id`.');
+      await unbindKnotProject(options.cwd ?? process.cwd());
+
+      return;
+    }
+
+    await bindKnotProject(options.cwd ?? process.cwd(), options.projectId);
+
+    return;
+  }
+
+  if (options?.unbind) {
+    throw new Error('--unbind is only supported with --agent knot.');
+  }
+
   const workspacePath = await resolveWorkspacePath(options?.cwd ?? process.cwd());
 
   if (!workspacePath) {
@@ -6890,7 +8905,7 @@ function stableJson(value: JsonValue): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-type ModelDeliveryValue = JsonObject | z.infer<typeof OpenclawModelSchema> | z.infer<typeof HermesModelSchema> | z.infer<typeof DshModelSchema>;
+type ModelDeliveryValue = JsonObject | z.infer<typeof OpenclawModelSchema> | z.infer<typeof HermesModelSchema> | z.infer<typeof DshModelSchema> | GrokModel;
 
 /** sha256 over a model entry or provider's stable JSON form. */
 function modelHash(value: ModelDeliveryValue): string {
@@ -8396,6 +10411,362 @@ export async function reconcileDshModels(
   return record;
 }
 
+// ─── Codex: config.toml [model_providers.teamai] + teamai-model-catalog.json ──
+
+const CodexCatalogModelSchema = z.object({
+  slug: z.string().min(1),
+  display_name: z.string().optional(),
+}).catchall(JsonValueSchema);
+
+function codexCatalogEntry(model: DeliveredModel, priority: number): JsonObject {
+  const entry: JsonObject = {
+    slug: model.model_id,
+    display_name: model.name,
+    supported_reasoning_levels: [
+      { effort: 'low', description: 'Low' },
+      { effort: 'medium', description: 'Medium' },
+      { effort: 'high', description: 'High' },
+    ],
+    default_reasoning_level: 'medium',
+    shell_type: 'shell_command',
+    visibility: 'list',
+    supported_in_api: true,
+    priority,
+    base_instructions: CODEX_BASE_INSTRUCTIONS,
+    support_verbosity: false,
+    truncation_policy: { mode: 'tokens', limit: 10_000 },
+    experimental_supported_tools: [],
+  };
+
+  if (model.context_window !== undefined) entry.context_window = model.context_window;
+  const input = declaredInput(model);
+
+  if (input !== undefined) entry.input_modalities = input;
+
+  return entry;
+}
+
+function withoutCatalogPriority(entry: JsonObject): JsonObject {
+  const copy: JsonObject = { ...entry };
+
+  delete copy.priority;
+
+  return copy;
+}
+
+function catalogEntryHash(entry: JsonObject): string {
+  return modelHash(withoutCatalogPriority(entry));
+}
+
+function readCodexCatalog(file: string, raw: string | null): JsonObject[] {
+  if (raw === null || raw.trim() === '') return [];
+
+  let parsed: JsonValue;
+
+  try {
+    parsed = parseJson(raw);
+  } catch (error) {
+    throw failModelFile(file, `it does not parse as JSON (${messageOf(error)})`);
+  }
+
+  const document = z.object({ models: z.array(CodexCatalogModelSchema) }).safeParse(parsed);
+
+  if (!document.success) throw failModelFile(file, 'its model catalog must be an object with a models array');
+  const bySlug = new Set<string>();
+
+  return document.data.models.map((entry) => {
+    if (bySlug.has(entry.slug)) throw failModelFile(file, `model "${entry.slug}" appears more than once`);
+    bySlug.add(entry.slug);
+
+    return JsonObjectSchema.parse(entry);
+  });
+}
+
+function codexTopLevelStillOurs(parsed: ReturnType<typeof parseCodex>, record: FileRecord | undefined, catalogPath: string): boolean {
+  const top = record?.codexTopLevel;
+
+  if (!top?.owned) return false;
+  const provider = codexString(parsed, 'model_provider');
+  const catalog = codexString(parsed, 'model_catalog_json');
+
+  if (provider !== 'teamai') return false;
+  const hashes = top.writtenHashes ?? {};
+
+  if (hashes.model_provider !== undefined && contentHash(provider) !== hashes.model_provider) return false;
+
+  if (hashes.model_catalog_json !== undefined) return catalog !== undefined && contentHash(catalog) === hashes.model_catalog_json;
+
+  return catalog === undefined || catalog === catalogPath;
+}
+
+function codexCanTakeTopLevel(parsed: ReturnType<typeof parseCodex>, record: FileRecord | undefined, catalogPath: string): boolean {
+  if (codexTopLevelStillOurs(parsed, record, catalogPath)) return true;
+  const provider = codexString(parsed, 'model_provider');
+  const catalog = codexString(parsed, 'model_catalog_json');
+
+  return provider === undefined && (catalog === undefined || catalog === catalogPath);
+}
+
+interface CodexPlan {
+  writes: PlannedWrite[];
+  record?: FileRecord;
+}
+
+async function planCodex(context: ReconcileContext & { catalogFile: string }): Promise<CodexPlan> {
+  const { file, catalogFile } = context;
+  const raw = await readFileSafe(file);
+  const bom = raw?.startsWith('\uFEFF') ? '\uFEFF' : '';
+  const source = raw === null ? '' : raw.slice(bom.length);
+
+  if (source.trim() !== '' && hasInlineModelProviders(source)) {
+    throw failModelFile(file, 'model_providers is an inline table, which cannot gain a teamai provider');
+  }
+
+  let parsed: ReturnType<typeof parseCodex>;
+
+  try {
+    parsed = source.trim() === '' ? {} : parseCodex(source);
+  } catch (error) {
+    throw failModelFile(file, `it does not parse as TOML (${messageOf(error)})`);
+  }
+
+  const provider = teamaiProviderTable(parsed);
+  const previousContainerHash = context.previousRecord?.containerHash;
+
+  const ownedProvider = provider !== undefined
+    && previousContainerHash !== undefined
+    && codexContainerHash(provider) === previousContainerHash;
+
+  const desired = context.cleanupOnly ? [] : context.models;
+  const desiredIds = new Set(desired.map((model) => model.model_id));
+  const baseUrl = desired[0] ? codexProviderBaseUrl(desired[0].base_url) : undefined;
+  const apiKey = desired[0]?.api_key;
+
+  if (provider && desired.length > 0 && !ownedProvider) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'settings teamai did not write');
+  }
+
+  if (provider && desired.length === 0 && !ownedProvider) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'settings changed after teamai wrote them');
+  }
+
+  if (
+    desired.length === 0
+    && context.previousRecord?.codexTopLevel?.owned
+    && codexString(parsed, 'model_provider') === 'teamai'
+    && !codexTopLevelStillOurs(parsed, context.previousRecord, catalogFile)
+  ) {
+    throw conflictModelFile(file, MANAGED_PROVIDER, 'top-level model settings changed after teamai wrote them');
+  }
+
+  const existing = readCodexCatalog(catalogFile, await readFileSafe(catalogFile));
+  const delivered: JsonObject[] = [];
+  const keptUser: JsonObject[] = [];
+  const nextEntries: EntryRecord = {};
+
+  for (const entry of existing) {
+    const slug = String(entry.slug);
+    const prior = context.previousEntries[slug];
+    const managed = prior !== undefined && catalogEntryHash(entry) === prior.hash;
+
+    if (managed) {
+      if (desired.length === 0 || (context.fullSnapshot && !desiredIds.has(slug))) continue;
+
+      if (!desiredIds.has(slug)) {
+        delivered.push(entry);
+        nextEntries[slug] = prior;
+      }
+
+      continue;
+    }
+
+    if (desiredIds.has(slug)) {
+      const wanted = desired.find((model) => model.model_id === slug);
+      const fresh = wanted ? codexCatalogEntry(wanted, 0) : undefined;
+
+      if (!wanted || !fresh || !isDeepStrictEqual(withoutCatalogPriority(entry), withoutCatalogPriority(fresh))) {
+        throw conflictModelFile(catalogFile, MANAGED_PROVIDER, `a model "${slug}" this delivery does not manage`);
+      }
+
+      continue;
+    }
+
+    keptUser.push(entry);
+  }
+
+  for (const model of desired) {
+    const fresh = codexCatalogEntry(model, 0);
+
+    delivered.push(fresh);
+    nextEntries[model.model_id] = { provider: model.provider, name: model.name, hash: catalogEntryHash(fresh) };
+  }
+
+  const nextModels = [...delivered, ...keptUser].map((entry, priority) => ({ ...entry, priority }));
+  const catalogNext = nextModels.length === 0 ? null : `${JSON.stringify({ models: nextModels }, null, 2)}\n`;
+  const takeTop = desired.length > 0 && codexCanTakeTopLevel(parsed, context.previousRecord, catalogFile);
+  const restoreTop = desired.length === 0 && codexTopLevelStillOurs(parsed, context.previousRecord, catalogFile);
+  const keepCatalogPointer = restoreTop && keptUser.length > 0;
+  let next = source;
+
+  if (desired.length > 0 && baseUrl !== undefined && apiKey !== undefined) {
+    if (takeTop) {
+      const currentModel = codexString(parsed, 'model');
+      const chosen = currentModel !== undefined && desiredIds.has(currentModel) ? currentModel : desired[0]?.model_id;
+
+      next = setTopLevelString(next, 'model', chosen);
+      next = setTopLevelString(next, 'model_provider', 'teamai');
+      next = setTopLevelString(next, 'model_catalog_json', catalogFile);
+    }
+
+    next = setCodexProviderBlock(next, renderTeamaiProviderBlock(baseUrl, apiKey));
+  } else if (ownedProvider || provider === undefined) {
+    next = setCodexProviderBlock(next, undefined);
+    const previous = context.previousRecord?.codexTopLevel?.previous;
+
+    if (restoreTop && previous) {
+      next = setTopLevelString(next, 'model', previous.model ?? undefined);
+      next = setTopLevelString(next, 'model_provider', previous.model_provider ?? undefined);
+      next = setTopLevelString(next, 'model_catalog_json', keepCatalogPointer ? catalogFile : previous.model_catalog_json ?? undefined);
+    }
+  }
+
+  let checked: ReturnType<typeof parseCodex>;
+
+  try {
+    checked = next.trim() === '' ? {} : parseCodex(next);
+  } catch (error) {
+    throw failModelFile(file, `the edited config does not parse (${messageOf(error)})`);
+  }
+
+  if (desired.length > 0 && baseUrl !== undefined && apiKey !== undefined) {
+    const written = teamaiProviderTable(checked);
+
+    if (codexContainerHash(codexManagedContainer(baseUrl, apiKey)) !== (written ? codexContainerHash(written) : undefined)) {
+      throw failModelFile(file, 'the edited provider does not match the delivered gateway');
+    }
+
+    if (takeTop) {
+      const currentModel = codexString(parsed, 'model');
+      const chosen = currentModel !== undefined && desiredIds.has(currentModel) ? currentModel : desired[0]?.model_id;
+
+      if (codexString(checked, 'model') !== chosen || codexString(checked, 'model_provider') !== 'teamai' || codexString(checked, 'model_catalog_json') !== catalogFile) {
+        throw failModelFile(file, 'the edited top-level model settings do not match the delivery');
+      }
+    }
+  }
+
+  const pointsAtCatalog = codexString(checked, 'model_catalog_json') === catalogFile;
+  const deleteCatalog = catalogNext === null && !pointsAtCatalog;
+  const tomlChanged = next !== source;
+  const previousCatalog = await readFileSafe(catalogFile);
+  const catalogChanged = catalogNext !== previousCatalog;
+  const writes: PlannedWrite[] = [];
+
+  if (deleteCatalog) {
+    if (tomlChanged) writes.push(await planWrite(file, next.trim() === '' ? null : bom + next, true));
+
+    if (previousCatalog !== null) writes.push(await planWrite(catalogFile, null, true));
+  } else {
+    if (catalogChanged) writes.push(await planWrite(catalogFile, catalogNext, true));
+
+    if (tomlChanged) writes.push(await planWrite(file, next.trim() === '' ? null : bom + next, true));
+  }
+
+  if (Object.keys(nextEntries).length === 0 || baseUrl === undefined || apiKey === undefined) {
+    return { writes };
+  }
+
+  const currentModel = takeTop ? codexString(checked, 'model') : undefined;
+  const previousTop = context.previousRecord?.codexTopLevel;
+  const containerHash = codexContainerHash(codexManagedContainer(baseUrl, apiKey));
+
+  if (containerHash === undefined) throw failModelFile(file, 'the delivered provider could not be recorded');
+
+  const top: NonNullable<FileRecord['codexTopLevel']> = takeTop
+    ? (() => {
+      const previous = previousTop?.owned ? previousTop.previous : {
+        model: codexString(parsed, 'model') ?? null,
+        model_provider: codexString(parsed, 'model_provider') ?? null,
+        model_catalog_json: codexString(parsed, 'model_catalog_json') ?? null,
+      };
+
+      const owned: NonNullable<FileRecord['codexTopLevel']> = {
+        owned: true,
+        writtenHashes: {
+          model_provider: contentHash('teamai'),
+          model_catalog_json: contentHash(catalogFile),
+        },
+      };
+
+      if (previous !== undefined) owned.previous = previous;
+
+      if (currentModel !== undefined && owned.writtenHashes) owned.writtenHashes.model = contentHash(currentModel);
+
+      return owned;
+    })()
+    : { owned: false };
+
+  return {
+    writes,
+    record: {
+      agent: 'codex',
+      provider: MANAGED_PROVIDER,
+      entries: nextEntries,
+      containerHash,
+      catalogFile,
+      codexTopLevel: top,
+    },
+  };
+}
+
+/** Codex reads delivered models from its user config, wherever CODEX_HOME or toolRoots points. */
+export async function reconcileCodexModels(
+  models: readonly DeliveredModel[],
+  fullSnapshot: boolean,
+  previous: ModelDeliveryRecord | undefined,
+  root: string,
+  commit?: ModelDeliveryCommit,
+): Promise<ModelDeliveryRecord> {
+  checkModels(models);
+  const cleanupOnly = models.length === 0;
+
+  if (cleanupOnly && !fullSnapshot) return previous ?? { version: 1, files: {} };
+
+  const current = path.join(root, 'config.toml');
+  const targets = new Map<string, boolean>();
+
+  for (const [file, record] of Object.entries(previous?.files ?? {})) {
+    if (record.agent === 'codex') targets.set(file, true);
+  }
+
+  if (!cleanupOnly) targets.set(current, false);
+
+  const writes: PlannedWrite[] = [];
+  const files: ModelDeliveryRecord['files'] = {};
+
+  for (const [file, wasManaged] of targets) {
+    const plan = await planCodex({
+      file,
+      catalogFile: path.join(path.dirname(file), 'teamai-model-catalog.json'),
+      models,
+      cleanupOnly: wasManaged || cleanupOnly,
+      fullSnapshot,
+      previousEntries: previous?.files[file]?.entries ?? {},
+      previousRecord: previous?.files[file],
+    });
+
+    writes.push(...plan.writes);
+
+    if (plan.record) files[file] = plan.record;
+  }
+
+  const record: ModelDeliveryRecord = { version: 1, files };
+
+  await commitWrites(writes, record, commit);
+
+  return record;
+}
+
 interface ModelFileEntry { name?: string; value: ModelDeliveryValue }
 
 /** Read back the managed candidates still present in the files. */
@@ -8424,7 +10795,9 @@ export async function scanDeliveredModels(
     let entries: Map<string, ModelFileEntry>;
 
     try {
-      entries = agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : dshFileEntries(file, raw);
+      entries = agent === 'codex'
+        ? await codexFileEntries(file, raw, fileRecord)
+        : agent === 'openclaw' ? openclawFileEntries(file, raw) : agent === 'hermes' ? hermesFileEntries(file, raw) : agent === 'grok' ? grokFileEntries(file, raw) : dshFileEntries(file, raw);
     } catch {
       continue;
     }
@@ -8454,6 +10827,41 @@ export async function scanDeliveredModels(
   return found.sort((left, right) => left.model_id.localeCompare(right.model_id));
 }
 
+async function codexFileEntries(file: string, raw: string, record: FileRecord): Promise<Map<string, ModelFileEntry>> {
+  const entries = new Map<string, ModelFileEntry>();
+  let parsed: ReturnType<typeof parseCodex>;
+
+  try {
+    parsed = parseCodex(raw);
+  } catch {
+    return entries;
+  }
+
+  const provider = teamaiProviderTable(parsed);
+
+  if (!provider || record.containerHash === undefined || codexContainerHash(provider) !== record.containerHash || !record.catalogFile) {
+    return entries;
+  }
+
+  let models: JsonObject[];
+
+  try {
+    models = readCodexCatalog(record.catalogFile, await readFileSafe(record.catalogFile));
+  } catch {
+    return entries;
+  }
+
+  for (const model of models) {
+    const name = z.string().safeParse(model.display_name).data;
+    const found: ModelFileEntry = { value: withoutCatalogPriority(model) };
+
+    if (name !== undefined) found.name = name;
+    entries.set(String(model.slug), found);
+  }
+
+  return entries;
+}
+
 function openclawFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {
   const read = readOpenclaw(file, raw);
   const provider = read.document.models?.providers?.[MANAGED_PROVIDER];
@@ -8475,6 +10883,155 @@ function hermesFileEntries(file: string, raw: string): Map<string, ModelFileEntr
   }
 
   return entries;
+}
+
+function grokFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {
+  const entries = new Map<string, ModelFileEntry>();
+
+  for (const [id, value] of readGrok(file, raw).models) {
+    if (value === null) continue;
+    const name = z.string().safeParse(value.name);
+
+    entries.set(id, name.success ? { name: name.data, value } : { value });
+  }
+
+  return entries;
+}
+
+function readGrok(file: string, raw: string | null): GrokConfig {
+  try {
+    return readGrokConfig(raw);
+  } catch (error) {
+    throw failModelFile(file, `it does not parse as TOML (${messageOf(error)})`);
+  }
+}
+
+interface GrokPlan {
+  next: string;
+  entries: EntryRecord;
+  defaultModel?: string;
+}
+
+/**
+ * Grok's model tables after this delivery, as planHermes plans Hermes': a table teamai wrote (its hash matches the
+ * record) is kept, replaced or removed; one it did not write is never touched, and a delivered id that collides with
+ * one is refused unless it already holds the same values. The edit is parsed back before anything is written.
+ */
+function planGrok(file: string, raw: string | null, models: readonly DeliveredModel[], fullSnapshot: boolean, prior: FileRecord | undefined): GrokPlan {
+  const config = readGrok(file, raw);
+  const previous = prior?.entries ?? {};
+  const desired = new Map<string, GrokModel>(models.map((model) => [model.model_id, grokModelOf(model)]));
+  const entries: EntryRecord = {};
+  const removed: string[] = [];
+  let next = raw ?? '';
+
+  for (const model of models) {
+    if (!isGrokModelKey(model.model_id)) {
+      throw new Error(`apply_model_config: grok model id ${JSON.stringify(model.model_id)} cannot be a TOML key`);
+    }
+  }
+
+  for (const [id, value] of config.models) {
+    const managed = value !== null && previous[id] !== undefined && modelHash(value) === previous[id].hash;
+    const wanted = desired.get(id);
+
+    if (wanted !== undefined) {
+      if (!managed && !isDeepStrictEqual(value, wanted)) {
+        throw new Error(`apply_model_config: ${file} already has a model "${id}" teamai did not write; teamai does not overwrite it`);
+      }
+
+      continue;
+    }
+
+    if (!managed) continue;
+
+    if (models.length === 0 || fullSnapshot) {
+      next = spliceGrokModel(next, id, null);
+      removed.push(id);
+    } else {
+      entries[id] = previous[id];
+    }
+  }
+
+  for (const model of models) {
+    const value = grokModelOf(model);
+
+    if (!isDeepStrictEqual(config.models.get(model.model_id), value)) next = spliceGrokModel(next, model.model_id, value);
+    entries[model.model_id] = { provider: model.provider, name: model.name, hash: modelHash(value) };
+  }
+
+  // A default teamai set follows what it delivers; one the member chose stays.
+  const current = config.defaultModel;
+  const ours = current === undefined || current === prior?.defaultModel;
+  let defaultModel: string | undefined;
+
+  if (ours) {
+    defaultModel = current !== undefined && entries[current] !== undefined ? current : models[0]?.model_id;
+
+    if (defaultModel !== current) next = setGrokDefault(next, defaultModel ?? null);
+  }
+
+  if (next !== (raw ?? '')) {
+    let written: GrokConfig;
+
+    try {
+      written = readGrokConfig(next);
+    } catch (error) {
+      throw failModelFile(file, `teamai's edit would not parse as TOML (${messageOf(error)})`);
+    }
+
+    const intact = [...config.models].every(([id, value]) => desired.has(id) || removed.includes(id) || isDeepStrictEqual(written.models.get(id), value))
+      && [...desired].every(([id, value]) => isDeepStrictEqual(written.models.get(id), value))
+      && removed.every((id) => !written.models.has(id))
+      && (!ours || written.defaultModel === defaultModel);
+
+    if (!intact) throw failModelFile(file, 'teamai could not edit its model tables there without changing others');
+  }
+
+  return defaultModel === undefined ? { next, entries } : { next, entries, defaultModel };
+}
+
+/**
+ * Reconcile the models teamai delivers into one Grok config.toml (`~/.grok` or a workspace's `.grok`). A workspace
+ * file is kept out of git before a key goes in, the write is private, and a failed `commit` restores the file.
+ */
+export async function reconcileGrokModels(
+  models: readonly DeliveredModel[],
+  fullSnapshot: boolean,
+  previous: ModelDeliveryRecord | undefined,
+  file: string,
+  commit?: ModelDeliveryCommit,
+  workspace = false,
+): Promise<ModelDeliveryRecord> {
+  checkModels(models);
+
+  if (models.length === 0 && !fullSnapshot) return previous ?? { version: 1, files: {} };
+
+  const prior = previous?.files[file];
+  const raw = await readFileSafe(file);
+  const plan = planGrok(file, raw, models, fullSnapshot, prior);
+  const files = { ...previous?.files };
+
+  if (Object.keys(plan.entries).length === 0) delete files[file];
+  else {
+    files[file] = {
+      agent: 'grok',
+      provider: models[0]?.provider ?? prior?.provider ?? 'grok',
+      entries: plan.entries,
+      ...plan.defaultModel !== undefined && { defaultModel: plan.defaultModel },
+    };
+  }
+
+  const record: ModelDeliveryRecord = previous?.credentials
+    ? { version: 1, files, credentials: previous.credentials }
+    : { version: 1, files };
+
+  if (workspace && Object.keys(plan.entries).length > 0) await keepModelKeyOutOfGit(file);
+  const writes = plan.next === (raw ?? '') ? [] : [await planWrite(file, plan.next, true)];
+
+  await commitWrites(writes, record, commit);
+
+  return record;
 }
 
 function dshFileEntries(file: string, raw: string): Map<string, ModelFileEntry> {

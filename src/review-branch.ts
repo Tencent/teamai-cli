@@ -43,7 +43,6 @@ import { loadFailure } from './doctor-agent-models.js';
 import { localLinkTargets } from './utils/markdown-links.js';
 import { parseRelatedBlock } from './resource-relations.js';
 import type { RelationResourceKind } from './resource-relations.js';
-import matter from 'gray-matter';
 import { isModelAlias, loadTeamModelAliases, noModelCause, resolveAgentModel, resolveModelValue, TEAM_ALIASES_FILE, type ModelAliases } from './models/aliases.js';
 import { parseAgentYaml, type AgentSpec, type ToolName } from './resources/agent-format.js';
 import { TEAM_HOOK_ENTRIES, defaultHookRefusals, parseTeamHooks } from './resources/hooks.js';
@@ -58,7 +57,7 @@ import { loadRoleAssignmentsIfPresent } from './role-assignments.js';
 import { listRoleIds, loadRolesManifestIfPresent, type RolesManifest } from './roles.js';
 import { AGENT_TOOLS } from './tool-registry.js';
 import { DEFAULT_TOOL_PATHS, LocalConfigSchema, type GlobalOptions, type LocalConfig, type ResourceItem, type Scope, type TeamaiConfig } from './types.js';
-import { splitFrontmatter, type FrontmatterValue } from './utils/frontmatter.js';
+import { parseMatter, splitFrontmatter, type FrontmatterValue } from './utils/frontmatter.js';
 import { isIgnored, listDirs, listFilesRecursive, readFileIfExists, writeFile, ensureDir } from './utils/fs.js';
 import { getFileContentAtRev, getHeadCommit, getMergeBase, listTreeAtRev } from './utils/git.js';
 import { isSilent, log, setSilent } from '@teamai/shared/log';
@@ -201,7 +200,7 @@ async function relationsFindings(resources: ReviewResource[], readText: (p: stri
     let rawRelated: FrontmatterValue | undefined;
 
     try {
-      rawRelated = matter(content).data['related'];
+      rawRelated = parseMatter(content).data['related'];
     } catch (e) {
       // Unparseable frontmatter (a duplicate key, for instance). Only a file
       // that actually tries to declare relations fails this check — a

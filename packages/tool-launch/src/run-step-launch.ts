@@ -9,7 +9,7 @@ import { NotRegularFileError, readRegularFile } from '@teamai/shared/regular-fil
 import { MAX_TIMER_MS } from '@teamai/shared/timer';
 
 /** The families that run a workflow step: those whose launch adapter has a `step` profile. */
-export type StepFamily = 'claude' | 'codebuddy' | 'codex' | 'opencode' | 'agy';
+export type StepFamily = 'claude' | 'codebuddy' | 'codex' | 'opencode' | 'agy' | 'grok';
 
 /** Why a step ended without the result it was asked for: a code and a message, as a workflow records it. */
 export interface StepFailure {

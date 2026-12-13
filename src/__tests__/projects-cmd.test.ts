@@ -186,12 +186,15 @@ describe('projects add / update / remove (#756)', () => {
       }));
     });
 
-    it('updates name and description only', async () => {
+    it.each([
+      { skills: ['common', 'alpha'] },
+      { mcp: ['tools'] },
+    ])('updates name and description only for %j', async (resources) => {
+      await writeManifest([{ id: 'alpha', name: 'Alpha', resources }]);
       await projectsUpdate('alpha', { name: 'Alpha Team', description: 'Core' });
 
       const alpha = (await readManifest()).projects[0];
-      expect(alpha).toMatchObject({ name: 'Alpha Team', description: 'Core' });
-      expect(alpha.resources.skills).toEqual(['common', 'alpha']);
+      expect(alpha).toMatchObject({ name: 'Alpha Team', description: 'Core', resources });
     });
 
     it('refuses to remove every namespace', async () => {
@@ -199,6 +202,35 @@ describe('projects add / update / remove (#756)', () => {
 
       expect(errors()).toContain('Cannot remove every namespace from project "alpha"');
       expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
+    });
+
+    it('rejects --remove-namespaces that names no namespace, so a revocation cannot pass unnoticed', async () => {
+      await projectsUpdate('alpha', { removeNamespaces: 'ghost' });
+
+      expect(errors()).toContain('Project "alpha" has no namespace "ghost"');
+      expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
+    });
+
+    it('removes a namespace named in another case, as a declaration matches its directory', async () => {
+      await projectsUpdate('alpha', { removeNamespaces: 'COMMON' });
+
+      const alpha = (await readManifest()).projects[0];
+      expect(alpha.resources.skills).toEqual(['alpha']);
+      expect(alpha.resources.knowledge).toEqual([]);
+    });
+
+    it('keeps the other case when both spellings are declared across resource types', async () => {
+      // `common` in skills and `COMMON` in knowledge: the request names the
+      // exact spelling, decided for the whole project, so the folded one stays.
+      await writeManifest([
+        { id: 'alpha', resources: { knowledge: ['COMMON'], skills: ['common'], learnings: ['alpha'] } },
+      ]);
+
+      await projectsUpdate('alpha', { removeNamespaces: 'common' });
+
+      const alpha = (await readManifest()).projects[0];
+      expect(alpha.resources.skills).toEqual([]);
+      expect(alpha.resources.knowledge).toEqual(['COMMON']);
     });
 
     it('rejects an unknown project', async () => {

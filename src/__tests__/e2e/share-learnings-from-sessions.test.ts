@@ -72,8 +72,8 @@ function wordsOf(literal: string): string[] {
 }
 
 /** Runs a literal the CLI printed: its envelope's data. */
-function agentRuns(install: Install, literal: string): Record<string, unknown> {
-  const result = teamai(install, wordsOf(literal));
+function agentRuns(install: Install, literal: string, args: string[] = []): Record<string, unknown> {
+  const result = teamai(install, [...wordsOf(literal), ...args]);
   const line = result.stdout.trim().split('\n').findLast((item) => item.startsWith('{'));
   const answer = line === undefined ? undefined : EnvelopeSchema.parse(JSON.parse(line));
   if (answer?.data === undefined) throw new Error(`${literal}\nexit ${result.code}\n${result.stdout}\n${result.stderr}`);
@@ -145,9 +145,10 @@ function finishedSessions(install: Install, idle = 7 * HOUR): void {
  * Runs the workflow as the agent does: the recommended start, children in a directory TeamAI names, share for the
  * session `picked` names and skip for any other, yes at each other gate. Each dispatch is worked with `work`.
  */
-function shareFromSessions(install: Install, picked: string, work: (step: string, brief: string) => Record<string, unknown>, inputs = '{}'): { run: string; outcome: string; asked: string[] } {
+function shareFromSessions(install: Install, picked: string, work: (step: string, brief: string) => Record<string, unknown>, inputs?: string): { run: string; outcome: string; asked: string[] } {
   const [recommended] = DescribeSchema.parse(agentRuns(install, `teamai workflow start --describe ${WORKFLOW} --driver skill`)).describe.ask.question.options;
-  let turn = TurnSchema.parse(agentRuns(install, recommended.start.replace('{inputs}', inputs)).turn);
+  expect(recommended.start).not.toContain('{inputs}');
+  let turn = TurnSchema.parse(agentRuns(install, recommended.start, inputs === undefined ? [] : ['--inputs', inputs]).turn);
   const asked: string[] = [];
   for (let call = 0; call < 40; call += 1) {
     const [action] = turn.actions;

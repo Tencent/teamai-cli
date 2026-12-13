@@ -69,6 +69,12 @@ describe('teamai codebase: teamai import extracts, codebase maintains', () => {
     expect(extract.output).toContain("unknown option '--extract'");
   });
 
+  it('refuses a --severity value that is not a level instead of quietly showing everything', async () => {
+    const result = await runCLI(['codebase', '--lint', '--severity', 'urgent']);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("option '--severity <level>' argument 'urgent' is invalid");
+  });
+
   it('import --dir --output writes <output>/teamwiki and nothing into the source', async () => {
     const { parent, dir } = makeSource('slice360');
     const output = path.join(parent, 'out');
@@ -208,6 +214,17 @@ describe('teamai codebase reconcile CLI (issue #360 slice 2)', () => {
 });
 
 describe('teamai codebase deep-enrich CLI', () => {
+  it.each(['0.5', '2extra', '0x10'])('rejects an invalid hidden deep-enrich module limit %j', async (limit) => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-deep-enrich-limit-'));
+    try {
+      const result = await runCLI(['deep-enrich', '--project', 'widget', '--wiki-root', path.join(fixture, 'teamwiki'), '--max-modules', limit], fixture);
+      expect(result.code, result.output).toBe(1);
+      expect(result.output).toContain('--max-modules must be an integer >= 0');
+    } finally {
+      fs.rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('hidden deep-enrich exits non-zero when _manifest.json has no components', async () => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-hidden-deep-enrich-508-'));
     try {

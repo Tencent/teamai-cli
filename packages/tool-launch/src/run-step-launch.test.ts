@@ -189,6 +189,16 @@ describe('runStepLaunch', () => {
     expect(ran.failure).toEqual({ code: 'usage_limited', message: 'claude hit its usage limit: You\'ve hit your limit · resets 3pm (Europe/Madrid)' });
   });
 
+  it('takes the result of a Grok step that writes no result file from its JSON reply', async () => {
+    const grok = { name: 'grok', family: 'grok', step: BUILT_IN_TOOLS.grok.launch.grok.step, executable: '/usr/bin/grok' } as const;
+    const { start } = fakeLauncher([JSON.stringify({ text: '{"output":{"answer":"yes"}}', stopReason: 'end_turn', sessionId: 's1', usage: { inputTokens: 5, outputTokens: 2 } })]);
+
+    const ran = await runStepLaunch({ tool: grok, input: { prompt: 'Answer.', cwd: os.tmpdir(), resultPath: await resultPathIn(), secrets: {}, expected: 'an answer' }, start, interactive: false, host });
+
+    expect(ran).toMatchObject({ started: true, exitCode: 0, output: { output: { answer: 'yes' } }, session: 's1', tokens: { input: 5, output: 2 } });
+    expect(ran.failure).toBeUndefined();
+  });
+
   it.each([
     { major: 2, argv: ['run', '--standalone', '--format', 'json', 'Fix it.'] },
     { major: 1, argv: ['run', '--format', 'json', 'Fix it.'] },

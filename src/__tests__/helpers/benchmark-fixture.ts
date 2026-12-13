@@ -365,6 +365,8 @@ export interface BenchmarkFixtureOptions {
   teamChange?: Record<string, string>;
   /** Each launch of a fake tool also writes what `sh -c env` prints to tool.env in the fixture's root. */
   printsEnv?: boolean;
+  /** Query recall in the trial's clone using this fake-tool script. */
+  recallProbe?: string;
   /** How the fake `claude` judges; `first-label` by default. */
   judge?: FakeJudge;
   /** The member's `workflows.max_parallel`; unset by default, which the local driver reads as 1. */
@@ -393,6 +395,10 @@ export async function benchmarkFixture(options: BenchmarkFixtureOptions): Promis
   const bin = path.join(root, 'bin');
   const tmp = path.join(root, 'tmp');
   for (const dir of [path.join(home, '.claude'), bin, tmp]) fs.mkdirSync(dir, { recursive: true });
+  // A tool lookup falls back to a login shell when PATH has no match, and the contributor's login shell finds tools this
+  // fixture leaves out. Reset PATH there too, so a case about "no judge tool here" sees none.
+  const fixturePath = [bin, '/usr/bin', '/bin'].join(path.delimiter);
+  for (const profile of ['.bash_profile', '.zprofile', '.zshenv']) fs.writeFileSync(path.join(home, profile), `export PATH='${fixturePath}'\n`);
   git(root, ['init', '-q', '--bare', '-b', 'main', teamOrigin]);
   git(root, ['init', '-q', '--bare', '-b', 'main', productOrigin]);
   const productSeed = path.join(root, 'seed-app');
@@ -481,6 +487,7 @@ fs.appendFileSync(${JSON.stringify(toolLog)}, JSON.stringify({
 }) + '\\n');
 ${options.printsEnv ? `fs.writeFileSync(${JSON.stringify(path.join(root, 'tool.env'))}, execFileSync('sh', ['-c', 'env'], { encoding: 'utf8' }));` : ''}
 ${options.firstLaunch ? firstLaunch[options.firstLaunch] : ''}
+${options.recallProbe === undefined ? '' : `const recallCli = ${JSON.stringify(CLI)};\n${options.recallProbe}`}
 ${tool === 'claude' && options.loadsSkill !== undefined ? loadsSkill(options.loadsSkill) : ''}
 if (fs.existsSync(${JSON.stringify(probeRun)})) {
   const run = fs.readFileSync(${JSON.stringify(probeRun)}, 'utf8');

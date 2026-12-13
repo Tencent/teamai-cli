@@ -3,7 +3,7 @@
  * directory under the run's `$TEAMAI_RUN_DIR`, not a link, that holds the `confined.json` an earlier step wrote. That
  * file sets the level the step runs at; the workflow file cannot set or loosen it.
  */
-import fs from 'node:fs/promises';
+import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { agentFormatOf } from '../tool-registry.js';
@@ -14,7 +14,7 @@ import { ConfinedLevelSchema } from '@teamai/runtime-protocol';
 import type { DriverCan, Held } from './requirements.js';
 import { chooseStepModel, type StepModel } from './step-model.js';
 import type { WorkflowFailure } from './types.js';
-import { readRegularFile } from '@teamai/shared/regular-file';
+import { NotRegularFileError, openRegularFileNoLink } from '@teamai/shared/regular-file';
 
 export const CONFINED_FILE = 'confined.json';
 
@@ -68,26 +68,221 @@ async function lstatOf(file: string) {
   }
 }
 
-/** The JSON in `file`, a regular file, or why it holds none. */
-async function jsonFile(file: string): Promise<{ ok: true; value: unknown } | { ok: false; reason: string }> {
-  const stat = await lstatOf(file);
+/** Result of opening, verifying containment on the open handle, and reading a regular file inside a confined directory. */
+export type ConfinedFileRead =
+  | { ok: true; file: string; text: string }
+  | { ok: false; kind: 'outside' }
+  | { ok: false; kind: 'missing' }
+  | { ok: false; kind: 'not_regular' }
+  | { ok: false; kind: 'error'; error: unknown };
 
-  if (!stat?.isFile()) return { ok: false, reason: stat ? 'is not a regular file' : 'does not exist' };
+interface FileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+/** Checks every intermediate directory segment below `realDir` without following symlinks. */
+async function checkIntermediateDirs(realDir: string, segments: readonly string[]): Promise<'ok' | 'missing' | 'outside'> {
+  let current = realDir;
+
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    current = path.join(current, segments[i]!);
+    const stat = await lstatOf(current);
+
+    if (!stat) return 'missing';
+
+    if (stat.isSymbolicLink()) return 'outside';
+
+    if (!stat.isDirectory()) return 'missing';
+  }
+
+  return 'ok';
+}
+
+/** On Linux, resolves the kernel path of an open file descriptor via `/proc/self/fd`. */
+async function openedFdPath(fd: number): Promise<{ ok: true; path?: string } | { ok: false }> {
+  if (process.platform !== 'linux') return { ok: true };
 
   try {
-    return { ok: true, value: JSON.parse(await readRegularFile(file, 'utf8')) };
+    // oxlint-disable-next-line teamai/process-reads -- resolves this process's own open file descriptor path on Linux; macOS verifies handle identity in-process without running ps
+    return { ok: true, path: await fs.readlink(`/proc/self/fd/${fd}`) };
   } catch (error) {
-    return { ok: false, reason: `is not JSON: ${error instanceof Error ? error.message : String(error)}` };
+    const code = errnoCode(error);
+
+    // `/proc` may not be mounted in minimal containers; fall back to portable identity checks.
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') return { ok: true };
+
+    return { ok: false };
+  }
+}
+
+/**
+ * Verifies that `handle`, already open, still resolves to a regular non-symlink file inside `realDir` with no symlink
+ * along intermediate directories and matching device/inode identity.
+ */
+async function verifyHandleInsideDir(input: {
+  resolvedDir: string;
+  realDir: string;
+  dirIdentity: FileIdentity;
+  canonicalFile: string;
+  segments: readonly string[];
+  handle: FileHandle;
+}): Promise<boolean> {
+  const { resolvedDir, realDir, dirIdentity, canonicalFile, segments, handle } = input;
+  const openedStat = await handle.stat({ bigint: true });
+
+  if (!openedStat.isFile()) return false;
+
+  const fdCheck = await openedFdPath(handle.fd);
+
+  if (!fdCheck.ok) return false;
+
+  if (fdCheck.path !== undefined && !isInside(realDir, fdCheck.path)) return false;
+
+  const dirLstat = await lstatOf(resolvedDir);
+
+  if (!dirLstat || dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) return false;
+
+  const realDirAfter = await fs.realpath(resolvedDir).catch(() => undefined);
+
+  if (realDirAfter !== realDir) return false;
+
+  const dirStatAfter = await fs.stat(realDirAfter, { bigint: true }).catch(() => undefined);
+
+  if (!dirStatAfter || dirStatAfter.dev !== dirIdentity.dev || dirStatAfter.ino !== dirIdentity.ino) return false;
+
+  if (await checkIntermediateDirs(realDir, segments) !== 'ok') return false;
+
+  const realAfter = await fs.realpath(canonicalFile).catch(() => undefined);
+
+  if (!realAfter || !isInside(realDir, realAfter)) return false;
+
+  if (fdCheck.path !== undefined && fdCheck.path !== realAfter) return false;
+
+  const verifiedStat = await fs.lstat(realAfter, { bigint: true }).catch(() => undefined);
+
+  if (!verifiedStat || verifiedStat.isSymbolicLink() || !verifiedStat.isFile()) return false;
+
+  return verifiedStat.dev === openedStat.dev && verifiedStat.ino === openedStat.ino;
+}
+
+/**
+ * Opens `target` under `dir` without following a leaf symlink or blocking on a FIFO, binds containment validation to
+ * the opened handle before reading a byte, and returns its UTF-8 text.
+ */
+export async function readConfinedFile(dir: string, target: string): Promise<ConfinedFileRead> {
+  const resolvedDir = path.resolve(dir);
+  const resolvedFile = path.resolve(resolvedDir, target);
+
+  if (!isInside(resolvedDir, resolvedFile)) return { ok: false, kind: 'outside' };
+
+  const dirLstat = await lstatOf(resolvedDir);
+
+  if (!dirLstat || dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) return { ok: false, kind: 'outside' };
+
+  const realDir = await fs.realpath(resolvedDir).catch(() => undefined);
+
+  if (!realDir) return { ok: false, kind: 'outside' };
+
+  const dirStatBefore = await fs.stat(realDir, { bigint: true }).catch(() => undefined);
+
+  if (!dirStatBefore?.isDirectory()) return { ok: false, kind: 'outside' };
+
+  const relative = path.relative(resolvedDir, resolvedFile);
+  const segments = relative.split(path.sep);
+  const intermediate = await checkIntermediateDirs(realDir, segments);
+
+  if (intermediate !== 'ok') return { ok: false, kind: intermediate };
+
+  const canonicalFile = path.join(realDir, relative);
+  const leafStat = await lstatOf(canonicalFile);
+
+  if (!leafStat) return { ok: false, kind: 'missing' };
+
+  if (leafStat.isSymbolicLink()) {
+    const realLeaf = await fs.realpath(canonicalFile).catch(() => undefined);
+
+    return !realLeaf || !isInside(realDir, realLeaf) ? { ok: false, kind: 'outside' } : { ok: false, kind: 'not_regular' };
+  }
+
+  if (!leafStat.isFile()) return { ok: false, kind: 'not_regular' };
+
+  let handle: FileHandle;
+
+  try {
+    handle = await openRegularFileNoLink(canonicalFile);
+  } catch (error) {
+    if (error instanceof NotRegularFileError) {
+      if (error.kind === 'a link') {
+        const realLeaf = await fs.realpath(canonicalFile).catch(() => undefined);
+
+        if (!realLeaf || !isInside(realDir, realLeaf)) return { ok: false, kind: 'outside' };
+      }
+
+      return { ok: false, kind: 'not_regular' };
+    }
+
+    const code = errnoCode(error);
+
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: false, kind: 'missing' };
+
+    return { ok: false, kind: 'error', error };
+  }
+
+  try {
+    const valid = await verifyHandleInsideDir({
+      resolvedDir,
+      realDir,
+      dirIdentity: { dev: dirStatBefore.dev, ino: dirStatBefore.ino },
+      canonicalFile,
+      segments,
+      handle,
+    });
+
+    if (!valid) return { ok: false, kind: 'outside' };
+
+    return { ok: true, file: resolvedFile, text: await handle.readFile({ encoding: 'utf8' }) };
+  } catch (error) {
+    return { ok: false, kind: 'error', error };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The JSON in `target` inside `dir`, opened and validated on the handle, or why it holds none. */
+async function readConfinedJson(dir: string, target: string): Promise<{ ok: true; file: string; value: unknown } | { ok: false; kind: 'outside' | 'reason'; reason: string }> {
+  const read = await readConfinedFile(dir, target);
+
+  if (!read.ok) {
+    if (read.kind === 'outside') return { ok: false, kind: 'outside', reason: 'is not inside the directory' };
+
+    if (read.kind === 'missing') return { ok: false, kind: 'reason', reason: 'does not exist' };
+
+    if (read.kind === 'not_regular') return { ok: false, kind: 'reason', reason: 'is not a regular file' };
+
+    return { ok: false, kind: 'reason', reason: `is not JSON: ${read.error instanceof Error ? read.error.message : String(read.error)}` };
+  }
+
+  try {
+    return { ok: true, file: read.file, value: JSON.parse(read.text) };
+  } catch (error) {
+    return { ok: false, kind: 'reason', reason: `is not JSON: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 
 /** The real path of `schema`, a JSON Schema file inside `dir`, or why the step cannot use it. */
 async function schemaFile(step: string, dir: string, schema: string): Promise<{ ok: true; file: string } | { ok: false; check: ConfinedDirCheck }> {
-  const file = path.resolve(dir, schema);
-  const read = await jsonFile(file);
-  const why = !isInside(dir, file) ? 'is not inside the directory' : !read.ok ? read.reason : !(read.value instanceof Object) || Array.isArray(read.value) ? 'is not a JSON Schema object' : undefined;
+  const read = await readConfinedJson(dir, schema);
 
-  if (why === undefined) return { ok: true, file };
+  if (!read.ok) {
+    const why = read.kind === 'outside' ? 'is not inside the directory' : read.reason;
+
+    return { ok: false, check: invalid(`Step "${step}" names reply schema ${schema} in ${path.join(dir, CONFINED_FILE)}, which ${why}. Write the schema as a JSON object in a file of the directory, and name its path relative to it.`) };
+  }
+
+  const why = !(read.value instanceof Object) || Array.isArray(read.value) ? 'is not a JSON Schema object' : undefined;
+
+  if (why === undefined) return { ok: true, file: read.file };
 
   return { ok: false, check: invalid(`Step "${step}" names reply schema ${schema} in ${path.join(dir, CONFINED_FILE)}, which ${why}. Write the schema as a JSON object in a file of the directory, and name its path relative to it.`) };
 }
@@ -130,7 +325,7 @@ export async function checkConfinedDir({ step, runDir, dir }: { step: string; ru
   if (!found.ok) return invalid(`${at}, which ${found.why}`);
   const { placed } = found;
   const file = path.join(placed, CONFINED_FILE);
-  const read = await jsonFile(file);
+  const read = await readConfinedJson(placed, CONFINED_FILE);
 
   if (!read.ok) return invalid(`${at}, whose ${CONFINED_FILE} ${read.reason}. Write ${CONFINED_FILE} there with the level the step runs at, such as {"level":"verified"}.`);
   const parsed = ConfinedFileSchema.safeParse(read.value);

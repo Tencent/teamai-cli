@@ -436,8 +436,8 @@ interface ComparedFiles {
  */
 async function skillChangesOf(config: LocalConfig, arms: readonly PlannedArm[], { baseline, defaults }: { baseline: string; defaults: string | undefined }): Promise<{ changes: SkillChanges[] } | { refused: Refusal }> {
   const changes: SkillChanges[] = [];
-  const listing = (revision: string) => git(config.repo.localPath, ['ls-tree', '-r', '--name-only', revision]);
-  const lines = (text: string): string[] => text.split('\n').filter((file) => file !== '');
+  const listing = (revision: string) => git(config.repo.localPath, ['ls-tree', '-r', '-z', '--name-only', revision]);
+  const pathsOf = (text: string): string[] => text.split('\0').filter((file) => file !== '');
 
   for (const arm of arms) {
     const against = defaults === undefined || defaults === arm.name ? {} : { defaults };
@@ -451,18 +451,18 @@ async function skillChangesOf(config: LocalConfig, arms: readonly PlannedArm[], 
         return { refused: error('arm_team_unreadable', `Arm "${arm.name}" runs without ${paths.join(', ')}, and git could not list the skills of the team revision this checkout pulled at ${config.repo.localPath}: ${before.stderr.trim()}. Repair the team repo, or run teamai pull, and start again.`) };
       }
 
-      const files = lines(before.stdout);
+      const files = pathsOf(before.stdout);
       compared = { before: files, after: files.filter((file) => !leavesOut(paths, file)), touched: files.filter((file) => leavesOut(paths, file)) };
     } else {
       if (arm.team.kind !== 'ref' || arm.team.revision === baseline) continue;
-      const [before, after, diff] = await Promise.all([listing(baseline), listing(arm.team.revision), git(config.repo.localPath, ['diff', '--name-only', '--no-renames', baseline, arm.team.revision])]);
+      const [before, after, diff] = await Promise.all([listing(baseline), listing(arm.team.revision), git(config.repo.localPath, ['diff', '-z', '--name-only', '--no-renames', baseline, arm.team.revision])]);
       const failed = [before, after, diff].find((read) => read.code !== 0);
 
       if (failed) {
         return { refused: error('arm_team_unreadable', `Arm "${arm.name}" runs on team ref "${arm.team.ref}", and git could not compare its skills with the team revision this checkout pulled at ${config.repo.localPath}: ${failed.stderr.trim()}. Repair the team repo, or run teamai pull, and start again.`) };
       }
 
-      compared = { before: lines(before.stdout), after: lines(after.stdout), touched: lines(diff.stdout) };
+      compared = { before: pathsOf(before.stdout), after: pathsOf(after.stdout), touched: pathsOf(diff.stdout) };
     }
 
     const [had, has] = [skillDirectories(compared.before), skillDirectories(compared.after)];

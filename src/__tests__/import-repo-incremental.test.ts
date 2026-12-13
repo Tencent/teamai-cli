@@ -54,7 +54,7 @@ async function makeFakeCache(
     const cacheDir = path.join(baseDir, 'cache', provider, owner, repo);
     await fs.ensureDir(path.join(cacheDir, '.git'));
     const isoTs = new Date().toISOString();
-    await fs.writeFile(path.join(cacheDir, 'LAST_SYNC'), `${sha}\n${isoTs}\n`, 'utf8');
+    await fs.writeFile(path.join(cacheDir, '.git', 'LAST_SYNC'), `${sha}\n${isoTs}\n`, 'utf8');
     return cacheDir;
 }
 
@@ -71,12 +71,12 @@ describe('import --from-repo — incremental mode', () => {
         process.env.TEAMAI_CACHE_DIR = path.join(workdir, 'cache');
 
         vi.mocked(shallowClone).mockImplementation(async (_url: string, localPath: string) => {
-            await fs.ensureDir(localPath);
+            await fs.ensureDir(path.join(localPath, '.git'));
             return { sha: CLONE_SHA, branch: 'main', cloneMethod: 'https-token' as const };
         });
 
         vi.mocked(shallowFetch).mockImplementation(async (localPath: string) => {
-            await fs.ensureDir(localPath);
+            await fs.ensureDir(path.join(localPath, '.git'));
             return { sha: FETCH_SHA };
         });
 
@@ -152,7 +152,7 @@ describe('import --from-repo — incremental mode', () => {
     it('全量 clone 后写入 LAST_SYNC', async () => {
         await importFromRepo({ incremental: false });
 
-        const lastSyncPath = path.join(workdir, 'cache', 'github', 'owner', 'testrepo', 'LAST_SYNC');
+        const lastSyncPath = path.join(workdir, 'cache', 'github', 'owner', 'testrepo', '.git', 'LAST_SYNC');
         const exists = await fs.pathExists(lastSyncPath);
         expect(exists).toBe(true);
         const content = await fs.readFile(lastSyncPath, 'utf8');

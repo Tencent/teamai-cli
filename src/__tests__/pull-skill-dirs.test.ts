@@ -50,6 +50,7 @@ import { resolveDesiredSkills } from '../resources/desired.js';
 import { deployBuiltinSkills } from '../builtin-skills.js';
 import { packagedSkillRoots } from '../skill-content.js';
 import { getHandler } from '../resources/index.js';
+import { TeamSkillSource } from '../resources/team-skill-source.js';
 import { detectProjectConfig, loadLocalConfigForScope, loadStateForScope, loadTeamConfig, saveStateForScope } from '../config.js';
 import { log } from '@teamai/shared/log';
 import { identityOf } from '@teamai/shared/process-group';
@@ -317,15 +318,16 @@ describe('a pull and the homes the env moves', () => {
     });
 
     it('keeps the old copies when the new directory cannot take the skills', async () => {
-      await fse.ensureDir(path.join(after, 'skills'));
-      await fse.chmod(path.join(after, 'skills'), 0o555);
-      try {
-        await pull({});
-      } finally {
-        await fse.chmod(path.join(after, 'skills'), 0o755);
-      }
+      const destination = path.join(after, 'skills', 'deploy');
+      const copyTo = TeamSkillSource.copyTo;
+      const copy = vi.spyOn(TeamSkillSource, 'copyTo').mockImplementation(async (source, dest, ...options) => {
+        if (dest === destination) throw new Error('disk full');
+        await copyTo(source, dest, ...options);
+      });
+      onTestFinished(() => copy.mockRestore());
+      await pull({});
 
-      expect(vi.mocked(log.warn).mock.calls.flat()).toContainEqual(expect.stringContaining('Failed to sync skill deploy to hermes'));
+      expect(vi.mocked(log.warn).mock.calls.flat()).toContain('Failed to sync skill deploy to hermes: disk full');
       expect(await fse.pathExists(path.join(before, 'skills', 'deploy', 'SKILL.md'))).toBe(true);
       expect(Object.values(saved.lastPullByWorkspace ?? {}).map((record) => record.places?.skills?.hermes)).toEqual([[path.join(before, 'skills'), path.join(after, 'skills')]]);
     });

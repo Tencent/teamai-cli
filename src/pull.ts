@@ -4,7 +4,7 @@ import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { isDeepStrictEqual } from 'node:util';
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 import { z } from 'zod';
 import {
   buildRolePullContext, collectClaudemdFiles, describeDeliveryConflict, indexedRuleFiles,
@@ -33,7 +33,7 @@ import {
   deliveredDocFiles, describeLinkedDocsRoot, isLinkedDocsRoot, isTeamDocsDirectory, keepDocsSearchWhitelist, listStaleDocDirectories, membersDocs,
   resolveDesiredDocs, resolveDocsDestination,
 } from './resources/docs.js';
-import { ResourceHandler } from './resources/base.js';
+import { isSafeTombstoneName, ResourceHandler } from './resources/base.js';
 import { codexSkillsSplit, mayDeleteSkillCopy, readsCodexSharedSkills, skillOrigin } from './resources/skills.js';
 import { TeamSkillSource } from './resources/team-skill-source.js';
 import { installOf, locate, locatingOnce, ownOf, SHARED_AGENT_SKILLS_PATH, toolPathUnder, writable, writesOf, type Install } from './locate.js';
@@ -167,9 +167,9 @@ async function teamFetchedWithinTtl(localConfig: LocalConfig, ttl = SOURCE_PULL_
  * tree on disk: the caller must then NOT take that same fast path *this* run,
  * because the parent rev alone cannot see the change (issue #525).
  *
- * `options.dryRun` marks a preview. The refresh still reads the tree, but the
- * self-mode `.gitignore` self-heal is skipped: it rewrites a tracked file in the
- * member's checkout, and a preview writes nothing (#866).
+ * `options.dryRun` marks a preview. The refresh reads the current on-disk tree
+ * without mutating it (no self-mode `.gitignore` self-heal, git pull/fetch,
+ * submodule update, or fetch stamp write), matching the unlocked preview path (#866).
  */
 async function refreshTeamRepo(
   localConfig: LocalConfig,
@@ -284,6 +284,10 @@ async function refreshTeamRepo(
     // Can't resolve a rev → skip the incremental fast-path and do a full sync.
     log.debug('Rev check failed, proceeding with full sync');
     version = null;
+  }
+
+  if (options.dryRun) {
+    return { label: transition.label, version, submodulesFailed: false, submodulesChanged: false };
   }
 
   // Skills distributed as git submodules are not populated by clone/fetch.
@@ -726,6 +730,16 @@ function tombstoneExtensions(type: ResourceType, tool: string): readonly string[
   return [''];
 }
 
+function isStrictDescendant(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function warnKeptAfterUnpin(scopeLabel: string, localPath: string, unpinnedRef: string): void {
+  log.warn(`[${scopeLabel}] Kept ${localPath} when returning from "${unpinnedRef}". Preview what would be sent with \`teamai push --dry-run\`.`);
+}
+
 /**
  * Delete the local copies of every resource the team has tombstoned.
  *
@@ -743,7 +757,7 @@ async function cleanupTombstonedResources(
   unpinnedRef?: string,
 ): Promise<void> {
   const sayUnpinnedCopy = (localPath: string) => {
-    if (unpinnedRef) log.warn(`[${scopeLabel}] Kept ${localPath}: it holds "${unpinnedRef}"'s content, which teamai push would send to the default branch.`);
+    if (unpinnedRef) warnKeptAfterUnpin(scopeLabel, localPath, unpinnedRef);
   };
 
   // Each entry maps a resource type to the field on toolPath that names the
@@ -817,6 +831,8 @@ async function cleanupTombstonedResources(
       for (const stem of flatStems) {
         const localPath = path.join(typeDir, `${stem}${ruleFileExtensionForTool(tool)}`);
 
+        if (!isStrictDescendant(typeDir, localPath)) continue;
+
         if (ledger.previous?.[localPath] === undefined || !await pathExists(localPath)) continue;
 
         if (await judgeRemoval(ledger.previous, localPath) !== 'remove') {
@@ -831,8 +847,12 @@ async function cleanupTombstonedResources(
       }
 
       for (const name of tombstones) {
+        if (!isSafeTombstoneName(name, type)) continue;
+
         for (const extension of tombstoneExtensions(type, tool)) {
           const localPath = path.join(typeDir, `${name}${extension}`);
+
+          if (!isStrictDescendant(typeDir, localPath)) continue;
 
           if (!await pathExists(localPath)) continue;
 
@@ -2023,7 +2043,8 @@ async function pullForScope(
   if (!freshConfig) {
     if (result) { result.resourceSyncFailed = true; result.delivery = 'failed'; }
 
-    log.warn(`[${scopeLabel}] Team config (teamai.yaml) not found. Skipping.`);
+    log.error(`[${scopeLabel}] Team config (teamai.yaml) is missing or cannot be read. Fix it in the team repo and retry.`);
+    process.exitCode = 1;
 
     return;
   }
@@ -2527,7 +2548,7 @@ async function pullForScope(
 
   const reportKeptCopies = (): number => {
     if (unpinnedRef) {
-      for (const { dest } of ledger.kept) log.warn(`[${scopeLabel}] Kept ${dest}: it holds "${unpinnedRef}"'s content, which teamai push would send to the default branch.`);
+      for (const { dest } of ledger.kept) warnKeptAfterUnpin(scopeLabel, dest, unpinnedRef);
     }
 
     return reportKept(ledger, scopeLabel);
@@ -3383,10 +3404,10 @@ async function pullForScope(
  * Returns null if the culture.md cannot be parsed or has no useful content.
  */
 export function compileCulture(raw: string): string | null {
-    let parsed: matter.GrayMatterFile<string>;
+    let parsed: ReturnType<typeof parseMatter>;
 
     try {
-        parsed = matter(raw);
+        parsed = parseMatter(raw);
     } catch {
         return null;
     }
@@ -4896,6 +4917,21 @@ async function reconcileHooksAllScopes(
       scopeRecorder?.failed('hooks');
       log.debug(`[${installScopeName(localConfig.scope)}] Hook reconcile skipped: ${e instanceof Error ? e.message : String(e)}`);
       errors.push(`[${installScopeName(localConfig.scope)}] Hooks: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // A checkout nested in a workspace of the same repo registered on its own (#15): the
+  // workspace's team hooks are gated again with this checkout left out, before this
+  // checkout's own gate, so each matches only the deepest scope. A failure here leaves
+  // the workspace's gate as it was; its own next pull regates it.
+  if (projectConfig && !options.dryRun) {
+    try {
+      const { regateEnclosingWorkspaceHooks } = await import('./hooks.js');
+      const teamConfig = await loadTeamConfig(projectConfig.repo.localPath, projectConfig);
+
+      if (teamConfig) await regateEnclosingWorkspaceHooks(teamConfig, projectConfig, { silent: options.silent });
+    } catch (e) {
+      log.debug(`[${installScopeName(projectConfig.scope)}] Enclosing workspace hooks skipped: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 

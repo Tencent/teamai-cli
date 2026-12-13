@@ -8,7 +8,7 @@ import fse from 'fs-extra';
 import { readRegularFile, readRegularFileSync, NotRegularFileError } from '@teamai/shared/regular-file';
 import { identityOf, isSameProcess, ProcessIdentitySchema, type ProcessIdentity } from '@teamai/shared/process-group';
 import { z } from 'zod';
-import { loadState, saveState, loadLocalConfig, loadTeamConfig, resolveConfigForDir } from './config.js';
+import { loadState, saveState, loadLocalConfig, loadMemberSettings, loadTeamConfig, resolveConfigForDir } from './config.js';
 import { resolveEffectiveUpdatePolicy, VERSION_CHECK_TIMEOUT, INSTALL_TIMEOUT, HOOK_REFRESH_TIMEOUT } from './update-policy.js';
 import { resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { log } from '@teamai/shared/log';
@@ -1253,9 +1253,11 @@ export async function doUpdate(runningScope: LocalConfig | null, options?: { for
     // oxlint-disable-next-line teamai/config-load-options -- an automatic update reads the same member policy as a self-update
     const localConfig = await loadLocalConfig().catch(() => null) ?? runningScope;
     const teamConfig = localConfig ? await loadTeamConfig(localConfig.repo.localPath, localConfig) : null;
-    const policy = resolveEffectiveUpdatePolicy(localConfig, teamConfig);
+    const memberSettings = localConfig ? null : await loadMemberSettings().catch(() => null);
+    const policySource = localConfig ?? memberSettings;
+    const policy = resolveEffectiveUpdatePolicy(policySource, teamConfig);
 
-    if (policy !== 'auto' || localConfig?.updateOtherInstallations !== true) {
+    if (policy !== 'auto' || policySource?.updateOtherInstallations !== true) {
       log.info(`Already up to date (v${result.current})`);
 
       return 'skipped';
@@ -1293,10 +1295,12 @@ export async function doUpdate(runningScope: LocalConfig | null, options?: { for
     ? await loadTeamConfig(localConfig.repo.localPath, localConfig)
     : null;
 
-  const policy = resolveEffectiveUpdatePolicy(localConfig, teamConfig);
+  const memberSettings = localConfig ? null : await loadMemberSettings();
+  const policySource = localConfig ?? memberSettings;
+  const policy = resolveEffectiveUpdatePolicy(policySource, teamConfig);
 
   if (policy === 'skip') {
-    const reason = teamConfig?.autoUpdate === false && localConfig?.updatePolicy === undefined
+    const reason = teamConfig?.autoUpdate === false && policySource?.updatePolicy === undefined
       ? 'team policy (autoUpdate: false)'
       : 'local updatePolicy: skip';
 

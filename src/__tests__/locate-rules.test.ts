@@ -570,6 +570,13 @@ const ROWS: readonly MatrixRow[] = [
     existingDirs: ['~/.config/muse'], installed: { probe: '~/.config/muse', met: true },
     source: "Muse 1.4.10 session log: teamai's user-level SessionStart hook adds a project's rules in every workspace (#946)",
   },
+  {
+    tool: 'grok', scope: 'user', env: { GROK_HOME: '/grok' },
+    writes: ['/grok/rules'],
+    existingDirs: ['/grok'], installed: { probe: '/grok', met: true },
+    reads: [{ at: '/grok/rules', when: 'always' }],
+    source: 'Grok CLI: GROK_HOME moves the user rules directory',
+  },
 ];
 
 describeLocateMatrix('rules', ROWS);

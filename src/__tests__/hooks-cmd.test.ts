@@ -1,7 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import fse from 'fs-extra';
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 
 // ── Mocks ────────────────────────────────────────────────
 
@@ -34,6 +34,11 @@ vi.mock('../resources/hooks.js', () => ({
     resolveTeamHookEntries: vi.fn(),
 }));
 
+vi.mock('../known-agents.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../known-agents.js')>()),
+    detectHomeInstalledAgents: vi.fn(),
+}));
+
 vi.mock('@teamai/shared/log', () => ({
     log: {
         info: vi.fn(),
@@ -50,6 +55,7 @@ vi.mock('@teamai/shared/log', () => ({
 import { autoDetectInit } from '../config.js';
 import { getHookStatus, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig, sweepLegacyProjectHooks, trustCodexForScope, resolveMainCheckoutHooks } from '../hooks.js';
 import { resolveTeamHookEntries } from '../resources/hooks.js';
+import { detectHomeInstalledAgents } from '../known-agents.js';
 import { log } from '@teamai/shared/log';
 import { hooksInject, hooksRemove, hooksList } from '../hooks-cmd.js';
 import { resetWarnOnce } from '../utils/warn-once.js';
@@ -64,6 +70,7 @@ const mockedReconcileForConfig = reconcileTeamHooksForConfig as Mock;
 const mockedTrustCodex = trustCodexForScope as Mock;
 const mockedMainCheckout = resolveMainCheckoutHooks as Mock;
 const mockedParseTeamHooks = resolveTeamHookEntries as Mock;
+const mockedDetectHome = detectHomeInstalledAgents as Mock;
 
 /**
  * The resolved team hooks (B), as `[hook, source, replaces]` or a bare hook
@@ -97,6 +104,13 @@ const mockTeamConfig = {
 
 const TEAM_DEFS = [{ id: 'x', event: 'Stop', command: 'echo x', description: 'x' }];
 const COPILOT_HOME_FIXTURE = '/tmp/custom-copilot';
+/**
+ * A HOME that is not this machine's. It must not sit under `/home`: macOS mounts
+ * that path with autofs, and every stat on a missing home there waits on the
+ * automounter — once per tool `hooks list` probes, which is what made the cases
+ * below take seconds on the macOS shard (#1889).
+ */
+const TEST_HOME = path.join(os.tmpdir(), 'teamai-hooks-home');
 
 function copilotConfig() {
     return {
@@ -123,14 +137,13 @@ function builtinBlock(text: string, tool: string): string[] | undefined {
     return block;
 }
 
-function mockHome(home: string): () => void {
-    const originalHome = process.env.HOME;
-    process.env.HOME = home;
-    return () => {
-        if (originalHome === undefined) delete process.env.HOME;
-        else process.env.HOME = originalHome;
-    };
+function mockHome(home: string): void {
+    vi.stubEnv('HOME', home);
 }
+
+afterEach(() => {
+    vi.unstubAllEnvs();
+});
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -142,6 +155,7 @@ beforeEach(() => {
     mockedTrustCodex.mockResolvedValue(undefined);
     mockedMainCheckout.mockResolvedValue(null);
     mockedParseTeamHooks.mockResolvedValue(hooksYaml(TEAM_DEFS));
+    mockedDetectHome.mockResolvedValue([]);
 });
 
 describe('hooksInject', () => {
@@ -209,6 +223,25 @@ describe('hooksInject', () => {
             mockLocalConfig,
             expect.objectContaining({ auto: false }),
         );
+        expect(mockedLog.success).toHaveBeenCalledWith(expect.stringContaining('Hooks injected'));
+    });
+
+    it('names the tools the reconcile actually reached (#2262)', async () => {
+        mockedReconcileForConfig.mockResolvedValue({ ok: true, defs: [], reconciled: ['claude', 'codex'] });
+
+        await hooksInject({});
+
+        expect(mockedLog.success).toHaveBeenCalledWith('Hooks injected into: claude, codex');
+    });
+
+    it('warns for an installed tool outside the enabled set (#2262)', async () => {
+        mockedDetectHome.mockResolvedValue(['claude', 'dsh']);
+        const excluded = { ...mockLocalConfig, enabledAgents: ['claude'] };
+
+        mockedAutoDetectInit.mockResolvedValue({ localConfig: excluded, teamConfig: mockTeamConfig });
+        await hooksInject({});
+
+        expect(mockedLog.warn).toHaveBeenCalledWith(expect.stringContaining('dsh is installed but not registered'));
         expect(mockedLog.success).toHaveBeenCalledWith(expect.stringContaining('Hooks injected'));
     });
 
@@ -424,7 +457,7 @@ describe('hooksList', () => {
 
 describe('hooksList', () => {
     it('should list hook status for configured tools', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         mockedGetHookStatus
             .mockResolvedValueOnce('installed')
@@ -436,15 +469,15 @@ describe('hooksList', () => {
 
             expect(mockedGetHookStatus).toHaveBeenCalledTimes(3);
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.claude/settings.json'),
+                path.join(TEST_HOME, '.claude/settings.json'),
                 { tool: 'claude', from: 'version', builtinOverride: undefined },
             );
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.claude-internal/settings.json'),
+                path.join(TEST_HOME, '.claude-internal/settings.json'),
                 { tool: 'claude-internal', from: 'version', builtinOverride: undefined },
             );
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.cursor/hooks.json'),
+                path.join(TEST_HOME, '.cursor/hooks.json'),
                 { tool: 'cursor', from: 'version', builtinOverride: undefined },
             );
 
@@ -457,13 +490,12 @@ describe('hooksList', () => {
             expect(output).toContain('not configured');
             expect(output).toContain('no settings configured');
         } finally {
-            restoreHome();
             consoleLog.mockRestore();
         }
     });
 
     it('should list only HOME base dir when project config detected (#264)', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectConfig = {
             ...mockLocalConfig,
@@ -482,7 +514,7 @@ describe('hooksList', () => {
             // #264: project scope only checks HOME, not projectRoot.
             expect(mockedGetHookStatus).toHaveBeenCalledTimes(3);
             expect(mockedGetHookStatus).toHaveBeenCalledWith(
-                path.join('/home/testuser', '.claude/settings.json'),
+                path.join(TEST_HOME, '.claude/settings.json'),
                 { tool: 'claude', from: 'version', builtinOverride: undefined },
             );
             expect(mockedGetHookStatus).not.toHaveBeenCalledWith(
@@ -490,7 +522,6 @@ describe('hooksList', () => {
                 { tool: 'claude', from: 'version', builtinOverride: undefined },
             );
         } finally {
-            restoreHome();
             consoleLog.mockRestore();
         }
     });
@@ -506,7 +537,7 @@ describe('hooksList', () => {
     // resources in ~/.qoder-cn, so the previous project-scope lookup probed the
     // international build's ~/.qoder/settings.json and always said "missing".
     it('probes each tool settings file at the scope hooks were injected into', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         mockedAutoDetectInit.mockResolvedValue({
             localConfig: { ...mockLocalConfig, scope: 'project', projectRoot: '/path/to/project' },
@@ -516,16 +547,15 @@ describe('hooksList', () => {
         try {
             await hooksList({});
         } finally {
-            restoreHome();
             consoleLog.mockRestore();
         }
 
         expect(mockedGetHookStatus).toHaveBeenCalledWith(
-            path.join('/home/testuser', '.qoder-cn', 'settings.json'),
+            path.join(TEST_HOME, '.qoder-cn', 'settings.json'),
             { tool: 'qoder-cn', from: 'version', builtinOverride: undefined },
         );
         expect(mockedGetHookStatus).not.toHaveBeenCalledWith(
-            path.join('/home/testuser', '.qoder', 'settings.json'),
+            path.join(TEST_HOME, '.qoder', 'settings.json'),
             { tool: 'qoder-cn', from: 'version', builtinOverride: undefined },
         );
     });
@@ -534,7 +564,7 @@ describe('hooksList', () => {
     // the file is one install. Listing it twice would report the second target as
     // "missing" — the hooks there carry the owning target's dispatch identity.
     it('lists a settings file shared by two targets once, for its owner', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectRoot = '/path/to/project';
         mockedAutoDetectInit.mockResolvedValue({
@@ -550,7 +580,6 @@ describe('hooksList', () => {
         try {
             await hooksList({});
         } finally {
-            restoreHome();
             consoleLog.mockRestore();
         }
 
@@ -567,7 +596,7 @@ describe('hooksList', () => {
     // `<root>/.qoder/settings.json` for Qoder's dispatch identity, reported
     // `missing`, and never listed the enabled `qoder-cn` at all.
     it('gives the shared file to the enabled target, not the table-earlier one', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectRoot = '/path/to/project';
         mockedAutoDetectInit.mockResolvedValue({
@@ -584,7 +613,6 @@ describe('hooksList', () => {
         try {
             await hooksList({});
         } finally {
-            restoreHome();
             consoleLog.mockRestore();
         }
 
@@ -596,7 +624,7 @@ describe('hooksList', () => {
 
     // The same rule with no whitelist: `disabledAgents` alone moves ownership.
     it('gives the shared file to Qoder CN when Qoder is disabled', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const consoleLog = vi.spyOn(console, 'log').mockImplementation(() => undefined);
         const projectRoot = '/path/to/project';
         mockedAutoDetectInit.mockResolvedValue({
@@ -613,7 +641,6 @@ describe('hooksList', () => {
         try {
             await hooksList({});
         } finally {
-            restoreHome();
             consoleLog.mockRestore();
         }
 
@@ -697,7 +724,7 @@ describe('hooksList', () => {
         // reconciliation writes one generated artifact each, so its presence
         // is the status. Falling through to the generic branch printed
         // "not configured" for tools the pipeline does install hooks for.
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         const out: string[] = [];
         const consoleLog = vi.spyOn(console, 'log').mockImplementation((m?: unknown) => { out.push(String(m)); });
         mockedAutoDetectInit.mockResolvedValue({
@@ -708,7 +735,6 @@ describe('hooksList', () => {
         try {
             await hooksList({});
         } finally {
-            restoreHome();
             consoleLog.mockRestore();
         }
 
@@ -822,30 +848,26 @@ describe('hooksRemove', () => {
     });
 
     it('removes from HOME and cleans up legacy projectRoot entries (#264)', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         mockedAutoDetectInit.mockResolvedValue({
             localConfig: { ...mockLocalConfig, scope: 'project', projectRoot: '/path/to/project' },
             teamConfig: mockTeamConfig,
         });
         const reconciledMainTools = new Set(['codex']);
         mockedReconcile.mockResolvedValueOnce(reconciledMainTools);
-        try {
-            await hooksRemove({});
-        } finally {
-            restoreHome();
-        }
+        await hooksRemove({});
         // Main removal targets HOME with the user manifest; the legacy
         // <projectRoot> cleanup is delegated to the shared sweep helper.
         expect(mockedReconcile).toHaveBeenCalledTimes(1);
         expect(mockedReconcile).toHaveBeenCalledWith(
             mockTeamConfig.toolPaths,
-            '/home/testuser',
+            TEST_HOME,
             [],
             expect.any(String),
-            { removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: '/path/to/project', mainCheckout: null, keepRecordsFor: new Set(), unwritten: [], codexTrust: { kind: 'enabled', codexHome: '/home/testuser/.codex' } },
+            { removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: '/path/to/project', mainCheckout: null, keepRecordsFor: new Set(), unwritten: [], codexTrust: { kind: 'enabled', codexHome: `${TEST_HOME}/.codex` } },
         );
         const userManifest = mockedReconcile.mock.calls[0][3] as string;
-        expect(userManifest).toContain('/home/testuser');
+        expect(userManifest).toContain(TEST_HOME);
         expect(mockedSweep).toHaveBeenCalledWith(
             mockTeamConfig.toolPaths,
             expect.objectContaining({ scope: 'project', projectRoot: '/path/to/project' }),
@@ -855,7 +877,7 @@ describe('hooksRemove', () => {
     });
 
     it('self mode removes once, without a redundant legacy sweep (#370)', async () => {
-        const restoreHome = mockHome('/home/testuser');
+        mockHome(TEST_HOME);
         mockedAutoDetectInit.mockResolvedValue({
             localConfig: {
                 ...mockLocalConfig,
@@ -865,11 +887,7 @@ describe('hooksRemove', () => {
             },
             teamConfig: mockTeamConfig,
         });
-        try {
-            await hooksRemove({});
-        } finally {
-            restoreHome();
-        }
+        await hooksRemove({});
         // Self mode's primary target is <projectRoot>; the legacy sweep would be
         // the same location (double work) or HOME (would clobber user scope), so
         // it must not fire — exactly one removal against <projectRoot>. The
@@ -885,14 +903,14 @@ describe('hooksRemove', () => {
                 removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: undefined, mainCheckout: null, keepRecordsFor: new Set(), unwritten: [],
                 // The team hooks in settings.local.json go too (#915).
                 selfLocalTeamHooks: { relocate: false },
-                codexTrust: { kind: 'enabled', codexHome: '/home/testuser/.codex' },
+                codexTrust: { kind: 'enabled', codexHome: `${TEST_HOME}/.codex` },
             },
         );
     });
 
     it('explicit project removal deletes the shared Pi extension', async () => {
         const tmp = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-hooks-remove-pi-'));
-        const restoreHome = mockHome(tmp);
+        mockHome(tmp);
         const globalPiHook = path.join(tmp, '.pi', 'agent', 'extensions', 'teamai-hooks.ts');
         await fse.ensureDir(path.dirname(globalPiHook));
         await fse.writeFile(globalPiHook, '// [teamai] hooks extension');
@@ -905,14 +923,13 @@ describe('hooksRemove', () => {
             await hooksRemove({});
             expect(await fse.pathExists(globalPiHook)).toBe(false);
         } finally {
-            restoreHome();
             await fse.remove(tmp);
         }
     });
 
     it('also clears the CodeBuddy hooks an earlier release wrote in the default home (#1221)', async () => {
         const tmp = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-hooks-remove-cb-'));
-        const restoreHome = mockHome(tmp);
+        mockHome(tmp);
         vi.stubEnv('CODEBUDDY_CONFIG_DIR', path.join(tmp, 'cb'));
         const defaultSettings = path.join(tmp, '.codebuddy', 'settings.json');
         await fse.outputJson(defaultSettings, { hooks: {} });
@@ -924,8 +941,6 @@ describe('hooksRemove', () => {
         try {
             await hooksRemove({});
         } finally {
-            vi.unstubAllEnvs();
-            restoreHome();
             await fse.remove(tmp);
         }
 
@@ -934,7 +949,7 @@ describe('hooksRemove', () => {
 
     it('also deletes the Pi extension an earlier release wrote in the default home (#1221)', async () => {
         const tmp = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-hooks-remove-pi-moved-'));
-        const restoreHome = mockHome(tmp);
+        mockHome(tmp);
         vi.stubEnv('PI_CODING_AGENT_DIR', path.join(tmp, 'pi-agent'));
         const movedPiHook = path.join(tmp, 'pi-agent', 'extensions', 'teamai-hooks.ts');
         const defaultPiHook = path.join(tmp, '.pi', 'agent', 'extensions', 'teamai-hooks.ts');
@@ -949,8 +964,6 @@ describe('hooksRemove', () => {
             expect(await fse.pathExists(movedPiHook)).toBe(false);
             expect(await fse.pathExists(defaultPiHook)).toBe(false);
         } finally {
-            vi.unstubAllEnvs();
-            restoreHome();
             await fse.remove(tmp);
         }
     });

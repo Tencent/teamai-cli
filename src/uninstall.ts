@@ -17,6 +17,7 @@ import { parseJsonAs } from './utils/json.js';
 import { isWithin } from './utils/agent-path.js';
 import { bridgedTeamHookDir, bridgedTeamHookFile, isBridgedTeamHookTool } from './bridged-team-hooks.js';
 import {
+  removeOpenClawA2aControl,
   removeOpenClawHookEntry,
   removeOpenClawTeamHooks,
   OPENCLAW_HOOK_DIR,
@@ -59,8 +60,11 @@ import {
   type Scope,
   type ManagedMcpManifest,
   installScopeName,
+  getMachineDashboardDir,
+  getSessionStateDir,
   getTeamaiHomeDir,
   getTrustDir,
+  getUserStatePath,
 } from './types.js';
 import { BUILTIN_RULE_NAMES, TEAMAI_CONTEXT_RULE_NAME } from './builtin-rules.js';
 import { isLegacyCursorRuleFile, keptLegacyCopiesWarning, ruleStemFromFilename, usesMdcRules, type InstructionBlock, type LegacyRuleDir } from './resources/rule-format.js';
@@ -123,6 +127,7 @@ import {
 interface UninstallOptions extends GlobalOptions {
   force?: boolean;
   agent?: string;
+  keepSharedHooks?: boolean;
 }
 
 interface RemovalPlan {
@@ -251,6 +256,7 @@ interface RemovalPlan {
   scope: Scope;
   /** Whether this removal takes the machine-wide adapters: a user-scope uninstall only. */
   globalAdapters: boolean;
+  keepSharedHooks: boolean;
   /** Machine-wide adapters a project uninstall keeps for other installs; `teamai hooks remove` takes them. */
   keptGlobal: string[];
   /** Skill, rule and agent copies git tracks: never deleted, only named (#915). */
@@ -1143,6 +1149,7 @@ async function buildRemovalPlan(
   teamConfig: TeamaiConfig,
   agentFilter?: string,
   siblingCheckouts = !agentFilter,
+  keepSharedHooks = false,
 ): Promise<RemovalPlan> {
   const baseDir = resolveBaseDir(localConfig);
   const teamaiHome = getDataHome(localConfig);
@@ -1342,7 +1349,7 @@ async function buildRemovalPlan(
   const { loadLocalAgentConfig } = await import('./local-agent.js');
   const httpAgent = !globalAdapters && await loadLocalAgentConfig({ dryRun: true, envFallback: false }) !== null;
   // Another install on this machine runs `tool` from HOME: the user scope, another workspace, or the HTTP agent, which may run any.
-  const othersRun = (tool: string): boolean => httpAgent || otherInstalls.some((other) => runsTool(other, tool));
+  const othersRun = (tool: string): boolean => keepSharedHooks || httpAgent || otherInstalls.some((other) => runsTool(other, tool));
   // A tool's machine-wide hooks go with the last install that runs the tool (#945, #1825). One tool's uninstall leaves the
   // project installed, so they stay.
   const takesMachineWide = (tool: string): boolean => globalAdapters || (agentFilter === undefined && !othersRun(tool));
@@ -1659,6 +1666,7 @@ async function buildRemovalPlan(
       : [],
     scope: localConfig.scope,
     globalAdapters,
+    keepSharedHooks,
     keptGlobal: [],
     keptTracked: [],
     keptUnjudged: [],
@@ -2165,10 +2173,9 @@ function printSummary(plan: RemovalPlan, agentFilter?: string): void {
     console.log(`   Skills (${plan.skillDirs.length} directories):`);
 
     for (const { dir: skillDir } of plan.skillDirs) {
-      // A CLI-owned directory loses the files TeamAI packaged, not whatever the
-      // member added beside them, so the prompt must not promise the directory.
+      // A CLI-owned directory can still hold files the member added or edited.
       const suffix = isCliOwnedSkillName(path.basename(skillDir))
-        ? '   (TeamAI-packaged files only; anything you added stays)'
+        ? '   (TeamAI files only; your additions and edits stay)'
         : '';
 
       console.log(`     ${skillDir}${suffix}`);
@@ -2297,7 +2304,9 @@ function printSummary(plan: RemovalPlan, agentFilter?: string): void {
     console.log('ℹ  Kept for other teamai installs on this machine (user scope, HTTP agent or other projects):');
 
     for (const file of plan.keptGlobal) console.log(`     ${file}`);
-    console.log('   If none of them uses these, cancel and run `teamai hooks remove` here first: it removes them.');
+    console.log(plan.keepSharedHooks
+      ? '   Kept as requested by --keep-shared-hooks.'
+      : '   If none of them uses these, cancel and run `teamai hooks remove` here first: it removes them.');
     console.log('');
   }
 
@@ -2456,7 +2465,11 @@ async function mcpEntriesLeft(teamConfig: TeamaiConfig, localConfig: LocalConfig
     const entries = new Map<string, TextLeft>();
 
     for (const config of await projectWorktreeConfigs(localConfig)) {
-      for (const entry of await installedMcpEntryTexts(teamConfig, config)) entries.set(`${entry.file}\0${entry.text}`, entry);
+      const installed = await installedMcpEntryTexts(teamConfig, config);
+
+      if (installed === null) return 'unread';
+
+      for (const entry of installed) entries.set(`${entry.file}\0${entry.text}`, entry);
     }
 
     return [...entries.values()];
@@ -3101,6 +3114,7 @@ async function executeRemoval(
   if (plan.openclawHookDirs.some(({ tool, takesConfig }) => tool === 'openclaw' && takesConfig)) {
     try {
       await removeOpenClawTeamHooks();
+      await removeOpenClawA2aControl();
     } catch (e) {
       log.warn(`Failed to remove the teamai OpenClaw team hooks plugin: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -3174,7 +3188,8 @@ async function executeRemoval(
       const name = path.basename(skillDir);
 
       if (isCliOwnedSkillName(name)) {
-        const result = await removeOwnedFiles(skillDir, await ownedSkillFiles(name), baseDir);
+        const generatedStub = mayBeGeneratedSkill(name) ? name : undefined;
+        const result = await removeOwnedFiles(skillDir, await ownedSkillFiles(name), baseDir, { generatedStub });
 
         if (prunedWhole(result)) removedSkillDirs++;
         else if (result.skippedSymlink) linkedSkillDirs.push(skillDir);
@@ -3203,7 +3218,7 @@ async function executeRemoval(
   }
 
   for (const skillDir of keptSkillDirs) {
-    log.warn(`Kept ${skillDir}: it holds files TeamAI did not put there. The packaged files were removed; delete the rest yourself once you have saved what you need.`);
+    log.warn(`Kept ${skillDir}: it holds files you added or edited. Save those files before removing them yourself.`);
   }
 
   // A different reason, so a different sentence: nothing here was touched, and
@@ -3495,9 +3510,10 @@ async function executeRemoval(
 const WRAPPER_MARKER = 'Auto-generated by teamai';
 
 /**
- * Remove what teamai created and left empty once its resources are gone (#1808):
+ * Remove what teamai created once nothing else on this machine uses it (#1808):
  * the hook wrapper in its own bin directory, the installation inventory, what
- * the step runtimes kept, an empty dashboard file, and the directories that held only those. `debug.log` stays: an uninstall that failed
+ * the step runtimes kept, the dashboard, the session state and state.json,
+ * and the directories that held only those. `debug.log` stays: an uninstall that failed
  * is explained there, and that record is worth more than the file.
  */
 async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray<{ what: string; tool: string }>): Promise<void> {
@@ -3505,7 +3521,7 @@ async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray
   // hook it could not remove and another checkout on this machine — which every
   // scope can see, not only the user scope that fills `keptForProjects` in the
   // plan (#1808 review).
-  if (!plan.includeShared || hooksLeft.length > 0) return;
+  if (!plan.includeShared || plan.keepSharedHooks || hooksLeft.length > 0) return;
 
   // Every other install that runs HOME's hooks, the user scope and the HTTP agent included: a
   // workspace uninstall leaves those hooks in place, and they call the wrapper.
@@ -3535,20 +3551,12 @@ async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray
     }
   }
 
-  const owners = path.join(root, 'dashboard', 'session-owners.jsonl');
-
-  try {
-    if (await readFileSafe(owners) === '') await remove(owners);
-  } catch (e) {
-    log.debug(`Could not remove ${owners}: ${e instanceof Error ? e.message : String(e)}`);
-  }
-
-  const inventory = installationsPath();
-
-  try {
-    await remove(inventory);
-  } catch (e) {
-    log.debug(`Could not remove ${inventory}: ${e instanceof Error ? e.message : String(e)}`);
+  for (const target of [getMachineDashboardDir(), getSessionStateDir(), getUserStatePath(), installationsPath()]) {
+    try {
+      await remove(target);
+    } catch (e) {
+      log.debug(`Could not remove ${target}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   // Nothing of it runs any more: the uninstall refused while a place one keeps was open (`refusedForLiveRuns`).
@@ -3578,8 +3586,10 @@ async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray
 
   const dirs = [
     bin,
-    path.join(root, 'dashboard'),
+    getMachineDashboardDir(),
     path.join(root, 'locks'),
+    // Reconciling a bridged tool's team hooks makes it even when the team has none.
+    bridgedTeamHookDir(),
   ];
 
   if (plan.projectRoot) dirs.push(path.join(plan.projectRoot, '.claude', 'skills'));
@@ -3770,6 +3780,10 @@ export async function uninstall(opts: UninstallOptions): Promise<void> {
     log.warn('teamai configuration not found or invalid');
   }
 
+  if (opts.keepSharedHooks && (!teamConfig || localConfig?.scope !== 'project')) {
+    throw new Error('--keep-shared-hooks requires a workspace install. Run uninstall from that workspace.');
+  }
+
   if (localConfig && teamConfig) {
     // Full uninstall with discovery
     let agentKey: string | undefined = opts.agent;
@@ -3790,12 +3804,12 @@ export async function uninstall(opts: UninstallOptions): Promise<void> {
 
     // An index an older release left in the tree still owns Copilot's team hooks (#993).
     if (!opts.dryRun) await migrateLegacyManagedHooks(localConfig);
-    let plan = await buildRemovalPlan(localConfig, teamConfig, agentKey);
+    let plan = await buildRemovalPlan(localConfig, teamConfig, agentKey, !agentKey, opts.keepSharedHooks);
 
     // The other checkouts of this identity are touched only with the data they share:
     // a tool-only uninstall acts on this checkout unless it removes that data too.
     if (agentKey && plan.includeShared) {
-      const withSiblings = await buildRemovalPlan(localConfig, teamConfig, agentKey, true);
+      const withSiblings = await buildRemovalPlan(localConfig, teamConfig, agentKey, true, opts.keepSharedHooks);
 
       if (withSiblings.includeShared) plan = withSiblings;
     }

@@ -74,8 +74,10 @@ export interface WorkflowDescription {
   /** Whether the team's file or teamai's default runs under this name. */
   source: WorkflowSource;
   invoke: Invoke;
-  /** Every input `start --inputs` must pass. */
+  /** The inputs `start --inputs` accepts. */
   inputs: Record<string, OutputSchema>;
+  /** Inputs the workflow fills when a start omits them. */
+  defaultedInputs?: string[];
   facts: {
     /** Prompt steps, by path: an agent works in them. */
     prompts: string[];
@@ -384,10 +386,11 @@ export function describeWorkflow(input: {
   }
 
   const { name, description, alias, invoke, inputs } = definition;
+  const defaultedInputs = Object.keys(definition.defaults?.inputs ?? {});
 
   const aliased: Pick<WorkflowDescription, 'alias'> = {};
 
   if (alias) aliased.alias = alias;
 
-  return { name, description, ...aliased, source, invoke: invoke ?? 'deny', inputs: inputs ?? {}, facts };
+  return { name, description, ...aliased, source, invoke: invoke ?? 'deny', inputs: inputs ?? {}, ...(defaultedInputs.length > 0 && { defaultedInputs }), facts };
 }

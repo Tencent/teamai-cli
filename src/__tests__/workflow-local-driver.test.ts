@@ -154,7 +154,7 @@ describe('local workflow prompt driver', () => {
   });
 
   // Every tool an instance may extend: one added without the variable its own launch reads its home from fails here.
-  it.each(INSTANCE_BASES.map((base) => ({ base, name: `acme-${base}`, variable: ({ claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' } as Record<string, string>)[base] })))(
+  it.each(INSTANCE_BASES.map((base) => ({ base, name: `acme-${base}`, variable: ({ claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', grok: 'GROK_HOME' } as Record<string, string>)[base] })))(
     'launches $name, an instance of $base with only a home of its own, with $variable at that home', async ({ base, name, variable }) => {
     expect(variable).toBeDefined();
     vi.stubEnv(variable!, path.join(os.tmpdir(), 'member-moved-home'));

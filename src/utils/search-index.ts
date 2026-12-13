@@ -3,7 +3,6 @@ import { readdir, rm, stat } from 'node:fs/promises';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import matter from 'gray-matter';
 import { z } from 'zod';
 import { errnoCode, readFileSafe, readJson, writeJsonAtomic, listFiles, pathExists, isDraft, isIgnored } from './fs.js';
 import { tokenize, wordSegments, MAX_TOKENIZE_CHARS } from './tokenizer.js';
@@ -24,15 +23,18 @@ import {
   UserVotesV2Schema,
 } from '../types.js';
 import { getUserHome, expandHome } from '@teamai/shared/home';
-import { walkLearningsTree } from './learnings-roots.js';
+import { createGit, headStateOf, HEAD_STATUS } from './git.js';
+import { learningsRoots, walkLearningsTree } from './learnings-roots.js';
+import { isWithin } from './agent-path.js';
 import { parseRelatedBlock, relationsFromLinks } from '../resource-relations.js';
 import type { StoredRelation } from '../resource-relations.js';
 import { localLinkTargets } from './markdown-links.js';
-import type { FrontmatterValue } from './frontmatter.js';
+import { parseMatter, type FrontmatterValue } from './frontmatter.js';
 import type { ConfidenceFactors } from '../maintenance/confidence.js';
 import { parseYaml } from '@teamai/shared/yaml';
 import { TeamSkillSource } from '../resources/team-skill-source.js';
 import { RESOURCE_LAYOUTS } from '../resources/resolver.js';
+import { RECALL_TRACE_ENV } from '../recall-provenance.js';
 
 /**
  * After this checkout's index is rebuilt by a pull. Self mode keeps one index
@@ -369,7 +371,7 @@ export function parseLearningDoc(
   let body: string;
 
   try {
-    ({ data, content: body } = matter(content));
+    ({ data, content: body } = parseMatter(content));
   } catch {
     // A rule glob such as `paths: **/*.ts` is not strict YAML: read the
     // frontmatter the way the rule renders do, and keep it out of the body (#946).
@@ -628,7 +630,7 @@ async function entryFromMdFile(
   // `domain` frontmatter field directly from the raw gray-matter parse.
   const rawFrontmatterDomain = (() => {
     try {
-      return z.string().optional().catch(undefined).parse(matter(content).data['domain']);
+      return z.string().optional().catch(undefined).parse(parseMatter(content).data['domain']);
     } catch {
       return undefined;
     }
@@ -666,7 +668,7 @@ async function entryFromMdFile(
 
     const rawRelated: FrontmatterValue | undefined = (() => {
       try {
-        return matter(content).data['related'];
+        return parseMatter(content).data['related'];
       } catch {
         return undefined;
       }
@@ -1144,6 +1146,22 @@ export async function indexInMemory(opts: BuildIndexOptions): Promise<SearchInde
   const entries: SearchIndexEntry[] = [];
 
   const learningsDirs = opts.learningsDirs ?? (opts.learningsDir ? [opts.learningsDir] : []);
+  const config = opts.voteScope;
+  const branchRoot = config && config.repo.kind !== 'http' ? learningsRoots(config).write : undefined;
+  const branch = branchRoot && path.dirname(branchRoot);
+
+  // Sample around collection; a changed or dirty checkout cannot name the inputs faithfully.
+  const revision = async (dir: string) => createGit(dir).raw([...HEAD_STATUS, '--untracked-files=normal'])
+    .then(headStateOf, () => null);
+
+  const traceProvenance = process.env[RECALL_TRACE_ENV] === '1';
+
+  const revisions = async () => Promise.all([
+    traceProvenance && config && config.repo.kind !== 'http' ? revision(config.repo.localPath) : null,
+    traceProvenance && branch && branchRoot && learningsDirs.includes(branchRoot) && await pathExists(path.join(branch, '.git')) ? revision(branch) : null,
+  ]);
+
+  const [teamBefore, learningsBefore] = await revisions();
 
   if (learningsDirs.length > 0) {
     entries.push(...await collectLearningsEntries(learningsDirs, opts.learningsNamespaces, reads));
@@ -1230,6 +1248,23 @@ export async function indexInMemory(opts: BuildIndexOptions): Promise<SearchInde
   };
 
   if (opts.children) index.children = opts.children;
+
+  if (traceProvenance && config && reads.unreadable.length === 0 && opts.skills?.kind !== 'keep-indexed') {
+    const [teamAfter, learningsAfter] = await revisions();
+
+    const stable = (before: typeof teamBefore, after: typeof teamAfter): string | undefined =>
+      before && after && !before.dirty && !after.dirty && before.head === after.head ? before.head : undefined;
+
+    const teamRevision = stable(teamBefore, teamAfter);
+    // Local and inherited learnings may have no single Git revision.
+    const learnings = entries.filter((entry) => entry.type === 'learnings');
+
+    const learningsRevision = learnings.length === 0 ? null
+      : branchRoot && learnings.every(({ path: file }) => file && isWithin(file, branchRoot))
+        ? stable(learningsBefore, learningsAfter) : undefined;
+
+    if (teamRevision !== undefined || learningsRevision !== undefined) index.provenance = { teamRevision, learningsRevision };
+  }
 
   return index;
 }

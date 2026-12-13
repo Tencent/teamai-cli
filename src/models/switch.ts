@@ -7,7 +7,16 @@ import { parseJsonAs } from '../utils/json.js';
 import { parseYaml } from '@teamai/shared/yaml';
 import { z } from 'zod';
 import { parse as parseToml, type TomlTable, type TomlValue } from 'smol-toml';
-import { withoutTomlBom } from '../utils/toml.js';
+import {
+  codexContainerHash,
+  codexProviderBlock,
+  codexString,
+  hasInlineModelProviders,
+  parseCodex,
+  setCodexProviderBlock,
+  setTopLevelString,
+  teamaiProviderTable,
+} from './codex-config.js';
 import { getUserHome } from '@teamai/shared/home';
 import { agyGatewayOf, agyKeyFilePath, agyKeyFunction } from './agy-gateway.js';
 import { toolHome } from '../tool-home.js';
@@ -373,10 +382,13 @@ function withoutField(snapshot: Snapshot | undefined, key: string): Snapshot | u
  */
 function sameManaged(agent: ModelAgent, a: Snapshot | undefined, b: Snapshot | undefined): boolean {
   // `id` keys the provider for TeamAI and is never written to the file, so it
-  // is compared out: the recorded snapshot carries it, the one read back off
-  // disk cannot, and an exact-equality check would report the agent as taken
-  // over on every restore.
-  if (agent === 'pi' || agent === 'omp') return equal(withoutField(a ?? {}, 'id'), withoutField(b ?? {}, 'id'));
+  // is compared out to keep compatibility with older manifests while still
+  // distinguishing an absent provider (`null`) from an existing object.
+  if (agent === 'pi' || agent === 'omp') {
+    if (!isJsonObject(a) || !isJsonObject(b)) return (a ?? null) === (b ?? null);
+
+    return equal(withoutField(a, 'id'), withoutField(b, 'id'));
+  }
 
   if (agent !== 'claude') return equal(a, b);
 
@@ -559,9 +571,8 @@ function piProvider(profile: ResolvedModelProfile): PiProvider | null {
 type PiSnapshot = JsonObject | null;
 
 /**
- * Read the provider TeamAI manages. Its key is the profile ref, which is not
- * part of the snapshot, so `reference` names it — the snapshot last written for
- * this agent, and the same role OpenCode's constant `teamai` key plays there.
+ * Read the provider TeamAI manages, re-attaching its key `id` from `reference`
+ * so equality checks and write-ahead recovery preserve which ref was on disk.
  */
 function piSnapshot(doc: JsonObject, reference?: Snapshot): PiSnapshot {
   const id = piKeyOf(reference);
@@ -569,7 +580,7 @@ function piSnapshot(doc: JsonObject, reference?: Snapshot): PiSnapshot {
   if (id === null) return null;
   const provider = (isJsonObject(doc.providers) ? doc.providers : {})[id];
 
-  return isJsonObject(provider) ? provider : null;
+  return isJsonObject(provider) ? { ...provider, id } : null;
 }
 
 /**
@@ -725,104 +736,38 @@ function claudeShellOverrides(desired: Partial<ClaudeSnapshot>): string[] {
 const CodexSnapshotSchema = z.object({
   model: z.string().optional(),
   model_provider: z.string().optional(),
+  model_catalog_json: z.string().optional(),
   providerBlock: z.string().optional(),
 });
 
 type CodexSnapshot = z.infer<typeof CodexSnapshotSchema>;
 
-const CODEX_PROVIDER_BLOCK_RE = /^\[model_providers\.teamai\]\s*$[\s\S]*?(?=^\[(?!model_providers\.teamai[.\]])|(?![\s\S]))/m;
-
-function parseCodex(source: string): TomlTable {
-  try {
-    return parseToml(withoutTomlBom(source));
-  } catch (error) {
-    throw new Error(`Cannot parse Codex config.toml: ${messageOf(error)}`, { cause: error });
-  }
-}
-
-/** A top-level string setting of config.toml, which TeamAI refuses to update when it holds anything else. */
-function codexString(parsed: TomlTable, key: 'model' | 'model_provider'): string | undefined {
-  const value = z.string().optional().safeParse(parsed[key]);
-
-  if (!value.success) throw new Error(`Cannot update Codex config.toml: ${key} must be a string`);
-
-  return value.data;
-}
+/** A TOML table of a parsed config.toml: only the table itself is checked, its values are what `parseToml` read. */
+const TomlTableSchema = z.record(z.string(), z.custom<JsonValue>());
 
 function codexSnapshot(source: string): CodexSnapshot {
   const parsed = parseCodex(source);
+  const catalog = codexString(parsed, 'model_catalog_json');
 
-  return {
+  const snapshot: CodexSnapshot = {
     model: codexString(parsed, 'model'),
     model_provider: codexString(parsed, 'model_provider'),
-    providerBlock: withoutTomlBom(source).match(CODEX_PROVIDER_BLOCK_RE)?.[0].replace(/\n+$/, ''),
+    providerBlock: codexProviderBlock(source),
   };
-}
 
-/** A TOML table of a parsed config.toml: only the table itself is checked, its values are what `parseToml` read. */
-const TomlTableSchema = z.record(z.string(), z.custom<TomlValue>());
+  if (catalog !== undefined) snapshot.model_catalog_json = catalog;
 
-function setTopLevelString(source: string, key: string, value: string | undefined): string {
-  const re = new RegExp(`^([ \\t]*(?:${key}|"${key}"|'${key}')[ \\t]*=[ \\t]*)(.*)$`, 'm');
-  const firstTable = source.search(/^\s*\[/m);
-  const top = firstTable < 0 ? source : source.slice(0, firstTable);
-  const tables = firstTable < 0 ? '' : source.slice(firstTable);
-
-  if (re.test(top)) {
-    const updated = value === undefined
-      ? top.replace(new RegExp(`${re.source}(?:\\r?\\n|$)`, 'm'), '')
-      : top.replace(re, (line, prefix: string, oldValue: string) => {
-        let quote: '"' | "'" | null = null;
-        let escaped = false;
-        let comment = '';
-
-        for (let i = 0; i < oldValue.length; i++) {
-          const char = oldValue[i];
-
-          if (escaped) { escaped = false; continue; }
-
-          if (quote === '"' && char === '\\') { escaped = true; continue; }
-
-          if (quote) { if (char === quote) quote = null; continue; }
-
-          if (char === '"' || char === "'") { quote = char; continue; }
-
-          if (char === '#') { comment = oldValue.slice(i).trimEnd(); break; }
-        }
-
-        return `${prefix}${JSON.stringify(value)}${comment ? ` ${comment}` : ''}`;
-      });
-
-    return updated + tables;
-  }
-
-  if (value === undefined) return source;
-  const line = `${key} = ${JSON.stringify(value)}\n`;
-
-  if (firstTable < 0) return `${source.trimEnd()}${source.trim() ? '\n' : ''}${line}`;
-
-  return `${top.trimEnd()}\n${line}\n${tables}`;
-}
-
-function setCodexProviderBlock(source: string, block: string | undefined): string {
-  if (CODEX_PROVIDER_BLOCK_RE.test(source)) {
-    const updated = source.replace(CODEX_PROVIDER_BLOCK_RE, block ? `${block}\n\n` : '');
-
-    return block === undefined ? updated.replace(/\n{2,}$/, '\n') : updated;
-  }
-
-  if (!block) return source;
-
-  return `${source.trimEnd()}${source.trim() ? '\n\n' : ''}${block}\n`;
+  return snapshot;
 }
 
 async function writeCodex(snapshot: CodexSnapshot, roots: AgentRoots): Promise<void> {
   const file = codexSettingsPath(roots);
   let source = (await readOptionalFile(file)) ?? '';
   const bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
-  source = withoutTomlBom(source);
+  source = source.startsWith('\uFEFF') ? source.slice(1) : source;
   source = setTopLevelString(source, 'model', snapshot.model);
   source = setTopLevelString(source, 'model_provider', snapshot.model_provider);
+  source = setTopLevelString(source, 'model_catalog_json', snapshot.model_catalog_json);
   source = setCodexProviderBlock(source, snapshot.providerBlock);
   // The edits above are line-based. Parse the result so an unusual layout
   // (multiline strings, inline tables) can never produce a broken config or
@@ -831,7 +776,7 @@ async function writeCodex(snapshot: CodexSnapshot, roots: AgentRoots): Promise<v
   let parsed: TomlTable;
 
   try {
-    parsed = parseToml(withoutTomlBom(source));
+    parsed = parseCodex(source);
   } catch {
     throw unsafe;
   }
@@ -842,7 +787,12 @@ async function writeCodex(snapshot: CodexSnapshot, roots: AgentRoots): Promise<v
 
   const providers = TomlTableSchema.safeParse(parsed.model_providers).data ?? {};
 
-  if (parsed.model !== snapshot.model || parsed.model_provider !== snapshot.model_provider || !equal(providers.teamai, wantedProvider)) {
+  if (
+    parsed.model !== snapshot.model
+    || parsed.model_provider !== snapshot.model_provider
+    || parsed.model_catalog_json !== snapshot.model_catalog_json
+    || !equal(providers.teamai, wantedProvider)
+  ) {
     throw unsafe;
   }
 
@@ -1118,6 +1068,19 @@ function reconcileBuddyAllowed(availableModels: string[] | undefined, allowed: R
   }
 
   return next;
+}
+
+/** The delivered Codex provider is teamai's when its container hash is the one delivery recorded. */
+async function localAgentOwnsCodexProvider(provider: TomlTable): Promise<boolean> {
+  const containerHash = codexContainerHash(provider);
+
+  if (containerHash === undefined) return false;
+  const manifest = await jsonObject(path.join(getUserHome(), '.teamai', 'local-agent', 'model-manifest.json'));
+  const delivered = manifest.deliveredModels;
+
+  if (!isJsonObject(delivered) || !isJsonObject(delivered.codex) || !isJsonObject(delivered.codex.files)) return false;
+
+  return Object.values(delivered.codex.files).some((file) => isJsonObject(file) && file.containerHash === containerHash);
 }
 
 async function localAgentOwnsBuddyEntry(agent: BuddyAgent, id: string, entry: JsonValue): Promise<boolean> {
@@ -1431,15 +1394,19 @@ async function recoverPending(manifest: ModelSwitchManifest, agent: ModelAgent, 
   const after = await currentSnapshot(agent, roots, state.lastWritten);
 
   if (pending.kind === 'switch') {
+    const beforeRef = (agent === 'pi' || agent === 'omp') && isJsonObject(pending.before) && piKeyOf(pending.before) === null
+      ? pending.prior?.lastWritten
+      : pending.before;
+
     if (sameManaged(agent, after, state.lastWritten)) {
       delete state.pending;
-    } else if (sameManaged(agent, await currentSnapshot(agent, roots, pending.before), pending.before)) {
+    } else if (sameManaged(agent, await currentSnapshot(agent, roots, beforeRef), pending.before)) {
       if (pending.prior) manifest.agents[agent] = pending.prior;
       else delete manifest.agents[agent];
     } else return false;
   } else if (sameManaged(agent, after, state.lastWritten)) {
     delete state.pending;
-  } else if (sameManaged(agent, await currentSnapshot(agent, roots, state.previous), state.previous)) {
+  } else if (sameManaged(agent, agent === 'pi' || agent === 'omp' ? after : await currentSnapshot(agent, roots, state.previous), state.previous)) {
     delete manifest.agents[agent];
   } else return false;
   await saveManifest(manifest);
@@ -1447,16 +1414,21 @@ async function recoverPending(manifest: ModelSwitchManifest, agent: ModelAgent, 
   return true;
 }
 
-async function firstSwitchCollision(agent: ModelAgent, roots: AgentRoots, profile: ResolvedModelProfile): Promise<string | undefined> {
+async function firstSwitchCollision(agent: ModelAgent, roots: AgentRoots): Promise<string | undefined> {
   if (agent === 'codex') {
     const source = (await readOptionalFile(codexSettingsPath(roots))) ?? '';
-    const providers = parseCodex(source).model_providers;
+    const parsed = parseCodex(source);
+    const providers = parsed.model_providers;
     const table = TomlTableSchema.safeParse(providers);
+    const inline = hasInlineModelProviders(source);
+    const teamai = table.success ? table.data.teamai : undefined;
+    const teamaiTable = teamaiProviderTable(parsed);
+    const delivered = teamaiTable !== undefined && await localAgentOwnsCodexProvider(teamaiTable);
 
-    const taken = providers !== undefined && (!table.success
-      || Object.prototype.hasOwnProperty.call(table.data, 'teamai')
+    const taken = providers !== undefined && !delivered && (!table.success
+      || teamai !== undefined
       // An inline `model_providers = {...}` table cannot be extended.
-      || /^\s*(?:model_providers|"model_providers"|'model_providers')\s*=\s*\{/m.test(source));
+      || inline);
 
     return taken ? 'codex already has a user-owned provider named teamai' : undefined;
   }
@@ -1468,17 +1440,17 @@ async function firstSwitchCollision(agent: ModelAgent, roots: AgentRoots, profil
     return taken ? `opencode already has a user-owned provider named ${taken}` : undefined;
   }
 
-  if (agent === 'pi' || agent === 'omp') {
-    // The provider key is the profile ref, so a member who already has a
-    // provider under that ref is refused rather than silently overwritten.
-    const id = piProviderKey(profile);
-    const doc = await piDoc(agent);
-    const providers = isJsonObject(doc.providers) ? doc.providers : {};
-
-    return providers[id] !== undefined ? `${agent} already has a user-owned provider named ${id}` : undefined;
-  }
-
   return undefined;
+}
+
+async function piCollision(agent: 'pi' | 'omp', profile: ResolvedModelProfile, state: AgentState | undefined): Promise<string | undefined> {
+  const id = piProviderKey(profile);
+
+  if (state && piKeyOf(state.lastWritten) === id) return undefined;
+  const doc = await piDoc(agent);
+  const providers = isJsonObject(doc.providers) ? doc.providers : {};
+
+  return providers[id] !== undefined ? `${agent} already has a user-owned provider named ${id}` : undefined;
 }
 
 async function buddyCollision(agent: BuddyAgent, desired: BuddySnapshot, state: AgentState | undefined): Promise<string | undefined> {
@@ -1607,7 +1579,7 @@ async function switchModelProfileUnlocked(
         warning = "Shells started before this switch lack teamai's agy function, which hands agy the profile's key and endpoint: open a new shell before running agy, or agy refuses to start with modelProvider set";
       }
 
-      const current = await currentSnapshot(agent, roots, state ? state.lastWritten : desired);
+      const current = await currentSnapshot(agent, roots, state ? state.lastWritten : agent === 'pi' || agent === 'omp' ? undefined : desired);
 
       if (state && !sameManaged(agent, current, state.lastWritten)) {
         results.push({ agent, status: 'skipped', message: `${agent} model settings changed outside TeamAI; leaving them untouched` });
@@ -1670,7 +1642,9 @@ async function switchModelProfileUnlocked(
 
       const collision = agent === 'codebuddy' || agent === 'workbuddy'
         ? await buddyCollision(agent, buddySnapshotOf(agent, desired), state)
-        : state ? undefined : await firstSwitchCollision(agent, roots, profile);
+        : agent === 'pi' || agent === 'omp'
+          ? await piCollision(agent, profile, state)
+          : state ? undefined : await firstSwitchCollision(agent, roots);
 
       if (collision) {
         results.push({ agent, status: 'skipped', message: collision });

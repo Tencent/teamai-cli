@@ -157,9 +157,15 @@ describe('reconcileHooks — team (B) hooks', () => {
 
     it('is idempotent with team hooks present', async () => {
       await reconcileHooks(SETTINGS, 'claude', [teamDef()], { manifestPath: MANIFEST });
+      const team = claudeHooks().PostToolUse.filter((entry) => entry.description?.includes('block-secret'));
+      expect(team).toHaveLength(1);
+      // The other-host skip quotes the team command so Grok can match it. One
+      // entry therefore contains that command twice; a second reconcile adds no entry.
+      expect(team[0].hooks[0].command.split(teamDef().command)).toHaveLength(3);
       const first = JSON.stringify(mockFiles[SETTINGS]);
       await reconcileHooks(SETTINGS, 'claude', [teamDef()], { manifestPath: MANIFEST });
       expect(JSON.stringify(mockFiles[SETTINGS])).toBe(first);
+      expect(claudeHooks().PostToolUse.filter((entry) => entry.description?.includes('block-secret'))).toHaveLength(1);
     });
   });
 

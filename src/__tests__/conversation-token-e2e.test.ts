@@ -31,6 +31,10 @@ let tmpDir: string;
 let originalHome: string;
 
 beforeEach(() => {
+  // The transcript fixture and its requestDaily keys are dated 2026-09-01/02.
+  // Keep them inside the request log's 90-day retention whatever the real date is.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-09-02T01:00:00.000Z'));
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-ct-e2e-'));
   originalHome = process.env.HOME ?? '';
   process.env.HOME = tmpDir;
@@ -55,6 +59,7 @@ beforeEach(() => {
 
 afterEach(() => {
   process.env.HOME = originalHome;
+  vi.useRealTimers();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

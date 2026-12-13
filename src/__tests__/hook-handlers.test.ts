@@ -1176,7 +1176,7 @@ describe('hook-handlers registry', () => {
   // slow/unreachable HTTP endpoint makes CodeBuddy abort the hook with
   // "Hook timed out after 10000ms" (error 3003) on every prompt — breaking the
   // IDE for anyone who installed `teamai init --http`.
-  it('foreground local-agent-sync timeouts are unified under 5s', () => {
+  it('foreground local-agent-sync timeouts stay under the host hook cap', () => {
     const registry = buildHandlerRegistry();
     const promptSubmit = registry.find(
       (r) => r.event === 'prompt-submit' && r.matcher === '*' && r.handler.name === 'local-agent-sync',
@@ -1184,11 +1184,13 @@ describe('hook-handlers registry', () => {
     const sessionStart = registry.find(
       (r) => r.event === 'session-start' && r.matcher === '*' && r.handler.name === 'local-agent-sync',
     );
-    // Kept < 5s (and unified) so a slow/unreachable HTTP endpoint never blocks the
-    // IDE long enough to trip CodeBuddy's per-event hook cap (error 3003).
+    // Prompt-submit stays < 5s so a slow endpoint never blocks the IDE long enough
+    // to trip CodeBuddy's per-event hook cap (error 3003). Session-start installs
+    // the current workspace inline, so it may run longer, still under the host's
+    // ~10s kill and under the 9s process hard exit.
     expect(promptSubmit!.timeoutMs).toBeLessThan(5_000);
-    expect(sessionStart!.timeoutMs).toBeLessThan(5_000);
-    expect(promptSubmit!.timeoutMs).toBe(sessionStart!.timeoutMs);
+    expect(sessionStart!.timeoutMs).toBeGreaterThan(promptSubmit!.timeoutMs!);
+    expect(sessionStart!.timeoutMs).toBeLessThan(9_000);
   });
 
   it('post-tool-use Bash/Grep/WebSearch/WebFetch have no registered handlers', () => {
@@ -1221,11 +1223,14 @@ describe('hook-handlers registry', () => {
   // unified at <5s — so a slow/unreachable endpoint can never trip the host
   // timeout on any event. Background (detached) handlers are not awaited by the
   // host, so they may keep longer budgets. Git's own events (git-hook.ts) run
-  // under git, which has no hook timeout.
+  // under git, which has no hook timeout. Session-start local-agent installs the
+  // current workspace inline, so it keeps its own longer budget, bounded by the
+  // assertion above.
   it('every foreground handler timeout is under 5s', () => {
     const registry = buildHandlerRegistry();
     const gitEvents: readonly string[] = GIT_HOOK_EVENTS;
-    const foreground = registry.filter((r) => r.background !== true && !gitEvents.includes(r.event));
+    const foreground = registry.filter((r) => r.background !== true && !gitEvents.includes(r.event)
+      && !(r.event === 'session-start' && r.handler.name === 'local-agent-sync'));
     expect(foreground.length).toBeGreaterThan(0);
     for (const reg of foreground) {
       expect(reg.timeoutMs).toBeLessThan(5_000);

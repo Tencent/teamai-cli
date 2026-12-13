@@ -100,6 +100,7 @@ beforeEach(() => {
     ['.cursor', 'projects'],
     ['.local', 'share', 'opencode'],
     ['.workbuddy', 'projects'],
+    ['.workbuddypro', 'projects'],
   ]) {
     fs.mkdirSync(path.join(mocks.home, ...dir), { recursive: true });
   }
@@ -206,7 +207,7 @@ describe('AgentSession.find', () => {
 
   // These stores keep a session under its id alone, so `readSession` falls back to the id across
   // the platform. Every other platform reads only the workspace given.
-  const READ_BY_ID_ANYWHERE = new Set(['codebuddy-ide', 'cursor', 'opencode', 'workbuddy']);
+  const READ_BY_ID_ANYWHERE = new Set(['codebuddy-ide', 'cursor', 'opencode', 'workbuddy', 'workbuddypro']);
 
   it.each(WRITABLE.filter((platform) => READ_BY_ID_ANYWHERE.has(platform)))('%s: a session outside the workspace given is found by its id', async (platform) => {
     const sessionId = await plant(platform, workspace('ws-a'), 'in a');

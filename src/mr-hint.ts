@@ -6,13 +6,12 @@ import path from 'node:path';
 import { z } from 'zod';
 
 import { getTGitToken, tgitFetch } from './providers/tgit/rest-auth.js';
-import { getGitHubToken } from './providers/github/gh-cli.js';
+import { githubApiUrlFor, githubTokenFor } from './providers/github/api-url.js';
 import { log } from '@teamai/shared/log';
 import { lenientList, JsonObjectSchema } from '@teamai/shared/json';
-import { getUserHome } from '@teamai/shared/home';
 import { getRemoteUrl } from './utils/git.js';
 import { readJson, writeJsonAtomic } from './utils/fs.js';
-import { type LocalConfig } from './types.js';
+import { getSessionStateDir, type LocalConfig } from './types.js';
 import type { SessionRun } from './launch-context.js';
 import { WorkflowOffers, type Proposal } from './workflow-offers.js';
 import type { OutputSchema } from './workflow/types.js';
@@ -95,12 +94,7 @@ function repoSlug(owner: string, repo: string): string {
  * Build cache file path: ~/.teamai/sessions/mr-hint-<slug>.json
  */
 function getCachePath(owner: string, repo: string): string {
-  return path.join(
-    getUserHome(),
-    '.teamai',
-    'sessions',
-    `mr-hint-${repoSlug(owner, repo)}.json`,
-  );
+  return path.join(getSessionStateDir(), `mr-hint-${repoSlug(owner, repo)}.json`);
 }
 
 /**
@@ -309,11 +303,11 @@ async function listGitHubMergedMRsViaREST(
   repo: string,
   { since, limit }: MergedSince,
 ): Promise<MRSummary[]> {
-  const token = getGitHubToken();
+  const token = githubTokenFor('github.com');
   const baseHeaders = { 'User-Agent': 'teamai-cli', Accept: 'application/vnd.github+json' };
   const headers = token ? { ...baseHeaders, Authorization: `Bearer ${token}` } : baseHeaders;
 
-  const url = `https://api.github.com/repos/${owner}/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=${limit}`;
+  const url = `${githubApiUrlFor('github.com')}/repos/${owner}/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=${limit}`;
 
   try {
     const resp = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
@@ -599,7 +593,7 @@ export async function computeMrHintOutput(
 
 /** Where the hint a session start found waits for the session's next prompt, as hook-fast-path.ts names it too. */
 function pendingPath(sessionId: string): string {
-  return path.join(getUserHome(), '.teamai', 'sessions', `${sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')}.mr-hint.pending.json`);
+  return path.join(getSessionStateDir(), `${sessionId.replace(/[^a-zA-Z0-9._-]/g, '_')}.mr-hint.pending.json`);
 }
 
 /**
