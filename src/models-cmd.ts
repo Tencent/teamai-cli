@@ -264,6 +264,8 @@ interface ApiKeyOptions {
 }
 
 async function apiKeyFromOptions(options: ApiKeyOptions): Promise<StoredModelInput | undefined> {
+  if (options.fromEnv !== undefined && options.apiKeyStdin) throw new Error('Choose either --from-env or --api-key-stdin, not both.');
+
   if (options.fromEnv) return { env: options.fromEnv };
 
   if (options.apiKeyStdin) return { value: await readSecretStdin() };
