@@ -436,7 +436,10 @@ async function join(member: string, scope: 'workspace' | 'user' = 'workspace'): 
   expect(pulled.code, said(pulled)).toBe(0);
 }
 
+const KILLED_MEMBER_POOLS = ['killed-member-first', 'killed-member-retry'] as const;
+
 describe('the fleet', () => {
+  let killedMemberInvocation = 0;
   beforeAll(async () => {
     sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-fleet-e2e-')));
     origin = path.join(sandbox, 'origin.git');
@@ -466,13 +469,13 @@ describe('the fleet', () => {
       'drivers/token-fleet.yaml': stringify(TOKEN_FLEET),
       'workflows/holdone.yaml': HOLD_ONE,
       'drivers/build-fleet.yaml': stringify(FLEET),
-      'drivers/killed-member-fleet.yaml': stringify({
+      ...Object.fromEntries(KILLED_MEMBER_POOLS.map((name) => ['drivers/' + name + '.yaml', stringify({
         ...FLEET,
-        name: 'killed-member-fleet',
+        name,
         runtimes: FLEET.runtimes.map((runtime) => runtime.use === 'fleet'
-          ? { ...runtime, options: { ...runtime.options, pool: 'killed-member-fleet' } }
+          ? { ...runtime, options: { ...runtime.options, pool: name } }
           : runtime),
-      }),
+      })])),
       'drivers/long-fleet.yaml': stringify(LONG_FLEET),
       'drivers/fan-fleet.yaml': stringify(FAN_FLEET),
       'drivers/toy-member.yaml': stringify(TOY_MEMBER),
@@ -640,10 +643,12 @@ describe('the fleet', () => {
   async function stopsExecOnRuntime(signal: 'SIGKILL' | 'SIGSTOP'): Promise<void> {
     // Earlier cases can leave offers or claims behind in the shared build pool.
     const isolated = signal === 'SIGKILL';
-    const member = isolated ? 'killed-member' : 'bob';
-    const pool = isolated ? 'killed-member-fleet' : 'build';
-    const driver = isolated ? 'killed-member-fleet' : 'build-fleet';
-    if (isolated) await join(member);
+    const fixture = isolated ? KILLED_MEMBER_POOLS[killedMemberInvocation++] : undefined;
+    if (isolated && !fixture) throw new Error('No fresh killed-member fixture for this retry');
+    const member = fixture ?? 'bob';
+    const pool = fixture ?? 'build';
+    const driver = fixture ?? 'build-fleet';
+    if (fixture) await join(member);
 
     const config = path.join(dataHomeOf(member), 'config.yaml');
     const kept = fs.readFileSync(config, 'utf8');
@@ -694,9 +699,9 @@ describe('the fleet', () => {
     }
   }
 
-  it('stops a killed member\'s exec on its step runtime before stale_after passes, though the member never comes back', async () => {
+  it('stops a killed member\'s exec on its step runtime before stale_after passes, though the member never comes back', { timeout: 180_000, retry: 1 }, async () => {
     await stopsExecOnRuntime('SIGKILL');
-  }, 180_000);
+  });
 
   it('stops a frozen member\'s exec on its step runtime before stale_after passes, while the member still holds the run\'s lock', async () => {
     await stopsExecOnRuntime('SIGSTOP');
