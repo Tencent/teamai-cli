@@ -312,9 +312,10 @@ async function until(check: () => boolean, ms: number): Promise<boolean> {
 async function waitOn(check: () => boolean, ms: number, pid: () => number, running: Promise<RunResult>): Promise<void> {
   if (await until(check, ms)) return;
 
-  signalPid(pid(), 'SIGTERM');
+  const timedOutPid = pid();
+  const result = signalPid(timedOutPid, 'SIGTERM');
 
-  expect.fail(said(await running));
+  expect.fail(`Condition not met within ${ms}ms (pid ${timedOutPid}, SIGTERM: ${result})\n${said(await running)}`);
 }
 
 /** The processes, by pid, whose working directory is inside `dir`: what a member or the command of its step left running. */
@@ -372,7 +373,7 @@ async function stopMembers(): Promise<void> {
 /** Fails the test that left a process running in the sandbox, once it stopped them so they do not outlive the suite. */
 async function expectNothingLeft(): Promise<void> {
   const left = processesIn(sandbox).filter((pid) => pid !== process.pid);
-  const commands = left.map((pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
+  const commands = left.map((pid) => spawnSync('ps', ['-o', 'pid=,ppid=,pgid=,stat=,etime=,command=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
 
   for (const pid of left) {
     signalPid(pid, 'SIGKILL');
