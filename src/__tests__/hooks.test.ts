@@ -830,4 +830,18 @@ describe('hooks — a member hook that only mentions a teamai command (#2444)', 
     await removeHooks('/test/settings.json', tool);
     expect(commands()).toEqual([guard]);
   });
+
+  it.each(['claude', 'codex'])('%s: a longer subcommand token is not a teamai invocation', async (tool) => {
+    const longer = 'teamai pull-preview';
+    const entry = (command: string) => ({ matcher: '*', hooks: [{ type: 'command', command }] });
+    mockFiles['/test/settings.json'] = { hooks: { SessionStart: [entry(longer), entry('teamai pull --silent')] } };
+    const commands = () => extractCommands((mockFiles['/test/settings.json'] as { hooks: Record<string, unknown[]> }).hooks);
+
+    await injectHooks('/test/settings.json', tool);
+    expect(commands()).toContain(longer);
+    expect(commands()).not.toContain('teamai pull --silent');
+
+    await removeHooks('/test/settings.json', tool);
+    expect(commands()).toEqual([longer]);
+  });
 });

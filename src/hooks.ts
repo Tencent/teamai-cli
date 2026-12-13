@@ -346,9 +346,10 @@ export function reportCodexTrust(trust: CodexTrust | undefined, mode: 'all' | 'p
  * A built-in or legacy teamai command: one that itself runs a teamai subcommand
  * teamai writes, either bare (optionally after `PATH="…"`) or as the start of a
  * `bash -lc "…"` / `cmd.exe /c "…"` payload. Text that only names such a command,
- * as in an error message, is not an invocation.
+ * as in an error message, is not an invocation. The subcommand must be a whole
+ * token, so `teamai pull-preview` is not `teamai pull`.
  */
-const TEAMAI_INVOCATION_RE = /^\s*(?:(?:& )?(?:"[^"]+"|bash|sh|cmd(?:\.exe)?(?: \/[ds])*) (?:-lc|-c|\/c) ["'])?(?:PATH="[^"]*" )?(?:[^\s"';|&]*\/)?teamai (?:pull|update|track|dashboard|contribute-check|auto-recall|todowrite-hint|mr-hint|hook-dispatch)/;
+const TEAMAI_INVOCATION_RE = /^\s*(?:(?:& )?(?:"[^"]+"|bash|sh|cmd(?:\.exe)?(?: \/[ds])*) (?:-lc|-c|\/c) ["'])?(?:PATH="[^"]*" )?(?:[^\s"';|&]*\/)?teamai (?:pull|update|track(?:-slash)?|dashboard(?:-report)?|contribute-check|auto-recall|todowrite-hint|mr-hint|hook-dispatch)(?![^\s"';|&)<>])/;
 
 /**
  * Whether `command` is one of the built-in or legacy teamai hook commands.
