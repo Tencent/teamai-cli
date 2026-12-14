@@ -870,6 +870,77 @@ describe('local-agent: buildReportPayload disk scan', () => {
     expect(payload.user_level.rules.map((r) => r.slug)).toEqual(['my-rule']);
   });
 
+  it('reports enterprise skills using the manifest slug and version when SKILL.md differs or omits version', async () => {
+    await setupConfig();
+    const manifestDir = path.join(tmpDir, '.teamai', 'local-agent');
+    await fse.writeJson(path.join(manifestDir, 'manifest.json'), {
+      scopes: {
+        user: {
+          skills: {
+            'admin-distributed-skill-1796877849': {
+              slug: 'admin-distributed-skill-1796877849',
+              version: '2.0.0',
+              display_name: 'Admin Distributed Skill',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+            'skill-creator': {
+              slug: 'skill-creator',
+              version: '1.0.0',
+              display_name: 'skill-creator',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+            'server-slug-xyz': {
+              slug: 'server-slug-xyz',
+              version: '3.1.0',
+              display_name: 'my-real-skill-name',
+              dir_name: 'my-real-skill-name',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+          },
+          rules: {},
+          claudemd: {},
+        },
+      },
+    });
+    // Unsafe SKILL.md name kept the server slug as dir; SKILL.md has no version.
+    await writeSkill(tmpDir, 'codebuddy', 'admin-distributed-skill-1796877849', 'Admin Distributed Skill');
+    // Same slug and name, but SKILL.md omits version.
+    await writeSkill(tmpDir, 'codebuddy', 'skill-creator', 'skill-creator');
+    // Renamed dir_name from SKILL.md name, different from server slug.
+    await writeSkill(tmpDir, 'codebuddy', 'my-real-skill-name', 'my-real-skill-name');
+
+    const { buildReportPayload, loadLocalAgentConfig } = await import('../local-agent.js');
+    const config = await loadLocalAgentConfig();
+    const payload = await buildReportPayload(config!, { tool: 'codebuddy' });
+
+    expect(payload.user_level.skills).toEqual([
+      {
+        slug: 'admin-distributed-skill-1796877849',
+        version: '2.0.0',
+        display_name: 'Admin Distributed Skill',
+        source: 'enterprise',
+      },
+      {
+        slug: 'server-slug-xyz',
+        version: '3.1.0',
+        display_name: 'my-real-skill-name',
+        source: 'enterprise',
+      },
+      {
+        slug: 'skill-creator',
+        version: '1.0.0',
+        display_name: 'skill-creator',
+        source: 'enterprise',
+      },
+    ]);
+  });
+
   it('scans user-level resources from COPILOT_HOME for copilot, not from HOME/.github', async () => {
     await setupConfig();
     const manifestDir = path.join(tmpDir, '.teamai', 'local-agent');

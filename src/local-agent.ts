@@ -2717,22 +2717,13 @@ interface ReportedRule extends ReportedResource {
 }
 
 /**
- * Resolve a resource's source by looking it up in the local-agent manifest:
- * slugs recorded there were installed via HTTP distribution (`enterprise`);
- * everything else present only on disk is treated as `local`.
- */
-function resolveSource(slug: string, manifestSlugs: Set<string>): string {
-  return manifestSlugs.has(slug) ? 'enterprise' : 'local';
-}
-
-/**
- * Scan a tool's on-disk skills directory. Each sub-directory containing a
- * SKILL.md is one installed skill; slug/version/display_name come from its
- * front-matter (falling back to the directory name).
+ * Scan a tool's on-disk skills directory. Enterprise skills matched by on-disk
+ * directory name keep the manifest's server slug and version so report matches
+ * sync's catalog; local skills fall back to SKILL.md front-matter and dir name.
  */
 async function scanSkillsFromDisk(
   skillsDir: string,
-  manifestSlugs: Set<string>,
+  manifestSkillsByDir: Map<string, { slug: string; entry: ManifestResource }>,
   workspaceOnly = false,
 ): Promise<ReportedResource[]> {
   if (!(await pathExists(skillsDir))) return [];
@@ -2752,14 +2743,21 @@ async function scanSkillsFromDisk(
     if (!exists) continue;
     const fm = await readFrontmatter(skillMd);
     const displayName = fm.name || dir;
-    const slug = workspaceOnly ? dir : displayName;
-    const version = fm.version != null ? String(fm.version) : undefined;
-    results.push({
-      slug,
-      version,
-      display_name: displayName,
-      source: resolveSource(slug, manifestSlugs),
-    });
+    const diskVersion = fm.version != null ? String(fm.version) : undefined;
+    const owned = manifestSkillsByDir.get(dir);
+    results.push(owned
+      ? {
+          slug: owned.slug,
+          version: owned.entry.version ?? diskVersion,
+          display_name: displayName,
+          source: 'enterprise',
+        }
+      : {
+          slug: workspaceOnly ? dir : displayName,
+          version: diskVersion,
+          display_name: displayName,
+          source: 'local',
+        });
   }
 
   return results.sort((a, b) => a.slug.localeCompare(b.slug));
@@ -2800,22 +2798,28 @@ async function scanRulesFromDisk(rulesDir: string): Promise<ReportedRule[]> {
   return results.sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
-/** Collect every skill slug recorded across all manifest scopes, dir_name included.
- * scanSkillsFromDisk uses the SKILL.md name as the reported slug, so the
- * on-disk dir_name also has to resolve as 'enterprise' when it differs.
- */
-function collectManifestSkillSlugs(manifest: LocalAgentManifest): Set<string> {
-  const skills = new Set<string>();
+/** Index manifest skill entries for one scope and tool by their on-disk directory name. */
+function collectManifestSkillsByDir(
+  manifest: LocalAgentManifest,
+  scope: LocalAgentScope,
+  workspacePath: string | undefined,
+  tool: string,
+): Map<string, { slug: string; entry: ManifestResource }> {
+  const byDir = new Map<string, { slug: string; entry: ManifestResource }>();
 
-  for (const scope of Object.values(manifest.scopes)) {
-    for (const [slug, entry] of Object.entries(scope.skills ?? {})) {
-      skills.add(slug);
+  for (const manifestScope of reportManifestScopes(manifest, scope, workspacePath)) {
+    for (const [slug, entry] of Object.entries(manifestScope.skills ?? {})) {
+      if (!manifestEntryReachesTool(entry, tool)) continue;
+      const dirName = entry.dir_name ?? slug;
+      const existing = byDir.get(dirName);
 
-      if (entry.dir_name) skills.add(entry.dir_name);
+      if (!existing || (entry.installed_at ?? '') > (existing.entry.installed_at ?? '')) {
+        byDir.set(dirName, { slug, entry });
+      }
     }
   }
 
-  return skills;
+  return byDir;
 }
 
 /** The manifest scopes whose entries own a report scope; `instance` is the pre-2 user key. */
@@ -3877,7 +3881,6 @@ export async function buildReportPayload(
   // there are `enterprise`, the rest `local`.
   const tool = context.tool ?? 'workbuddy';
   const teamConfig = createLocalAgentTeamConfig(config.endpoint);
-  const manifestSkillSlugs = collectManifestSkillSlugs(manifest);
 
   // Resolve paths through the same user-scope seam the installers use: tools
   // that relocate their user customization root (copilot via $COPILOT_HOME) or
@@ -3902,7 +3905,8 @@ export async function buildReportPayload(
         ? path.join(workspacePath, '.agents', 'skills')
         : ownOf(await locate(tool, 'skills', install))?.path ?? null;
 
-    const skills = skillsDir === null ? [] : await scanSkillsFromDisk(skillsDir, manifestSkillSlugs, hermesA2aWorkspace);
+    const manifestSkillsByDir = collectManifestSkillsByDir(manifest, scope, workspacePath, tool);
+    const skills = skillsDir === null ? [] : await scanSkillsFromDisk(skillsDir, manifestSkillsByDir, hermesA2aWorkspace);
     const rulesDir = ownOf(await locate(tool, 'rules', install));
     const diskRules = rulesDir?.kind === 'dir' ? await scanRulesFromDisk(rulesDir.path) : [];
 
