@@ -2217,6 +2217,7 @@ export async function runPluginReconcileWorker(): Promise<void> {
 
       const deps = buildReconcileDeps(tag);
       const legacy = (slug: string) => !slug.startsWith(A2A_PLUGIN_PREFIX);
+
       const results = await reconcilePlugins(resolved.filter((p) => legacy(p.slug)), {
         ...deps,
         readPlugins: async () => Object.fromEntries(Object.entries(await readPluginState()).filter(([slug]) => legacy(slug))),
@@ -3976,6 +3977,7 @@ export async function buildReportPayload(
   const currentTool = normalizeAgentType(tool);
   const hookPath = await resolveAgentWorkspacePath(config, tool, context.cwd);
   const currentPath = a2aDefaultWorkspace ?? hookPath;
+
   const targetPaths = new Set(a2aDefaultWorkspace !== undefined
     ? selectToolWorkspaces(config, currentPath, currentTool)
     : (await selectEnrolledToolWorkspaces(config, context, hookPath)).paths);
