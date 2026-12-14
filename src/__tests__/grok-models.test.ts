@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { grokBackend, grokModelOf, isGrokModelKey, readGrokConfig, setGrokDefault, spliceGrokModel } from '../grok-models.js';
+import { grokBackend, grokModelOf, isGrokModelKey, modelNeedsResponsesWire, readGrokConfig, setGrokDefault, spliceGrokModel } from '../grok-models.js';
 
 const team = grokModelOf({
   provider: 'openai',
@@ -20,6 +20,16 @@ describe('grok model delivery', () => {
     expect(grokBackend('anthropic')).toBe('messages');
     expect(grokBackend('openai-responses')).toBe('responses');
     expect(grokBackend('openai')).toBe('chat_completions');
+  });
+
+  it('uses the catalog protocol, and Responses for a reasoning model that rejects tools on Chat Completions', () => {
+    expect(grokBackend('自定义模型', { model_id: 'custom/claude', model_type: 'anthropic-messages' })).toBe('messages');
+    expect(grokBackend('openai', { model_id: 'gpt-4o', model_type: 'openai-responses' })).toBe('responses');
+    expect(grokBackend('自定义模型', { model_id: 'custom/gpt-6.1-sol', model_type: 'openai-completions' })).toBe('responses');
+    expect(grokBackend('openai', { model_id: 'gpt-4o', model_type: 'openai-completions' })).toBe('chat_completions');
+    expect(modelNeedsResponsesWire('custom/gpt-6.1-sol')).toBe(true);
+    expect(modelNeedsResponsesWire('o3-mini')).toBe(true);
+    expect(modelNeedsResponsesWire('gpt-4o')).toBe(false);
   });
 
   it('writes a model table into config.toml and reads the same fields back', () => {

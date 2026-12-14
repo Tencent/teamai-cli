@@ -461,6 +461,8 @@ export interface DeliveredModel {
   max_tokens?: number;
   context_window?: number;
   input_types?: string[];
+  /** Catalog protocol. Absent on commands from an older control plane. */
+  model_type?: 'openai-completions' | 'openai-responses' | 'anthropic-messages';
 }
 
 interface BuddyModelManifest {
@@ -5256,6 +5258,17 @@ function optionalPositiveInteger(value: JsonValue | undefined, field: 'max_token
   return normalized.data;
 }
 
+function deliveredModelType(value: JsonValue | undefined): DeliveredModel['model_type'] {
+  const text = z.string().trim().safeParse(value);
+
+  if (!text.success) return undefined;
+  const type = text.data.toLowerCase();
+
+  if (type === 'openai-completions' || type === 'openai-responses' || type === 'anthropic-messages') return type;
+
+  return undefined;
+}
+
 /** The models an `apply_model_config` command delivers, and whether they are the full set (`{ models: [...] }`) or one model. */
 interface DeliveredModels {
   models: DeliveredModel[];
@@ -5302,6 +5315,9 @@ function parseDeliveredModels(raw: string | undefined): DeliveredModels {
       max_tokens: optionalPositiveInteger(input.max_tokens, 'max_tokens'),
       context_window: optionalPositiveInteger(input.context_window, 'context_window'),
     };
+    const modelType = deliveredModelType(input.model_type);
+
+    if (modelType !== undefined) model.model_type = modelType;
 
     if (input.input_types !== undefined) {
       model.input_types = z.array(z.string()).parse(input.input_types);
