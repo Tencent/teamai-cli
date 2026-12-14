@@ -519,7 +519,6 @@ describe('the fleet', () => {
 
   it('runs a step on a member while the owner runs what needs nothing of it, and collects it once the owner comes back', async () => {
     let alicePid = 0;
-    // Not the first run offered on origin: the test before this one leaves its run's attempt there.
     const before = new Set(offeredRuns());
     const fresh = (): string | undefined => offeredRuns().find((name) => !before.has(name));
     const started = teamai('alice', ['workflow', 'start', 'split', '--driver', 'build-fleet'], (pid) => { alicePid = pid; });
