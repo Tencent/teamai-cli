@@ -12,34 +12,10 @@ know Git** — never explain branches, commits or clones.
 
 ## Before anything
 
-Installing Node, `npm install -g teamai-cli`, and the first session-start all write outside this checkout and need the network. **Run them with escalated permissions, outside the sandbox.** The sandbox blocks those writes: hooks may be installed, but report/sync and plugin install do not happen. On Cursor, grant this run permission outside the sandbox. On Codex, approve the escalated / outside-sandbox execution when asked. Later session-start hooks that the host launches itself do not need you to escalate again.
-
-### Node.js 20+
-
 ```bash
-node --version
+node --version      # must be >= 20
+teamai --version    # install once with: npm install -g teamai-cli
 ```
-
-The major version must be 20 or newer. If `node` is missing or the major version is below 20, install Node.js 20+ yourself. Prefer a version manager already on the machine, in this order: nvm, fnm, volta. If none of those is installed, use the official Node.js install (https://nodejs.org, version 20 or newer). Do not tell the user to install Node and wait.
-
-### Install teamai
-
-```bash
-npm install -g teamai-cli
-teamai --version
-```
-
-Do not continue until `teamai --version` prints a version.
-
-### First session-start
-
-Run this once in the workspace you are setting up, outside the sandbox. Replace `<tool>` with this session's tool name (`cursor`, `codex`, `claude`, and so on) — the same name used as `--tool` when hooks are installed:
-
-```bash
-teamai hook-dispatch session-start --tool <tool>
-```
-
-This command needs the network and writes `~/.teamai`, which the sandbox blocks. A sandboxed run can install hooks without reporting, syncing, or installing plugins. Then continue with the flow below; team skills still arrive on a later session start or `teamai pull`, as that flow says.
 
 Then pick the flow. A user **setting up a new team** becomes its admin and creates
 the repo; a user **joining an existing team** needs a repo URL from their admin. A
