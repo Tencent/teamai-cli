@@ -21,14 +21,27 @@ here."* A member without a repo URL cannot continue; creating one would fork the
 team into a second, empty repo. (Setting up a brand-new team repo is the admin
 flow — see `{SKILL_DIR}/references/setup-admin.md` — not this one.)
 
-## Step 1 — Install and verify
+## Step 1 — Node, install, and the first session-start
+
+If this session already finished this step from the setup skill, skip it.
+
+Installing Node, `npm install -g teamai-cli`, and the session-start below all write outside this checkout and need the network. **Run them with escalated permissions, outside the sandbox.** The sandbox blocks those writes: hooks may be installed, but report/sync and plugin install do not happen. On Cursor, grant this run permission outside the sandbox. On Codex, approve the escalated / outside-sandbox execution when asked. Later session-start hooks that the host launches itself do not need you to escalate again.
+
+Check Node, and install it yourself when it is missing or older than 20. Prefer a version manager already on the machine, in this order: nvm, fnm, volta. If none of those is installed, use the official Node.js install (https://nodejs.org, version 20 or newer). Do not tell the user to install Node and wait.
 
 ```bash
+node --version          # major must be >= 20; install Node 20+ yourself when it is not
 npm install -g teamai-cli
 teamai --version
 ```
 
-If it fails, Node.js ≥ 20 is missing — have them install Node 20+ first.
+Do not continue until `teamai --version` prints a version. Then run session-start once, in this workspace, outside the sandbox. Replace `<tool>` with this session's tool name (`cursor`, `codex`, `claude`, and so on) — the same name used as `--tool` when hooks are installed:
+
+```bash
+teamai hook-dispatch session-start --tool <tool>
+```
+
+This command needs the network and writes `~/.teamai`, which the sandbox blocks. A sandboxed run can install hooks without reporting, syncing, or installing plugins. Continue with Step 2 after it finishes. Team skills still arrive on a later session start or `teamai pull`.
 
 ## Step 2 — Choose scope (ASK)
 
