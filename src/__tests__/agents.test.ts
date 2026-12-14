@@ -610,7 +610,7 @@ projects:
       expect(await fse.pathExists(path.join(repoPath, 'agents/fe/vr.md'))).toBe(false);
     });
 
-    it('removes the canonical source so the agent cannot republish itself', async () => {
+    it('removes the canonical source from the committing checkout so the agent cannot republish itself', async () => {
       const self = selfConfig();
       await fse.outputFile(path.join(repoPath, 'agents/fe/vr.yaml'), 'name: vr\ndescription: A\ninstructions: A.\n');
       await fse.outputFile(path.join(tmpDir, '.teamai/agents/vr.yaml'), 'name: vr\ndescription: A\ninstructions: A.\n');
@@ -620,9 +620,13 @@ projects:
 
       await handler.removeItem('fe/vr', teamConfig, self);
 
-      // A bare-stem tombstone cannot cover this without suppressing the same
-      // stem in every other namespace, because agents deploy flattened.
-      expect(await fse.pathExists(path.join(tmpDir, '.teamai/agents/vr.yaml'))).toBe(false);
+      // The checkout the removal commits from loses the agent; the member's own
+      // copy is not the review branch's to delete (#2517), and the scan does not
+      // republish it, without a bare-stem tombstone suppressing the same stem in
+      // every other namespace.
+      expect(await fse.pathExists(path.join(repoPath, 'agents/fe/vr.yaml'))).toBe(false);
+      expect(await fse.pathExists(path.join(tmpDir, '.teamai/agents/vr.yaml'))).toBe(true);
+      expect(await handler.scanLocalForPush(teamConfig, self)).toEqual([]);
     });
 
     it('skips a tombstoned namespaced canonical source when another namespace keeps the stem', async () => {
@@ -644,7 +648,7 @@ projects:
       expect(items.map((item) => [item.name, item.status, item.relativePath])).toEqual([['vr', 'new', 'agents/be/vr.yaml']]);
     });
 
-    it('removes canonical agent folders and bare-stem namespaced files from .teamai/agents', async () => {
+    it('removes canonical agent folders and bare-stem namespaced files from the committing checkout\'s agents', async () => {
       const self = selfConfig();
       await fse.outputFile(path.join(repoPath, 'agents/fe/reviewer/AGENT.md'), '---\nname: reviewer\ndescription: A\n---\nA.\n');
       await fse.outputFile(path.join(repoPath, 'agents/be/reviewer/AGENT.md'), '---\nname: reviewer\ndescription: B\n---\nB.\n');
@@ -655,12 +659,16 @@ projects:
 
       await handler.removeItem('fe/reviewer', teamConfig, self);
 
-      expect(await fse.pathExists(path.join(tmpDir, '.teamai/agents/fe/reviewer'))).toBe(false);
-      expect(await fse.pathExists(path.join(tmpDir, '.teamai/agents/be/reviewer/AGENT.md'))).toBe(true);
+      expect(await fse.pathExists(path.join(repoPath, 'agents/fe/reviewer'))).toBe(false);
+      expect(await fse.pathExists(path.join(repoPath, 'agents/be/reviewer/AGENT.md'))).toBe(true);
 
       await handler.removeItem('vr', teamConfig, self);
 
-      expect(await fse.pathExists(path.join(tmpDir, '.teamai/agents/fe/vr.yaml'))).toBe(false);
+      expect(await fse.pathExists(path.join(repoPath, 'agents/fe/vr.yaml'))).toBe(false);
+      // The member's copies stay until the merge is pulled (#2517); the tombstones keep the scan from republishing them.
+      expect(await fse.pathExists(path.join(tmpDir, '.teamai/agents/fe/reviewer/AGENT.md'))).toBe(true);
+      expect(await fse.pathExists(path.join(tmpDir, '.teamai/agents/fe/vr.yaml'))).toBe(true);
+      expect(await handler.scanLocalForPush(teamConfig, self)).toEqual([]);
     });
   });
 
