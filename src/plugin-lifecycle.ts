@@ -187,6 +187,7 @@ export async function reconcilePlugins(
 
         if (versionChanged || cmdChanged) {
           action = 'update';
+
           const reason = versionChanged
             ? `version ${e.version ?? '(unknown)'} -> ${d.version}`
             : 'command/launch-arg change';

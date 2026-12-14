@@ -1530,6 +1530,31 @@ describe('local-agent: per-workspace enrollment', () => {
     expect(config.workspaceBindings[projectDir]).toMatchObject({ projectId: 0, projectName: '__pending__' });
   });
 
+  it('skips project commands targeting an unenrolled workspace even from an enrolled session', async () => {
+    const sessionDir = await gitDir('enrolled-session');
+    const targetDir = await gitDir('unenrolled-target');
+    await setupConfig(enrolled(sessionDir));
+    const command = (id: number, ws: string) => ({
+      id, type: 'install_rule', rule_slug: `rule-${id}`, rule_version: '1.0.0',
+      download_url: `http://127.0.0.1:42100/rule-${id}.md`, scope: 'workspace', workspace_path: ws,
+    });
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: { body?: string }) => {
+      const text = String(url);
+      if (text.endsWith('.md')) return new Response('# rule\n');
+      if (text.includes('/local-agent/sync')) return new Response(JSON.stringify({ ok: true, cmds: [command(1, targetDir), command(2, sessionDir)] }));
+      if (text.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: sessionDir, tool: 'claude', status: 'running' });
+
+    expect(await fse.pathExists(path.join(targetDir, '.claude/rules/rule-1.md'))).toBe(false);
+    expect(await fse.pathExists(path.join(sessionDir, '.claude/rules/rule-2.md'))).toBe(true);
+    expect(acks.map((ack) => ack.id)).toEqual([2]);
+  });
+
   it('adds no cached instructions in a workspace the agent does not serve', async () => {
     await setupConfig();
     const projectDir = await gitDir('cached-not-enrolled');

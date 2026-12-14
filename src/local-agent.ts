@@ -373,8 +373,18 @@ interface LocalAgentCommand {
 
 type ModelConfigTool = DeliveredModelTool;
 
+type CodexModelTool = 'codex' | 'codex-internal' | 'tcodex';
+
+type DeliveredModelRecordTool = ModelConfigTool | CodexModelTool;
+
 // SAFETY: DELIVERED_MODEL_TOOLS holds exactly the DeliveredModelTool ids; zod only needs the non-empty tuple type.
 const ModelConfigToolSchema = z.enum(DELIVERED_MODEL_TOOLS as [ModelConfigTool, ...ModelConfigTool[]]);
+
+const DeliveredModelRecordToolSchema = z.union([
+  ModelConfigToolSchema,
+  z.literal('codex-internal'),
+  z.literal('tcodex'),
+]);
 
 /** The provider container every delivered candidate shares, checked before use. */
 const MANAGED_PROVIDER = 'teamai';
@@ -482,7 +492,7 @@ interface ModelConfigManifest extends BuddyModelManifest {
    */
   providers?: Record<string, string>;
   workspaceModels?: Record<string, BuddyModelManifest>;
-  deliveredModels?: Partial<Record<ModelConfigTool, ModelDeliveryRecord>>;
+  deliveredModels?: Partial<Record<DeliveredModelRecordTool, ModelDeliveryRecord>>;
 }
 
 const ManagedModelIdsSchema = z.record(z.string(), z.string());
@@ -499,7 +509,7 @@ const ModelConfigManifestSchema = BuddyModelManifestSchema.extend({
   claudeEnv: ManagedModelIdsSchema.optional(),
   providers: ManagedModelIdsSchema.optional(),
   workspaceModels: z.record(z.string(), BuddyModelManifestSchema).optional(),
-  deliveredModels: z.partialRecord(ModelConfigToolSchema, ModelDeliveryRecordSchema).optional(),
+  deliveredModels: z.partialRecord(DeliveredModelRecordToolSchema, ModelDeliveryRecordSchema).optional(),
 }) satisfies z.ZodType<ModelConfigManifest>;
 
 type ModelAgentKind = 'codebuddy' | 'workbuddy' | 'claude' | ModelConfigTool;
@@ -525,10 +535,16 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function codexModelTool(tool: string | undefined): CodexModelTool {
+  return tool === 'codex-internal' || tool === 'tcodex' ? tool : 'codex';
+}
+
+function isCodexModelTool(tool: string): tool is CodexModelTool {
+  return codexModelTool(tool) === tool;
+}
+
 function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
-  // codex-internal and tcodex report as codex. The server then sends
-  // apply_model_config for that instance; write the same Codex home and ack
-  // success, or the failed task is re-delivered on every later sync.
+  // codex-internal and tcodex report as codex, but each keeps its own Codex home.
   const normalized = normalizeAgentType(tool ?? '');
 
   if (normalized === 'codex') return 'codex';
@@ -831,8 +847,10 @@ async function claudeUserRoot(): Promise<string> {
   return resolveToolRootDir(CLAUDE_TOOL_ID, DEFAULT_CLAUDE_ROOT, await memberToolRoots());
 }
 
-/** Codex's user root: CODEX_HOME, else the root `teamai init` recorded, else ~/.codex. */
-async function codexUserRoot(): Promise<string> {
+/** Codex's user root: CODEX_HOME, else recorded root, else ~/.codex. Variants stay in their own home. */
+async function codexUserRoot(tool: CodexModelTool = 'codex'): Promise<string> {
+  if (tool === 'codex-internal' || tool === 'tcodex') return path.join(getUserHome(), `.${tool}`);
+
   const { envVar, defaultRoot } = RELOCATABLE_TOOLS[CODEX_TOOL_ID];
   const fromEnv = envVar ? process.env[envVar]?.trim() : undefined;
 
@@ -2219,6 +2237,7 @@ export async function runPluginReconcileWorker(): Promise<void> {
 
       const deps = buildReconcileDeps(tag);
       const legacy = (slug: string) => !slug.startsWith(A2A_PLUGIN_PREFIX);
+
       const results = await reconcilePlugins(resolved.filter((p) => legacy(p.slug)), {
         ...deps,
         readPlugins: async () => Object.fromEntries(Object.entries(await readPluginState()).filter(([slug]) => legacy(slug))),
@@ -3048,7 +3067,8 @@ async function scanModelsFromDisk(tool: string, workspacePath?: string): Promise
 
   if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok' || agentKind === 'codex')) {
     if (workspacePath) return [];
-    const record = manifest.deliveredModels?.[agentKind];
+    const key = tool === 'codex-internal' || tool === 'tcodex' ? tool : agentKind;
+    const record = manifest.deliveredModels?.[key];
 
     return record ? scanDeliveredModels(agentKind, record) : [];
   }
@@ -3978,6 +3998,7 @@ export async function buildReportPayload(
   const currentTool = normalizeAgentType(tool);
   const hookPath = await resolveAgentWorkspacePath(config, tool, context.cwd);
   const currentPath = a2aDefaultWorkspace ?? hookPath;
+
   const targetPaths = new Set(a2aDefaultWorkspace !== undefined
     ? selectToolWorkspaces(config, currentPath, currentTool)
     : (await selectEnrolledToolWorkspaces(config, context, hookPath)).paths);
@@ -5319,6 +5340,10 @@ function parseDeliveredModels(raw: string | undefined): DeliveredModels {
 
     if (modelType !== undefined) model.model_type = modelType;
 
+    const modelType = deliveredModelType(input.model_type);
+
+    if (modelType !== undefined) model.model_type = modelType;
+
     if (input.input_types !== undefined) {
       model.input_types = z.array(z.string()).parse(input.input_types);
     }
@@ -5655,15 +5680,13 @@ async function removeWorkspaceModels(): Promise<string[]> {
     }
   }
 
-  const deliveredCodex = manifest.deliveredModels?.codex;
+  for (const [codexTool, deliveredCodex] of Object.entries(manifest.deliveredModels ?? {})) {
+    if (!isCodexModelTool(codexTool) || Object.keys(deliveredCodex.files).length === 0) continue;
 
-  if (deliveredCodex && Object.keys(deliveredCodex.files).length > 0) {
     try {
-      await reconcileCodexModels([], true, deliveredCodex, await codexUserRoot(), async (record) => {
-        await writeJsonAtomic(getModelManifestPath(), {
-          ...manifest,
-          deliveredModels: { ...manifest.deliveredModels, codex: record },
-        });
+      await reconcileCodexModels([], true, deliveredCodex, await codexUserRoot(codexTool), async (record) => {
+        manifest.deliveredModels = { ...manifest.deliveredModels, [codexTool]: record };
+        await writeJsonAtomic(getModelManifestPath(), manifest);
       });
     } catch (e) {
       left.push(...Object.keys(deliveredCodex.files));
@@ -6022,7 +6045,7 @@ async function applyModelConfig(
 
   // The record is saved through `commit`, after the writes land: a failed record write rolls the files back instead
   // of leaving the member with models the manifest does not know teamai delivered.
-  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok' | 'codex') => async (record: ModelDeliveryRecord): Promise<void> => {
+  const saveDelivered = (kind: DeliveredModelRecordTool) => async (record: ModelDeliveryRecord): Promise<void> => {
     await writeJsonAtomic(getModelManifestPath(), {
       ...manifest,
       deliveredModels: { ...manifest.deliveredModels, [kind]: record },
@@ -6068,7 +6091,8 @@ async function applyModelConfig(
 
     if (await isModelProfileManaged('codex')) return;
 
-    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.codex, await codexUserRoot(), saveDelivered('codex'));
+    const codexTool = codexModelTool(context.tool);
+    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.[codexTool], await codexUserRoot(codexTool), saveDelivered(codexTool));
 
     return;
   }
@@ -7137,8 +7161,7 @@ async function processCommands(
   let executedProjectCopyChange = false;
   const deferredCommands: LocalAgentCommand[] = [];
   const savedFetchTimeoutMs = activeFetchTimeoutMs;
-  const sessionPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
-  const sessionEnrolled = !sessionPath || await enrollWorkspace(config, context.cwd, sessionPath);
+  const targetEnrollments = new Map<string, boolean>();
 
   for (let i = 0; i < commands.length; i++) {
     const command = commands[i];
@@ -7159,14 +7182,18 @@ async function processCommands(
       continue;
     }
 
-    if (!sessionEnrolled && sessionPath && changesProjectCopies(command)) {
-      const commandPath = await resolveAgentWorkspacePath(
-        config,
-        context.tool,
-        command.workspace_path ?? context.cwd,
-      );
+    if (changesProjectCopies(command)) {
+      const targetCwd = command.workspace_path ?? context.cwd;
+      const cacheKey = targetCwd ?? '';
+      let targetEnrolled = targetEnrollments.get(cacheKey);
 
-      if (commandPath === sessionPath) {
+      if (targetEnrolled === undefined) {
+        const commandPath = await resolveAgentWorkspacePath(config, context.tool, targetCwd);
+        targetEnrolled = !commandPath || await enrollWorkspace(config, targetCwd, commandPath);
+        targetEnrollments.set(cacheKey, targetEnrolled);
+      }
+
+      if (!targetEnrolled) {
         log.debug(`${tag} skipping project command ${command.id} for an unenrolled workspace`);
         continue;
       }
