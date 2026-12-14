@@ -1082,17 +1082,15 @@ describe('local-agent: native candidate delivery', () => {
     ]));
   });
 
-  it.each(['codex-internal', 'tcodex'])('does not apply Codex delivery to unsupported variant %s', async (tool) => {
+  it.each(['codex-internal', 'tcodex'])('applies Codex delivery for variant %s into the Codex home', async (tool) => {
     const acks = stubSync({ id: 78, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
 
     await localAgent.reportAndSyncLocalAgent({ tool, status: 'running' });
 
-    expect(acks).toContainEqual(expect.objectContaining({
-      id: 78,
-      status: 'failed',
-      error: expect.stringContaining(`unsupported agent "${tool}"`),
-    }));
-    expect(await fse.pathExists(path.join(home, '.codex', 'config.toml'))).toBe(false);
+    expect(acks).toContainEqual(expect.objectContaining({ id: 78, status: 'success' }));
+    expect(await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8')).toContain('[model_providers.teamai]');
+    const variantRoot = tool === 'tcodex' ? '.tcodex' : '.codex-internal';
+    expect(await fse.pathExists(path.join(home, variantRoot, 'config.toml'))).toBe(false);
   });
 
   it.each(['openclaw', 'hermes'] as const)('accumulates and reports %s candidates without changing the current model', async (tool) => {

@@ -522,13 +522,12 @@ function messageOf(cause: unknown): string {
 }
 
 function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
-  // codex-internal and tcodex normalize to codex, but this phase only writes the
-  // real Codex home. Reject them before that fold so their config stays untouched.
-  if (tool === 'codex-internal' || tool === 'tcodex') return undefined;
-
-  if (tool === 'codex') return 'codex';
-
+  // codex-internal and tcodex report as codex. The server then sends
+  // apply_model_config for that instance; write the same Codex home and ack
+  // success, or the failed task is re-delivered on every later sync.
   const normalized = normalizeAgentType(tool ?? '');
+
+  if (normalized === 'codex') return 'codex';
 
   if (normalized === 'codebuddy' || normalized === 'codebuddy-internal') return 'codebuddy';
 
