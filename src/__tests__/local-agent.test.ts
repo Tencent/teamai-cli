@@ -5021,8 +5021,11 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     if (!await fse.pathExists(configFile)) await setupConfig();
     // Only an enrolled workspace syncs.
     const stored = await fse.readJson(configFile);
-    if (!stored.workspaceBindings[cwd]) {
-      Object.assign(stored.workspaceBindings, enrolled(cwd));
+    const workspacePaths = [cwd, ...commands.flatMap((command) =>
+      typeof command.workspace_path === 'string' ? [command.workspace_path] : [])];
+    const missing = workspacePaths.filter((workspacePath) => !stored.workspaceBindings[workspacePath]);
+    if (missing.length > 0) {
+      Object.assign(stored.workspaceBindings, enrolled(...missing));
       await fse.writeJson(configFile, stored);
     }
     const zips = new Map<string, Uint8Array>();
