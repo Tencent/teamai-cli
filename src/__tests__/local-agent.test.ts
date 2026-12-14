@@ -1295,7 +1295,7 @@ describe('local-agent: per-workspace enrollment', () => {
   // A silent skip is indistinguishable from a broken install, so the gate names
   // the way out — once per session, for every host (not just the buddy agents).
   it.each(['codebuddy', 'claude'])(
-    'tells %s once per session why a workspace where bind-project never ran syncs nothing',
+    'tells %s once per session to bind a workspace where bind-project never ran',
     async (tool) => {
       process.env.TEAMAI_BIND_PROMPT_ENABLED = '1';
       await setupConfig();
@@ -1321,15 +1321,15 @@ describe('local-agent: per-workspace enrollment', () => {
             tool,
             event: { type, timestamp: new Date().toISOString(), sessionId, tool },
           });
-          expect(result).toBe(false);
+          expect(result).toBe(true);
         }
       } finally {
         process.stdout.write = origWrite;
         await fse.remove(marker);
       }
 
-      // Enrolling is `bind-project`'s job, not the gate's: no request, no write.
-      expect(fetchMock).not.toHaveBeenCalled();
+      // Enrolling is `bind-project`'s job, not the gate's: user-level report runs, no binding is written.
+      expect(fetchMock).toHaveBeenCalled();
       expect(await fse.readFile(configFile, 'utf8')).toBe(before);
 
       const notices = stdoutChunks.join('').split('\n').filter((line) => line.includes('hookSpecificOutput'));
@@ -2686,7 +2686,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(Object.keys(config!.workspaceBindings)).toHaveLength(2);
   });
 
-  it('includes unbound current cwd in the report', async () => {
+  it('omits an unbound current cwd and still reports bound workspaces', async () => {
     const { execFileSync: gitExecFileSync } = await import('node:child_process');
     const cwdDir = path.join(tmpDir, 'current');
     const wsA = path.join(tmpDir, 'ws-a3');
@@ -2703,16 +2703,10 @@ describe('local-agent: full-snapshot workspace reporting', () => {
       workspaces?: Array<Record<string, unknown>>;
     };
 
-    const realCwd = fse.realpathSync(cwdDir);
     const rA = fse.realpathSync(wsA);
-    expect(payload.workspaces).toHaveLength(2);
-    const allPaths = (payload.workspaces ?? []).map((w) => w.path as string);
-    expect(allPaths).toContain(rA);
-    expect(allPaths).toContain(realCwd);
-    const cwdEntry = (payload.workspaces ?? []).find((w) => w.path === realCwd);
-    const wsAEntry = (payload.workspaces ?? []).find((w) => w.path === rA);
-    expect(cwdEntry?.project_id).toBeUndefined();
-    expect(wsAEntry?.project_id).toBe(5);
+    expect(payload.workspaces).toHaveLength(1);
+    expect(payload.workspaces![0].path).toBe(rA);
+    expect(payload.workspaces![0].project_id).toBe(5);
   });
 
   it('does not report HOME as a workspace when the session runs there', async () => {
@@ -2727,7 +2721,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(payload).not.toHaveProperty('workspaces');
   });
 
-  it('reports the cwd, not HOME, under a dotfiles repo rooted at HOME', async () => {
+  it('does not report an unenrolled directory under a dotfiles repo rooted at HOME', async () => {
     const { execFileSync: gitExecFileSync } = await import('node:child_process');
     gitExecFileSync('git', ['init'], { cwd: tmpDir, stdio: 'ignore' });
     const notes = path.join(tmpDir, 'notes');
@@ -2740,7 +2734,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
       workspaces?: Array<Record<string, unknown>>;
     };
 
-    expect((payload.workspaces ?? []).map((w) => w.path)).toEqual([fse.realpathSync(notes)]);
+    expect(payload.workspaces).toBeUndefined();
   });
 
   it('prunes a binding recorded on HOME', async () => {

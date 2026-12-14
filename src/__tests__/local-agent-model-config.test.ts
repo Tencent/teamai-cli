@@ -642,7 +642,7 @@ describe('local-agent: apply_model_config', () => {
     });
 
     const { reportAndSyncLocalAgent } = await import('../local-agent.js');
-    // Run outside the workspace: a session inside an unenrolled one does not sync at all.
+    // The session is outside that directory. apply_model_config still runs, and the writer rejects a path that is not a registered binding.
     await reportAndSyncLocalAgent({ tool: 'workbuddy', status: 'running' });
 
     expect(acks[0]).toMatchObject({

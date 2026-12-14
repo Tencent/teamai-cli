@@ -97,19 +97,22 @@ describe('reconcilePlugins – install failure and cooldown', () => {
     const d = makeDescriptor();
 
     // First attempt: fails
-    await reconcilePlugins([d], deps);
+    const failed = await reconcilePlugins([d], deps);
+    expect(failed).toEqual([expect.objectContaining({ slug: d.slug, action: 'install', status: 'failed', message: 'npm install failed' })]);
     expect(deps.map[d.slug]).toMatchObject({ ready: false, lastError: 'npm install failed' });
     expect(deps.map[d.slug].lastAttemptAt).toBe(new Date(0).toISOString());
     const firstExecCount = deps.calls.filter((c) => c.startsWith('exec:')).length;
     expect(firstExecCount).toBe(1);
 
-    // Second attempt immediately: should be in cooldown → exec NOT called again
-    await reconcilePlugins([d], deps);
+    // Still inside the 5 minute cooldown.
+    deps.nowMs = 4 * 60 * 1000;
+    const cooled = await reconcilePlugins([d], deps);
+    expect(cooled).toEqual([expect.objectContaining({ action: 'cooldown', status: 'skipped' })]);
     const execCountAfterCooldown = deps.calls.filter((c) => c.startsWith('exec:')).length;
     expect(execCountAfterCooldown).toBe(1); // still 1, not retried
 
-    // Advance time past cooldown (11 minutes)
-    deps.nowMs = 11 * 60 * 1000;
+    // Cooldown elapsed.
+    deps.nowMs = 5 * 60 * 1000;
 
     // Make execCommand succeed now
     deps.execCommand = async (cmd: string) => {

@@ -93,7 +93,7 @@ import {
   retiredFilesOfReached, nativeProjectInstructions,
 } from './instruction-targets.js';
 import { opencodeV1ClaudeFile } from './resources/opencode-config.js';
-import { commandFingerprint, reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
+import { commandFingerprint, pluginReconcileNeedsBackoff, reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type PluginReconcileResult, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
 import {
   resolveBaseDir,
   scopedToolPaths,
@@ -243,8 +243,9 @@ interface WorkspaceBinding {
  * projectName of a workspace that is enrolled (`teamai bind-project` ran in it)
  * but has no ClawPro project yet. Like `__skipped__` it reports project_id 0;
  * only this state prompts for a project. A workspace with no binding entry at
- * all is not enrolled: the local agent does not sync there, and only says so
- * once (see unenrolledNotice).
+ * all is not enrolled: project skills, rules, and MCP stay out of that
+ * directory, while user-level report, sync, and plugins still run. The notice
+ * says so once (see unenrolledNotice).
  */
 const PENDING_BINDING_NAME = '__pending__';
 
@@ -292,6 +293,7 @@ export const DEFAULT_ROUTES = {
   sync: '/api/local-agent/sync',
   ack: '/api/local-agent/commands/ack',
   getConfig: '/api/local-agent/get-config',
+  pluginReport: '/api/local-agent/plugin-report',
 } as const;
 
 export type RouteName = keyof typeof DEFAULT_ROUTES;
@@ -1826,8 +1828,9 @@ async function fetchPluginConfig(config: LocalAgentConfig, tag: string, tool?: s
   return localAgentFetch(config, tag, 'getConfig', { method: 'GET' }, { redactResponseLog: true, tool });
 }
 
-const PLUGIN_PULL_INTERVAL_MS = 12 * 60 * 60 * 1000;
-const PLUGIN_FAIL_BACKOFF_MS = 60 * 60 * 1000;
+const PLUGIN_PULL_INTERVAL_MS = 60 * 60 * 1000;
+const PLUGIN_FAIL_BACKOFF_MS = 5 * 60 * 1000;
+const REPORTABLE_PLUGIN_SLUGS = new Set(['cls', 'tokenlint']);
 
 function getPluginPullStatePath(): string {
   return path.join(getLocalAgentHome(), 'plugin-pull.json');
@@ -2119,6 +2122,35 @@ async function maybeReconcilePlugins(context: LocalAgentContext): Promise<void> 
   } catch (e) { log.debug(`[local-agent] plugin reconcile spawn skipped: ${messageOf(e)}`); }
 }
 
+/** POST install/update/uninstall results for cls and tokenlint. A failed post does not move the pull stamps. */
+async function reportPluginResults(
+  config: LocalAgentConfig,
+  tag: string,
+  results: PluginReconcileResult[],
+): Promise<void> {
+  const reportable = results.filter((result) =>
+    (result.action === 'install' || result.action === 'update' || result.action === 'uninstall')
+    && REPORTABLE_PLUGIN_SLUGS.has(result.slug));
+
+  if (reportable.length === 0) return;
+
+  try {
+    await localAgentFetch(config, tag, 'pluginReport', {
+      method: 'POST',
+      body: JSON.stringify({
+        results: reportable.map((result) => ({
+          slug: result.slug,
+          version: result.version ?? '',
+          status: result.status === 'failed' ? 'failed' : 'success',
+          message: result.status === 'failed' ? (result.message ?? '') : '',
+        })),
+      }),
+    }, { tool: process.env.TEAMAI_PLUGIN_TOOL });
+  } catch (error) {
+    log.debug(`${tag} plugin report skipped: ${messageOf(error)}`);
+  }
+}
+
 /** Detached worker: reconcile plugins while sharing the HTTP source lifecycle lock. */
 export async function runPluginReconcileWorker(): Promise<void> {
   if (!await loadLocalAgentConfig({ dryRun: true })) return;
@@ -2185,16 +2217,25 @@ export async function runPluginReconcileWorker(): Promise<void> {
 
       const deps = buildReconcileDeps(tag);
       const legacy = (slug: string) => !slug.startsWith(A2A_PLUGIN_PREFIX);
-      await reconcilePlugins(resolved.filter((p) => legacy(p.slug)), {
+      const results = await reconcilePlugins(resolved.filter((p) => legacy(p.slug)), {
         ...deps,
         readPlugins: async () => Object.fromEntries(Object.entries(await readPluginState()).filter(([slug]) => legacy(slug))),
       });
-      log.debug(`${tag} reconcile complete (${resolved.length} plugin(s) processed)`);
-      await writeJson(statePath, { lastPullAt: Date.now() });
+
+      if (pluginReconcileNeedsBackoff(results)) {
+        const prev = (await readJson<{ lastPullAt?: number; lastFailAt?: number }>(statePath)) ?? {};
+        await writeJson(statePath, { ...prev, lastFailAt: Date.now() });
+        log.debug(`${tag} plugin command failed; next pull waits for the failure backoff`);
+      } else {
+        log.debug(`${tag} reconcile complete (${resolved.length} plugin(s) processed)`);
+        await writeJson(statePath, { lastPullAt: Date.now() });
+      }
+
+      await reportPluginResults(config, tag, results);
     } catch (e) {
       // 401/403 means the backend has not registered this agent (or rejected the
       // token), which the next session fixes: do not hide plugin config behind
-      // the failure backoff for an hour.
+      // the failure backoff.
       if (e instanceof LocalAgentHttpError && (e.status === 401 || e.status === 403)) {
         log.debug(`${tag} get-config unauthorized (${e.status}); keeping plugin backoff unarmed for the next session`);
 
@@ -2595,8 +2636,8 @@ function unenrolledNotice(context: LocalAgentContext, workspacePath: string): vo
   if (bindingHintMarkerFresh(marker)) return;
 
   const text = [
-    `[teamai] This workspace is not enrolled, so teamai reports and syncs nothing here: ${workspacePath}`,
-    'Run `teamai bind-project` once in it to enroll — bind a ClawPro project, or `--skip` to enroll without one.',
+    `[teamai] This workspace is not enrolled, so project skills, rules, and MCP servers are not synced here: ${workspacePath}`,
+    'User-level registration and plugins still run. Run `teamai bind-project` once in it to enroll — bind a ClawPro project, or `--skip` to enroll without one.',
   ].join('\n');
 
   const hookOutput = JSON.stringify({
@@ -3158,6 +3199,24 @@ function selectToolWorkspaces(
 
     return wsTool === currentTool;
   });
+}
+
+/**
+ * Paths this tool reports. The hook's own directory is included only when it
+ * is enrolled, so an unbound checkout does not become a project_id 0 binding.
+ */
+async function selectEnrolledToolWorkspaces(
+  config: LocalAgentConfig,
+  context: { cwd?: string; tool?: string },
+  sessionPath: string | null | undefined,
+): Promise<{ enrolled: boolean; paths: string[] }> {
+  const enrolled = !sessionPath || await enrollWorkspace(config, context.cwd, sessionPath);
+  const currentTool = normalizeAgentType(context.tool ?? 'workbuddy');
+
+  return {
+    enrolled,
+    paths: selectToolWorkspaces(config, enrolled ? sessionPath : undefined, currentTool),
+  };
 }
 
 /** Identity fields shared by the local-agent report/sync payloads. */
@@ -3910,9 +3969,12 @@ export async function buildReportPayload(
   };
 
   if (defaultWorkspace !== undefined) payload.default_workspace = defaultWorkspace;
-  const currentPath = a2aDefaultWorkspace ?? await resolveAgentWorkspacePath(config, tool, context.cwd);
   const currentTool = normalizeAgentType(tool);
-  const targetPaths = new Set(selectToolWorkspaces(config, currentPath, currentTool));
+  const hookPath = await resolveAgentWorkspacePath(config, tool, context.cwd);
+  const currentPath = a2aDefaultWorkspace ?? hookPath;
+  const targetPaths = new Set(a2aDefaultWorkspace !== undefined
+    ? selectToolWorkspaces(config, currentPath, currentTool)
+    : (await selectEnrolledToolWorkspaces(config, context, hookPath)).paths);
 
   if (defaultWorkspace && (a2aDefaultWorkspace || canRunOpenClawA2aControl(config))) targetPaths.add(defaultWorkspace);
 
@@ -3962,11 +4024,12 @@ export async function buildSyncPayload(
 
   const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
   const currentTool = normalizeAgentType(context.tool ?? 'workbuddy');
-  const targetPaths = selectToolWorkspaces(config, currentPath, currentTool);
+  const { enrolled, paths: targetPaths } = await selectEnrolledToolWorkspaces(config, context, currentPath);
 
   // The list stays complete so the server can replace its snapshot. This field
   // tells it to diff and return commands for the workspace this hook is in.
-  if (currentPath) payload.active_workspace = currentPath;
+  // An unenrolled directory is omitted so it is not recorded with project_id 0.
+  if (currentPath && enrolled) payload.active_workspace = currentPath;
 
   if (targetPaths.length > 0) {
     payload.workspaces = targetPaths.map((wsPath) => {
@@ -7054,6 +7117,8 @@ async function processCommands(
   let executedProjectCopyChange = false;
   const deferredCommands: LocalAgentCommand[] = [];
   const savedFetchTimeoutMs = activeFetchTimeoutMs;
+  const sessionPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
+  const sessionEnrolled = !sessionPath || await enrollWorkspace(config, context.cwd, sessionPath);
 
   for (let i = 0; i < commands.length; i++) {
     const command = commands[i];
@@ -7072,6 +7137,19 @@ async function processCommands(
     )) {
       log.debug(`${tag} skipping unimplemented command ${command.id} (${command.type})`);
       continue;
+    }
+
+    if (!sessionEnrolled && sessionPath && changesProjectCopies(command)) {
+      const commandPath = await resolveAgentWorkspacePath(
+        config,
+        context.tool,
+        command.workspace_path ?? context.cwd,
+      );
+
+      if (commandPath === sessionPath) {
+        log.debug(`${tag} skipping project command ${command.id} for an unenrolled workspace`);
+        continue;
+      }
     }
 
     if (options?.softDeadlineMs !== undefined) {
@@ -7176,26 +7254,29 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
   if (!config) return false;
 
-  // Enrollment is per workspace: a workspace where `teamai bind-project` never
-  // ran has no binding entry, and the local agent stays silent there — no
-  // report, sync or write; only unenrolledNotice says why. A worktree inherits
-  // its main checkout's entry, and a workspace an earlier release delivered to
-  // is enrolled. A session outside any workspace (HOME, a task dir) runs user
-  // scope.
+  // Enrollment is per workspace. An unenrolled directory still gets a user-level
+  // report, sync, and plugin install; project skills, rules, and MCP for that
+  // directory wait for `teamai bind-project`. A worktree inherits its main
+  // checkout, and a workspace an earlier release delivered to is enrolled. A
+  // session outside any workspace (HOME, a task dir) runs user scope.
+  // CloudStudio still stops here: reporting from the container would register
+  // a second agent card.
   const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
+  const enrolled = !currentPath || await enrollWorkspace(config, context.cwd, currentPath);
+  const skipReport = isCloudStudioSandbox() && process.env.TEAMAI_ALLOW_SANDBOX_REPORT !== '1';
 
-  if (currentPath && !await enrollWorkspace(config, context.cwd, currentPath)) {
-    log.debug(`[local-agent] workspace not enrolled, skipping: ${currentPath}`);
+  if (currentPath && !enrolled) {
+    log.debug(`[local-agent] workspace not enrolled, user scope only: ${currentPath}`);
 
     if (isBindPromptEnabled()) unenrolledNotice(context, currentPath);
 
-    return false;
+    if (skipReport) return false;
   }
 
   // Binding prompt is injected via stdout hook context (not HTTP), so it must run
   // even inside the CloudStudio sandbox — the sandbox guard below only skips the
   // HTTP report/sync that would produce a duplicate card.
-  if (currentPath && isBindPromptEnabled() && isBindPromptTool(context.tool)) {
+  if (enrolled && currentPath && isBindPromptEnabled() && isBindPromptTool(context.tool)) {
     const sid = context.event?.sessionId;
 
     if (context.event?.type === 'session_start') {
@@ -7212,8 +7293,6 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   // must still run so sandboxed agents can receive pushed cmds (e.g. uninstall);
   // sync produces no card, so there is no duplicate risk.
   // TEAMAI_ALLOW_SANDBOX_REPORT=1 restores the report too (backward compatible).
-  const skipReport = isCloudStudioSandbox() && process.env.TEAMAI_ALLOW_SANDBOX_REPORT !== '1';
-
   if (skipReport) {
     log.debug(
       '[local-agent] CloudStudio sandbox detected; skipping HTTP report ' +
@@ -7276,7 +7355,7 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
       log.debug(`${tag} report OK`);
 
       // get-config answers 401 until this report registers the agent, and a 401
-      // arms an hour of plugin backoff: schedule the worker only after it lands.
+      // must not arm the failure backoff: schedule the worker only after it lands.
       if (context.event?.type === 'session_start') await maybeReconcilePlugins(context);
     } else if (!skipReport && deferInventoryReport) {
       log.debug(`${tag} inventory report deferred; sync still runs`);
