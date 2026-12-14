@@ -24,6 +24,13 @@ export interface GrokDeliveredModel {
   api_key: string;
   max_tokens?: number;
   context_window?: number;
+  /** Catalog protocol: openai-completions, openai-responses, or anthropic-messages. */
+  model_type?: string;
+}
+
+export interface GrokBackendHint {
+  model_id?: string;
+  model_type?: string;
 }
 
 /** What delivery reads of Grok's config.toml: each `[model.<id>]` table (null when it is not plain JSON data), and `[models] default`. */
@@ -41,8 +48,39 @@ function quote(value: string): string {
   return JSON.stringify(value);
 }
 
-/** Grok's `api_backend` for a delivered provider name. */
-export function grokBackend(provider: string): GrokModel['api_backend'] {
+/** The id after the last slash. `custom/gpt-6.1-sol` and `gpt-6.1-sol` are the same upstream model. */
+function bareModelId(modelId: string | undefined): string {
+  const id = (modelId ?? '').trim().toLowerCase();
+  const slash = id.lastIndexOf('/');
+
+  return slash === -1 ? id : id.slice(slash + 1);
+}
+
+/**
+ * GPT-5+ and o-series reject function tools together with a non-none reasoning effort on Chat Completions.
+ * Grok always sends tools, so these models have to use the Responses API.
+ */
+export function modelNeedsResponsesWire(modelId: string | undefined): boolean {
+  const id = bareModelId(modelId);
+  const gpt = /^gpt-(\d+)/.exec(id);
+
+  if (gpt) return Number(gpt[1]) >= 5;
+
+  return /^o\d/.test(id);
+}
+
+/** Grok's `api_backend`. The catalog protocol wins; a reasoning model id still forces Responses. */
+export function grokBackend(provider: string, hint: GrokBackendHint = {}): GrokModel['api_backend'] {
+  const type = (hint.model_type ?? '').trim().toLowerCase();
+
+  if (type === 'anthropic-messages' || type === 'messages') return 'messages';
+
+  if (type === 'openai-responses' || type === 'responses') return 'responses';
+
+  if (modelNeedsResponsesWire(hint.model_id)) return 'responses';
+
+  if (type === 'openai-completions' || type === 'openai-chat-completions' || type === 'chat_completions') return 'chat_completions';
+
   const name = provider.toLowerCase();
 
   if (name.includes('anthropic') || name.includes('claude') || name === 'messages') return 'messages';
@@ -57,7 +95,7 @@ export function grokModelOf(model: GrokDeliveredModel): GrokModel {
     model: model.model_id,
     base_url: model.base_url,
     name: model.name,
-    api_backend: grokBackend(model.provider),
+    api_backend: grokBackend(model.provider, { model_id: model.model_id, model_type: model.model_type }),
     api_key: model.api_key,
   };
 

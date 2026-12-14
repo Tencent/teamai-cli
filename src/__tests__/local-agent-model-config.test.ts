@@ -1999,6 +1999,12 @@ describe('Grok delivered models', () => {
     expect([...read().models.keys()]).toEqual(['c']);
   });
 
+  it('writes responses for a reasoning model even when the catalog protocol is chat completions', async () => {
+    await grok([model('custom/gpt-6.1-sol', { provider: '自定义模型', model_type: 'openai-completions' })], true);
+
+    expect(read().models.get('custom/gpt-6.1-sol')).toMatchObject({ api_backend: 'responses' });
+  });
+
   it.skipIf(process.platform === 'win32')('keeps a workspace config out of git before a key goes in', async () => {
     execFileSync('git', ['init', '-q'], { cwd: root });
 
