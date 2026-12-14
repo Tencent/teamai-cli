@@ -5317,6 +5317,7 @@ function parseDeliveredModels(raw: string | undefined): DeliveredModels {
       max_tokens: optionalPositiveInteger(input.max_tokens, 'max_tokens'),
       context_window: optionalPositiveInteger(input.context_window, 'context_window'),
     };
+
     const modelType = deliveredModelType(input.model_type);
 
     if (modelType !== undefined) model.model_type = modelType;
