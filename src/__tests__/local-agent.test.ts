@@ -870,6 +870,77 @@ describe('local-agent: buildReportPayload disk scan', () => {
     expect(payload.user_level.rules.map((r) => r.slug)).toEqual(['my-rule']);
   });
 
+  it('reports enterprise skills using the manifest slug and version when SKILL.md differs or omits version', async () => {
+    await setupConfig();
+    const manifestDir = path.join(tmpDir, '.teamai', 'local-agent');
+    await fse.writeJson(path.join(manifestDir, 'manifest.json'), {
+      scopes: {
+        user: {
+          skills: {
+            'admin-distributed-skill-1796877849': {
+              slug: 'admin-distributed-skill-1796877849',
+              version: '2.0.0',
+              display_name: 'Admin Distributed Skill',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+            'skill-creator': {
+              slug: 'skill-creator',
+              version: '1.0.0',
+              display_name: 'skill-creator',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+            'server-slug-xyz': {
+              slug: 'server-slug-xyz',
+              version: '3.1.0',
+              display_name: 'my-real-skill-name',
+              dir_name: 'my-real-skill-name',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+          },
+          rules: {},
+          claudemd: {},
+        },
+      },
+    });
+    // Unsafe SKILL.md name kept the server slug as dir; SKILL.md has no version.
+    await writeSkill(tmpDir, 'codebuddy', 'admin-distributed-skill-1796877849', 'Admin Distributed Skill');
+    // Same slug and name, but SKILL.md omits version.
+    await writeSkill(tmpDir, 'codebuddy', 'skill-creator', 'skill-creator');
+    // Renamed dir_name from SKILL.md name, different from server slug.
+    await writeSkill(tmpDir, 'codebuddy', 'my-real-skill-name', 'my-real-skill-name');
+
+    const { buildReportPayload, loadLocalAgentConfig } = await import('../local-agent.js');
+    const config = await loadLocalAgentConfig();
+    const payload = await buildReportPayload(config!, { tool: 'codebuddy' });
+
+    expect(payload.user_level.skills).toEqual([
+      {
+        slug: 'admin-distributed-skill-1796877849',
+        version: '2.0.0',
+        display_name: 'Admin Distributed Skill',
+        source: 'enterprise',
+      },
+      {
+        slug: 'server-slug-xyz',
+        version: '3.1.0',
+        display_name: 'my-real-skill-name',
+        source: 'enterprise',
+      },
+      {
+        slug: 'skill-creator',
+        version: '1.0.0',
+        display_name: 'skill-creator',
+        source: 'enterprise',
+      },
+    ]);
+  });
+
   it('scans user-level resources from COPILOT_HOME for copilot, not from HOME/.github', async () => {
     await setupConfig();
     const manifestDir = path.join(tmpDir, '.teamai', 'local-agent');
@@ -1295,7 +1366,7 @@ describe('local-agent: per-workspace enrollment', () => {
   // A silent skip is indistinguishable from a broken install, so the gate names
   // the way out — once per session, for every host (not just the buddy agents).
   it.each(['codebuddy', 'claude'])(
-    'tells %s once per session why a workspace where bind-project never ran syncs nothing',
+    'tells %s once per session to bind a workspace where bind-project never ran',
     async (tool) => {
       process.env.TEAMAI_BIND_PROMPT_ENABLED = '1';
       await setupConfig();
@@ -1321,15 +1392,15 @@ describe('local-agent: per-workspace enrollment', () => {
             tool,
             event: { type, timestamp: new Date().toISOString(), sessionId, tool },
           });
-          expect(result).toBe(false);
+          expect(result).toBe(true);
         }
       } finally {
         process.stdout.write = origWrite;
         await fse.remove(marker);
       }
 
-      // Enrolling is `bind-project`'s job, not the gate's: no request, no write.
-      expect(fetchMock).not.toHaveBeenCalled();
+      // Enrolling is `bind-project`'s job, not the gate's: user-level report runs, no binding is written.
+      expect(fetchMock).toHaveBeenCalled();
       expect(await fse.readFile(configFile, 'utf8')).toBe(before);
 
       const notices = stdoutChunks.join('').split('\n').filter((line) => line.includes('hookSpecificOutput'));
@@ -1457,6 +1528,31 @@ describe('local-agent: per-workspace enrollment', () => {
     expect(synced).toHaveLength(1);
     const config = await fse.readJson(path.join(agentHome, 'config.json'));
     expect(config.workspaceBindings[projectDir]).toMatchObject({ projectId: 0, projectName: '__pending__' });
+  });
+
+  it('skips project commands targeting an unenrolled workspace even from an enrolled session', async () => {
+    const sessionDir = await gitDir('enrolled-session');
+    const targetDir = await gitDir('unenrolled-target');
+    await setupConfig(enrolled(sessionDir));
+    const command = (id: number, ws: string) => ({
+      id, type: 'install_rule', rule_slug: `rule-${id}`, rule_version: '1.0.0',
+      download_url: `http://127.0.0.1:42100/rule-${id}.md`, scope: 'workspace', workspace_path: ws,
+    });
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: { body?: string }) => {
+      const text = String(url);
+      if (text.endsWith('.md')) return new Response('# rule\n');
+      if (text.includes('/local-agent/sync')) return new Response(JSON.stringify({ ok: true, cmds: [command(1, targetDir), command(2, sessionDir)] }));
+      if (text.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: sessionDir, tool: 'claude', status: 'running' });
+
+    expect(await fse.pathExists(path.join(targetDir, '.claude/rules/rule-1.md'))).toBe(false);
+    expect(await fse.pathExists(path.join(sessionDir, '.claude/rules/rule-2.md'))).toBe(true);
+    expect(acks.map((ack) => ack.id)).toEqual([2]);
   });
 
   it('adds no cached instructions in a workspace the agent does not serve', async () => {
@@ -2686,7 +2782,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(Object.keys(config!.workspaceBindings)).toHaveLength(2);
   });
 
-  it('includes unbound current cwd in the report', async () => {
+  it('omits an unbound current cwd and still reports bound workspaces', async () => {
     const { execFileSync: gitExecFileSync } = await import('node:child_process');
     const cwdDir = path.join(tmpDir, 'current');
     const wsA = path.join(tmpDir, 'ws-a3');
@@ -2703,16 +2799,10 @@ describe('local-agent: full-snapshot workspace reporting', () => {
       workspaces?: Array<Record<string, unknown>>;
     };
 
-    const realCwd = fse.realpathSync(cwdDir);
     const rA = fse.realpathSync(wsA);
-    expect(payload.workspaces).toHaveLength(2);
-    const allPaths = (payload.workspaces ?? []).map((w) => w.path as string);
-    expect(allPaths).toContain(rA);
-    expect(allPaths).toContain(realCwd);
-    const cwdEntry = (payload.workspaces ?? []).find((w) => w.path === realCwd);
-    const wsAEntry = (payload.workspaces ?? []).find((w) => w.path === rA);
-    expect(cwdEntry?.project_id).toBeUndefined();
-    expect(wsAEntry?.project_id).toBe(5);
+    expect(payload.workspaces).toHaveLength(1);
+    expect(payload.workspaces![0].path).toBe(rA);
+    expect(payload.workspaces![0].project_id).toBe(5);
   });
 
   it('does not report HOME as a workspace when the session runs there', async () => {
@@ -2727,7 +2817,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(payload).not.toHaveProperty('workspaces');
   });
 
-  it('reports the cwd, not HOME, under a dotfiles repo rooted at HOME', async () => {
+  it('does not report an unenrolled directory under a dotfiles repo rooted at HOME', async () => {
     const { execFileSync: gitExecFileSync } = await import('node:child_process');
     gitExecFileSync('git', ['init'], { cwd: tmpDir, stdio: 'ignore' });
     const notes = path.join(tmpDir, 'notes');
@@ -2740,7 +2830,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
       workspaces?: Array<Record<string, unknown>>;
     };
 
-    expect((payload.workspaces ?? []).map((w) => w.path)).toEqual([fse.realpathSync(notes)]);
+    expect(payload.workspaces).toBeUndefined();
   });
 
   it('prunes a binding recorded on HOME', async () => {
@@ -4931,8 +5021,11 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     if (!await fse.pathExists(configFile)) await setupConfig();
     // Only an enrolled workspace syncs.
     const stored = await fse.readJson(configFile);
-    if (!stored.workspaceBindings[cwd]) {
-      Object.assign(stored.workspaceBindings, enrolled(cwd));
+    const workspacePaths = [cwd, ...commands.flatMap((command) =>
+      typeof command.workspace_path === 'string' ? [command.workspace_path] : [])];
+    const missing = workspacePaths.filter((workspacePath) => !stored.workspaceBindings[workspacePath]);
+    if (missing.length > 0) {
+      Object.assign(stored.workspaceBindings, enrolled(...missing));
       await fse.writeJson(configFile, stored);
     }
     const zips = new Map<string, Uint8Array>();
