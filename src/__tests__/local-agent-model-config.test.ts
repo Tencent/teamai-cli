@@ -1118,6 +1118,38 @@ describe('local-agent: native candidate delivery', () => {
     expect(tcodexPayload.user_level?.models).toEqual([expect.objectContaining({ model_id: 'tokenhub/tcodex-only' })]);
   });
 
+  it.each(['codex-internal', 'tcodex'] as const)('still delivers models to variant %s when ordinary Codex uses an explicit profile', async (tool) => {
+    const { ModelProfileSchema, resolveProfile } = await import('../models/profile.js');
+    const { switchModelProfile } = await import('../models/switch.js');
+    await fse.ensureDir(path.join(home, '.codex'));
+    const profile = resolveProfile({ source: 'local', profile: ModelProfileSchema.parse({
+      id: 'personal', name: 'Personal', base_url: 'https://personal.example.test', api_key: '${API_KEY}',
+      model_groups: [{ protocols: ['openai-responses'], models: ['personal-codex-model'] }],
+    }) }, { 'local:personal': { API_KEY: { value: 'personal-token' } } });
+    expect((await switchModelProfile(profile, ['codex']))[0].status).toBe('switched');
+
+    const codexConfigBefore = await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8');
+    const codexAcks = stubSync({ id: 74, type: 'apply_model_config', cmd: JSON.stringify({ ...deliveredModel, model_id: 'tokenhub/blocked-for-codex' }) });
+    await localAgent.reportAndSyncLocalAgent({ tool: 'codex', status: 'running' });
+    expect(codexAcks).toContainEqual(expect.objectContaining({ id: 74, status: 'success' }));
+    expect(await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8')).toBe(codexConfigBefore);
+
+    const variantModel = { ...deliveredModel, model_id: `tokenhub/${tool}-model`, name: `${tool} Model` };
+    const variantAcks = stubSync({ id: 75, type: 'apply_model_config', cmd: JSON.stringify({ models: [variantModel] }) });
+    await localAgent.reportAndSyncLocalAgent({ tool, status: 'running' });
+    expect(variantAcks).toContainEqual(expect.objectContaining({ id: 75, status: 'success' }));
+
+    const variantRoot = tool === 'tcodex' ? '.tcodex' : '.codex-internal';
+    const variantConfig = await fse.readFile(path.join(home, variantRoot, 'config.toml'), 'utf8');
+    expect(variantConfig).toContain(`tokenhub/${tool}-model`);
+    expect(await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8')).toBe(codexConfigBefore);
+
+    const config = await localAgent.loadLocalAgentConfig();
+    if (!config) throw new Error('missing HTTP source');
+    const payload = await localAgent.buildReportPayload(config, { tool });
+    expect(payload.user_level?.models).toEqual([expect.objectContaining({ model_id: `tokenhub/${tool}-model` })]);
+  });
+
   it.each(['openclaw', 'hermes'] as const)('accumulates and reports %s candidates without changing the current model', async (tool) => {
     const file = path.join(home, `.${tool}`, tool === 'openclaw' ? 'openclaw.json' : 'config.yaml');
     const current = 'personal/current';

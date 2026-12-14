@@ -6086,14 +6086,15 @@ async function applyModelConfig(
   }
 
   if (agentKind === 'codex') {
+    const codexTool = codexModelTool(context.tool);
+    const codexRoot = await codexUserRoot(codexTool);
     // An explicit profile switch takes precedence over server delivery. Keep
     // both the Agent config and delivery manifest intact for a later restore.
     const { isModelProfileManaged } = await import('./models/switch.js');
 
-    if (await isModelProfileManaged('codex')) return;
+    if (await isModelProfileManaged('codex', path.join(codexRoot, 'config.toml'))) return;
 
-    const codexTool = codexModelTool(context.tool);
-    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.[codexTool], await codexUserRoot(codexTool), saveDelivered(codexTool));
+    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.[codexTool], codexRoot, saveDelivered(codexTool));
 
     return;
   }

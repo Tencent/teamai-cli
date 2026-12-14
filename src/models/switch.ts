@@ -1949,6 +1949,14 @@ function writtenGatewayUrls(agent: ModelAgent, snapshot: Snapshot): string[] {
   });
 }
 
-export async function isModelProfileManaged(agent: ModelAgent): Promise<boolean> {
-  return (await loadManifest())?.agents[agent] !== undefined;
+export async function isModelProfileManaged(agent: ModelAgent, targetFilePath?: string): Promise<boolean> {
+  const state = (await loadManifest())?.agents[agent];
+
+  if (!state) return false;
+
+  if (targetFilePath === undefined) return true;
+
+  const managedPath = state.filePath ?? agentSettingsPath(agent, await agentRootsOf(undefined, true));
+
+  return path.resolve(targetFilePath) === path.resolve(managedPath);
 }
