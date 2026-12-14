@@ -2193,6 +2193,15 @@ export async function runPluginReconcileWorker(): Promise<void> {
       log.debug(`${tag} reconcile complete (${resolved.length} plugin(s) processed)`);
       await writeJson(statePath, { lastPullAt: Date.now() });
     } catch (e) {
+      // 401/403 means the backend has not registered this agent (or rejected the
+      // token), which the next session fixes: do not hide plugin config behind
+      // the failure backoff for an hour.
+      if (e instanceof LocalAgentHttpError && (e.status === 401 || e.status === 403)) {
+        log.debug(`${tag} get-config unauthorized (${e.status}); keeping plugin backoff unarmed for the next session`);
+
+        return;
+      }
+
       const prev = (await readJson<{ lastPullAt?: number; lastFailAt?: number }>(statePath)) ?? {};
       await writeJson(statePath, { ...prev, lastFailAt: Date.now() });
       log.debug(`${tag} reconcile failed: ${messageOf(e)}`);
@@ -7216,17 +7225,13 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   const tag = localAgentTag(context);
   log.debug(`${tag} run: endpoint=${config.endpoint}`);
 
-  // Report-side bookkeeping (plugin reconcile + binding prune + tool stamp) is
-  // tied to the report path and must stay skipped inside the CloudStudio sandbox,
-  // exactly as before this branch stopped returning early. In particular,
+  // Report-side bookkeeping (binding prune + tool stamp) is tied to the report
+  // path and must stay skipped inside the CloudStudio sandbox, exactly as before
+  // this branch stopped returning early. In particular,
   // pruneDeadWorkspaceBindings would wrongly drop host bindings whose paths are
   // not mounted in the container. Only sync + command execution run when
   // skipReport is set.
   if (!skipReport) {
-    if (context.event?.type === 'session_start') {
-      await maybeReconcilePlugins(context);
-    }
-
     const pruned = await pruneDeadWorkspaceBindings(config);
     const stamped = stampWorkspaceTool(config, currentPath, context.tool ?? 'workbuddy');
 
@@ -7270,6 +7275,10 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
       reportedInstanceId = report?.instance_id;
       log.debug(`${tag} report OK`);
+
+      // get-config answers 401 until this report registers the agent, and a 401
+      // arms an hour of plugin backoff: schedule the worker only after it lands.
+      if (context.event?.type === 'session_start') await maybeReconcilePlugins(context);
     } else if (!skipReport && deferInventoryReport) {
       log.debug(`${tag} inventory report deferred; sync still runs`);
     }
@@ -7495,6 +7504,8 @@ export async function reportDeferredInventory(file: string): Promise<void> {
       body: JSON.stringify(body),
     }, { tool: context.tool ?? 'workbuddy' });
     log.debug(`${tag} inventory report OK`);
+
+    if (context.event?.type === 'session_start') await maybeReconcilePlugins(context);
   } catch (error) {
     log.error(`${tag} inventory report FAILED: ${messageOf(error)}`);
   } finally {
