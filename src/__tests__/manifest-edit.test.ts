@@ -67,7 +67,7 @@ describe('runManifestEdit', () => {
   });
 
   // A branch left behind by a failed push would ride along in the edit's PR (#2510).
-  it('refuses to edit a clone left on a branch other than its default', async () => {
+  it('refuses to edit a clone left on a push branch a refused push created', async () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-manifest-edit-'));
     try {
       const git = simpleGit(repo);

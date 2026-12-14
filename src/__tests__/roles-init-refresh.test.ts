@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   checkoutMaster: vi.fn(), generateBranchName: vi.fn(() => 'init-roles'), unusedBranchName: vi.fn(async () => 'init-roles'),
   askQuestion: vi.fn(), askConfirmation: vi.fn(), pathExists: vi.fn(),
   saveRolesManifest: vi.fn(), createPrWithFallback: vi.fn(),
-  getCurrentBranch: vi.fn(), getDefaultBranch: vi.fn(),
+  getCurrentBranch: vi.fn(), getDefaultBranch: vi.fn(), PUSH_BRANCH_PREFIX: 'teamai/push/',
 }));
 vi.mock('../config.js', () => ({ autoDetectInit: mocks.autoDetectInit }));
 vi.mock('../utils/git.js', () => mocks);

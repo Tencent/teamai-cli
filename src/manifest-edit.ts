@@ -1,5 +1,5 @@
 import {
-    DetachedTeamRepoError, createGit, getCurrentBranch, getDefaultBranch, leaveAndDeletePushBranch, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName,
+    DetachedTeamRepoError, createGit, getCurrentBranch, getDefaultBranch, leaveAndDeletePushBranch, PUSH_BRANCH_PREFIX, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName,
 } from './utils/git.js';
 import { log, spinner } from '@teamai/shared/log';
 import { createPrWithFallback, providerOpensPullRequests } from './push.js';
@@ -8,12 +8,16 @@ import type { TeamaiConfig, LocalConfig } from './types.js';
 // Shared plumbing for the admin commands that edit `manifest/*.yaml`
 // (`roles add/update/remove`, `projects add/update/remove`).
 
-/** False when the clone is on a branch other than its default, where an edit would carry that branch's commits; says so and sets the exit code. */
+/**
+ * False when the clone is left on a generated push branch (one a refused push created), where an edit would carry
+ * that branch's commit into the PR; says so and sets the exit code. Any other branch is #900's contract: the edit
+ * runs, and the push stage puts HEAD back on the default branch.
+ */
 export async function pullLatest(repoPath: string): Promise<boolean> {
     const [current, defaultBranch] = await Promise.all([getCurrentBranch(repoPath), getDefaultBranch(repoPath)]);
 
-    if (current !== null && current !== defaultBranch) {
-        log.error(`The team repo is on branch ${current}, not ${defaultBranch}. Check out ${defaultBranch} in ${repoPath}, then run this again.`);
+    if (current !== null && current.startsWith(PUSH_BRANCH_PREFIX)) {
+        log.error(`The team repo is left on the push branch ${current} (a push origin refused). Check out ${defaultBranch} in ${repoPath}, then run this again.`);
         process.exitCode = 1;
 
         return false;
