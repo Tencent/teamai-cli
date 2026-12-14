@@ -798,7 +798,6 @@ export async function assertAttachedTeamRepo(git: SimpleGit, localPath: string):
  */
 async function isStrandedPushBranch(git: SimpleGit, branch: string): Promise<boolean> {
   if (!branch.startsWith(PUSH_BRANCH_PREFIX)) return false;
-  if (typeof git.branchLocal !== 'function') return false;
 
   const { all } = await git.branchLocal();
 
