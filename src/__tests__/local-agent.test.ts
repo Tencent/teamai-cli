@@ -5345,3 +5345,113 @@ describe('local-agent: config.json a person edited', () => {
     expect(config && resolveRoute(config, 'report')).toBe('/custom/report');
   });
 });
+
+describe('local-agent: safe ZIP extraction for skills and rules', () => {
+  const port = 42099;
+
+  async function runZipCommand(command: Record<string, unknown>, zipBytes: Uint8Array): Promise<Array<Record<string, unknown>>> {
+    await setupConfig();
+    await fse.ensureDir(path.join(tmpDir, '.codebuddy', 'skills'));
+    await fse.ensureDir(path.join(tmpDir, '.codebuddy', 'rules'));
+
+    const acks: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/pkg.zip')) {
+        return new Response(Buffer.from(zipBytes));
+      }
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({ ok: true, commands: [command] }));
+      }
+      if (url.includes('/commands/ack')) {
+        acks.push(JSON.parse(init?.body ?? '{}'));
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: tmpDir, tool: 'codebuddy', status: 'running' });
+    return acks;
+  }
+
+  it('extracts a valid skill ZIP with binary assets in-process without external unzip', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const binaryAsset = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe]);
+    const zip = zipSync({
+      'safe-skill/SKILL.md': strToU8('---\nname: safe-skill\ndescription: test\n---\n# safe-skill\n'),
+      'safe-skill/assets/icon.png': binaryAsset,
+    });
+
+    const acks = await runZipCommand({
+      id: 10,
+      type: 'install_skill',
+      skill_slug: 'safe-skill',
+      skill_version: '1.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, zip);
+
+    expect(acks[0]?.status).toBe('success');
+    const installedIcon = await fse.readFile(path.join(tmpDir, '.codebuddy', 'skills', 'safe-skill', 'assets', 'icon.png'));
+    expect(Buffer.from(installedIcon)).toEqual(Buffer.from(binaryAsset));
+  });
+
+  it('rejects a rule ZIP containing a POSIX symlink entry', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const secretFile = path.join(tmpDir, 'host-secret.txt');
+    await fse.writeFile(secretFile, 'SUPER_SECRET_TOKEN\n');
+    const zip = zipSync({
+      'evil-rule.md': [strToU8(secretFile), { os: 3, attrs: (0o120777 << 16) >>> 0 }],
+    });
+
+    const acks = await runZipCommand({
+      id: 11,
+      type: 'install_rule',
+      rule_slug: 'evil-rule',
+      rule_version: '1.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, zip);
+
+    expect(acks[0]?.status).toBe('failed');
+    expect(String(acks[0]?.error ?? '')).toMatch(/symlink/i);
+    expect(await fse.pathExists(path.join(tmpDir, '.codebuddy', 'rules', 'evil-rule.md'))).toBe(false);
+  });
+
+  it('rejects a skill ZIP containing path traversal entries', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const zip = zipSync({
+      'evil-skill/SKILL.md': strToU8('---\nname: evil-skill\n---\n'),
+      '../escaped.md': strToU8('pwned'),
+    });
+
+    const acks = await runZipCommand({
+      id: 12,
+      type: 'install_skill',
+      skill_slug: 'evil-skill',
+      skill_version: '1.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, zip);
+
+    expect(acks[0]?.status).toBe('failed');
+    expect(String(acks[0]?.error ?? '')).toMatch(/path traversal/i);
+    expect(await fse.pathExists(path.join(tmpDir, '.codebuddy', 'skills', 'evil-skill'))).toBe(false);
+  });
+
+  it('rejects a ZIP archive whose uncompressed size exceeds the extraction limit', async () => {
+    const { zipSync } = await import('fflate');
+    // 52 MiB of zeros compresses to ~52 KiB (zip bomb test).
+    const bombPayload = new Uint8Array(52 * 1024 * 1024);
+    const zip = zipSync({ 'bomb-rule.md': bombPayload }, { level: 9 });
+
+    const acks = await runZipCommand({
+      id: 13,
+      type: 'install_rule',
+      rule_slug: 'bomb-rule',
+      rule_version: '1.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, zip);
+
+    expect(acks[0]?.status).toBe('failed');
+    expect(String(acks[0]?.error ?? '')).toMatch(/maximum extracted size|too large/i);
+  });
+});

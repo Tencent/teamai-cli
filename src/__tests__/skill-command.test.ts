@@ -87,6 +87,33 @@ describe('installSkillZip', () => {
     await expect(installSkillZip(zip, 'weather', skillsDir)).rejects.toThrow(/path traversal/);
   });
 
+  it('rejects a POSIX symlink entry in the archive', async () => {
+    const zip = zipSync({
+      'weather/SKILL.md': strToU8('---\nname: weather\n---'),
+      'weather/leak.txt': [strToU8('/etc/passwd'), { os: 3, attrs: (0o120777 << 16) >>> 0 }],
+    });
+    await expect(installSkillZip(zip, 'weather', skillsDir)).rejects.toThrow(/symlink/i);
+  });
+
+  it('rejects a backslash traversal entry in the archive', async () => {
+    const zip = zipSync({
+      'weather/SKILL.md': strToU8('---\nname: weather\n---'),
+      'weather\\..\\..\\escape.txt': strToU8('pwned'),
+    });
+    await expect(installSkillZip(zip, 'weather', skillsDir)).rejects.toThrow(/path traversal/i);
+  });
+
+  it('preserves binary file bytes inside a skill archive', async () => {
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe]);
+    const zip = zipSync({
+      'weather/SKILL.md': strToU8('---\nname: weather\n---'),
+      'weather/assets/logo.png': pngBytes,
+    });
+    await installSkillZip(zip, 'weather', skillsDir);
+    const written = fs.readFileSync(path.join(skillsDir, 'weather', 'assets', 'logo.png'));
+    expect(Buffer.from(written)).toEqual(Buffer.from(pngBytes));
+  });
+
   it('rejects an unsafe slug', async () => {
     const zip = makeSkillZip('weather');
     await expect(installSkillZip(zip, '../evil', skillsDir)).rejects.toThrow(/Invalid resource name/);

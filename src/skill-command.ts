@@ -12,10 +12,11 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { unzipSync } from 'fflate';
+import { writeRegularFile } from '@teamai/shared/regular-file';
 import { z } from 'zod';
-import { ensureDir, remove, writeFile, pathExists, readFileSafe, readJson, writeJson } from './utils/fs.js';
+import { ensureDir, remove, pathExists, readFileSafe, readJson, writeJson } from './utils/fs.js';
 import { assertSafeResourceName, assertWithinRoot } from './utils/path-safety.js';
+import { MAX_ZIP_BYTES, readSafeZipEntries } from './utils/safe-zip.js';
 import { log } from '@teamai/shared/log';
 import { parseFrontmatter } from './utils/frontmatter.js';
 
@@ -33,9 +34,6 @@ export interface SkillCommand {
   /** Temporary, SMH-signed download URL (required for install/update). */
   download_url?: string;
 }
-
-/** Maximum accepted skill-package size (defensive limit). */
-const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 
 /** Optional download host allowlist via env (comma-separated). Empty = allow all. */
 function downloadHostAllowlist(): string[] {
@@ -176,13 +174,7 @@ export async function installSkillZip(
 ): Promise<string> {
   assertSafeResourceName(slug);
 
-  let entries: Record<string, Uint8Array>;
-
-  try {
-    entries = unzipSync(zip);
-  } catch (e) {
-    throw new Error(`failed to unzip skill package: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
-  }
+  const entries = readSafeZipEntries(zip);
 
   const prefix = resolveSkillPrefix(entries, slug);
 
@@ -212,7 +204,7 @@ export async function installSkillZip(
     const outPath = path.resolve(destRoot, rel);
     assertWithinRoot(destRoot, outPath, `path traversal detected in skill package: ${entryPath}`);
     await ensureDir(path.dirname(outPath));
-    await writeFile(outPath, Buffer.from(bytes).toString('utf-8'));
+    await writeRegularFile(outPath, bytes);
   }
 
   // Rename directory to match SKILL.md name when it differs from the slug.
