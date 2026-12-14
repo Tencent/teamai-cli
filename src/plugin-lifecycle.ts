@@ -119,6 +119,57 @@ function makeReadyState(d: PluginDescriptor, deps: ReconcileDeps): PluginState {
 
 export type PluginReconcileAction = 'install' | 'update' | 'uninstall' | 'steady' | 'cooldown';
 
+export type PluginErrorKind = 'exit' | 'signal' | 'timeout' | 'spawn';
+
+/** Structured subprocess failure carrying metadata safe to report without raw output. */
+export class PluginCommandError extends Error {
+  readonly kind: PluginErrorKind;
+  readonly exitCode?: number;
+  readonly signal?: string;
+  readonly errno?: string;
+
+  constructor(
+    message: string,
+    info: { kind: PluginErrorKind; exitCode?: number; signal?: string; errno?: string },
+  ) {
+    super(message);
+    this.name = 'PluginCommandError';
+    this.kind = info.kind;
+    this.exitCode = info.exitCode;
+    this.signal = info.signal;
+    this.errno = info.errno;
+  }
+}
+
+const SafeErrorCodeSchema = z.string().regex(/^[A-Z0-9_]+$/);
+
+/** Format a plugin failure as a structured error type / exit code, never including subprocess output. */
+export function formatPluginReportError(err: Error | undefined): string {
+  if (err instanceof PluginCommandError) {
+    if (err.kind === 'exit') {
+      return Number.isInteger(err.exitCode) ? `command failed (exit ${err.exitCode})` : 'command failed';
+    }
+
+    if (err.kind === 'signal') {
+      const signal = SafeErrorCodeSchema.safeParse(err.signal).data;
+
+      return signal ? `command killed by ${signal}` : 'command killed by signal';
+    }
+
+    if (err.kind === 'timeout') return 'command timed out';
+
+    if (err.kind === 'spawn') {
+      const errno = SafeErrorCodeSchema.safeParse(err.errno).data;
+
+      return errno ? `spawn error (${errno})` : 'spawn error';
+    }
+  }
+
+  const errno = err && 'code' in err ? SafeErrorCodeSchema.safeParse(err.code).data : undefined;
+
+  return errno ? `error (${errno})` : 'command failed';
+}
+
 /** One plugin's outcome. `steady` and `cooldown` are local bookkeeping and are not reported. */
 export interface PluginReconcileResult {
   slug: string;
@@ -126,6 +177,8 @@ export interface PluginReconcileResult {
   action: PluginReconcileAction;
   status: 'success' | 'failed' | 'skipped';
   message?: string;
+  /** Structured failure summary safe to transmit off-machine (no subprocess output). */
+  reportMessage?: string;
 }
 
 function clipPluginMessage(message: string): string {
@@ -237,7 +290,14 @@ export async function reconcilePlugins(
         base.lastError = msg;
         m[d.slug] = base;
       });
-      results.push({ slug: d.slug, version: d.version, action, status: 'failed', message: msg });
+      results.push({
+        slug: d.slug,
+        version: d.version,
+        action,
+        status: 'failed',
+        message: msg,
+        reportMessage: formatPluginReportError(err instanceof Error ? err : undefined),
+      });
     }
   }
 
@@ -257,7 +317,14 @@ export async function reconcilePlugins(
     } catch (err) {
       const msg = clipPluginMessage(err instanceof Error ? err.message : String(err));
       deps.log.warn(`plugin ${slug} uninstall failed: ${msg}`);
-      results.push({ slug, version: e.version, action: 'uninstall', status: 'failed', message: msg });
+      results.push({
+        slug,
+        version: e.version,
+        action: 'uninstall',
+        status: 'failed',
+        message: msg,
+        reportMessage: formatPluginReportError(err instanceof Error ? err : undefined),
+      });
     }
   }
 

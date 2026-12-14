@@ -48,36 +48,17 @@ function quote(value: string): string {
   return JSON.stringify(value);
 }
 
-/** The id after the last slash. `custom/gpt-6.1-sol` and `gpt-6.1-sol` are the same upstream model. */
-function bareModelId(modelId: string | undefined): string {
-  const id = (modelId ?? '').trim().toLowerCase();
-  const slash = id.lastIndexOf('/');
-
-  return slash === -1 ? id : id.slice(slash + 1);
-}
-
 /**
- * GPT-5+ and o-series reject function tools together with a non-none reasoning effort on Chat Completions.
- * Grok always sends tools, so these models have to use the Responses API.
+ * Grok's `api_backend`. An explicit catalog `model_type` always wins; without one,
+ * fall back to the provider name without forcing Responses from the model id alone,
+ * so a Chat-Completions-only gateway is never sent to `/responses`.
  */
-export function modelNeedsResponsesWire(modelId: string | undefined): boolean {
-  const id = bareModelId(modelId);
-  const gpt = /^gpt-(\d+)/.exec(id);
-
-  if (gpt) return Number(gpt[1]) >= 5;
-
-  return /^o\d/.test(id);
-}
-
-/** Grok's `api_backend`. The catalog protocol wins; a reasoning model id still forces Responses. */
 export function grokBackend(provider: string, hint: GrokBackendHint = {}): GrokModel['api_backend'] {
   const type = (hint.model_type ?? '').trim().toLowerCase();
 
   if (type === 'anthropic-messages' || type === 'messages') return 'messages';
 
   if (type === 'openai-responses' || type === 'responses') return 'responses';
-
-  if (modelNeedsResponsesWire(hint.model_id)) return 'responses';
 
   if (type === 'openai-completions' || type === 'openai-chat-completions' || type === 'chat_completions') return 'chat_completions';
 

@@ -200,7 +200,43 @@ describe('plugin reconcile scheduling', () => {
     expect(state.lastFailAt).toEqual(expect.any(Number));
     expect(state.lastPullAt).toBeUndefined();
     expect(posted).toEqual([{
-      results: [{ slug: 'cls', version: '1.2.3', status: 'failed', message: expect.stringContaining('exit 1') }],
+      results: [{ slug: 'cls', version: '1.2.3', status: 'failed', message: 'command failed (exit 1)' }],
     }]);
+  });
+
+  it.skipIf(process.platform === 'win32')('reports only structured exit codes and never leaks subprocess stderr or credentials', async () => {
+    await writeConfig();
+    const { log } = await import('@teamai/shared/log');
+    vi.mocked(log.debug).mockClear();
+    const posted: unknown[] = [];
+    const secretUrl = 'https://ci-user:ghp_secret999@registry.internal.test/npm/cls.tgz';
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+      if (String(input).includes('plugin-report')) {
+        posted.push(JSON.parse(String(init?.body ?? '{}')));
+
+        return Response.json({ ok: true });
+      }
+
+      return Response.json({
+        cls: {
+          install_cmd: `printf 'fetch failed for ${secretUrl}\\n' >&2; exit 2`,
+          run_cmd: 'true',
+          uninstall_cmd: 'true',
+          version: '1.2.3',
+        },
+      });
+    }));
+    const { runPluginReconcileWorker } = await import('../local-agent.js');
+
+    await runPluginReconcileWorker();
+
+    expect(posted).toEqual([{
+      results: [{ slug: 'cls', version: '1.2.3', status: 'failed', message: 'command failed (exit 2)' }],
+    }]);
+    const debugLines = vi.mocked(log.debug).mock.calls.map(([line]) => String(line));
+    expect(debugLines.some((line) => line.includes('ghp_secret999') || line.includes('ci-user'))).toBe(false);
+    const requestBodies = debugLines.filter((line) => line.includes('body:'));
+    expect(requestBodies.length).toBeGreaterThan(0);
+    expect(requestBodies.some((line) => line.includes('registry.internal.test') || line.includes('fetch failed'))).toBe(false);
   });
 });

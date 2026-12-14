@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
@@ -2023,8 +2024,61 @@ describe('Grok delivered models', () => {
     expect([...read().models.keys()]).toEqual(['c']);
   });
 
-  it('writes responses for a reasoning model even when the catalog protocol is chat completions', async () => {
-    await grok([model('custom/gpt-6.1-sol', { provider: '自定义模型', model_type: 'openai-completions' })], true);
+  it('keeps chat_completions for GPT-5+ and o-series models on a Chat-Completions-only gateway when catalog delivers openai-completions', async () => {
+    const paths: string[] = [];
+    const server = http.createServer((req, res) => {
+      paths.push(req.url ?? '');
+
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'chatcmpl-1', choices: [] }));
+        return;
+      }
+
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'responses endpoint unsupported' }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('unexpected server address');
+      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+
+      await grok([
+        model('custom/gpt-6.1-sol', { provider: '自定义模型', base_url: baseUrl, model_type: 'openai-completions' }),
+        model('custom/o3-mini', { provider: '自定义模型', base_url: baseUrl, model_type: 'openai-completions' }),
+      ], true);
+
+      const delivered = read();
+      expect(delivered.models.get('custom/gpt-6.1-sol')).toMatchObject({ api_backend: 'chat_completions', base_url: baseUrl });
+      expect(delivered.models.get('custom/o3-mini')).toMatchObject({ api_backend: 'chat_completions', base_url: baseUrl });
+
+      const postGateway = (url: string): Promise<number> => new Promise((resolve, reject) => {
+        const req = http.request(url, { method: 'POST' }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+        req.end();
+      });
+
+      for (const id of ['custom/gpt-6.1-sol', 'custom/o3-mini']) {
+        const entry = delivered.models.get(id);
+        const route = entry?.api_backend === 'responses' ? '/responses' : '/chat/completions';
+        expect(await postGateway(`${String(entry?.base_url)}${route}`)).toBe(200);
+      }
+
+      expect(await postGateway(`${baseUrl}/responses`)).toBe(404);
+      expect(paths).toEqual(['/v1/chat/completions', '/v1/chat/completions', '/v1/responses']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('writes responses when the catalog explicitly declares openai-responses', async () => {
+    await grok([model('custom/gpt-6.1-sol', { provider: '自定义模型', model_type: 'openai-responses' })], true);
 
     expect(read().models.get('custom/gpt-6.1-sol')).toMatchObject({ api_backend: 'responses' });
   });

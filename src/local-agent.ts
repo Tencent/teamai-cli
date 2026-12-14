@@ -93,7 +93,7 @@ import {
   retiredFilesOfReached, nativeProjectInstructions,
 } from './instruction-targets.js';
 import { opencodeV1ClaudeFile } from './resources/opencode-config.js';
-import { commandFingerprint, pluginReconcileNeedsBackoff, reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type PluginReconcileResult, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
+import { commandFingerprint, PluginCommandError, pluginReconcileNeedsBackoff, reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type PluginReconcileResult, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
 import {
   resolveBaseDir,
   scopedToolPaths,
@@ -1749,15 +1749,16 @@ export async function fetchUserProjects(config: LocalAgentConfig, tool?: string)
   return response.projects ?? [];
 }
 
-/** Mask secret values (CLI flags / key=value / bearer tokens) so they don't reach logs. */
+/** Mask secret values (CLI flags / key=value / URL credentials / auth tokens) so they don't reach logs. */
 function redactSecrets(s: string): string {
   // Secret-bearing identifiers, matched case-insensitively in flag and key=value forms.
   const names = 'secret[_-]?(?:key|id)|api[_-]?key|access[_-]?token|token|password|passwd|pwd';
 
   return s
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1***@')
     .replace(new RegExp(`(--(?:${names})[= ]+)\\S+`, 'gi'), '$1***')
     .replace(new RegExp(`((?:${names})"?\\s*[:=]\\s*"?)[^"\\s,}]+`, 'gi'), '$1***')
-    .replace(/(bearer\s+)[\w.-]+/gi, '$1***');
+    .replace(/((?:bearer|basic)\s+)[\w.+/=-]+/gi, '$1***');
 }
 
 /**
@@ -1824,16 +1825,19 @@ export async function execPluginCommand(
 
     timer = setTimeout(() => {
       signalChild(child, 'SIGKILL');
-      finish(() => reject(new Error(`command timed out after ${timeoutMs}ms`)));
+      finish(() => reject(new PluginCommandError(`command timed out after ${timeoutMs}ms`, { kind: 'timeout' })));
     }, timeoutMs);
-    child.on('error', (e) => finish(() => reject(e)));
+    child.on('error', (e) => {
+      const errno = 'code' in e ? z.string().safeParse(e.code).data : undefined;
+      finish(() => reject(new PluginCommandError(e.message, { kind: 'spawn', errno })));
+    });
     child.on('exit', (code, signal) =>
       finish(() => {
-        if (signal) return reject(new Error(`command killed by ${signal}`));
+        if (signal) return reject(new PluginCommandError(`command killed by ${signal}`, { kind: 'signal', signal }));
 
         if (code === 0) return resolve();
         const tail = stderr ? ' :: ' + redactSecrets(stderr.slice(0, 200).trim()) : '';
-        reject(new Error(`command failed (exit ${code})${tail}`));
+        reject(new PluginCommandError(`command failed (exit ${code})${tail}`, { kind: 'exit', exitCode: code ?? undefined }));
       }),
     );
   });
@@ -2162,7 +2166,7 @@ async function reportPluginResults(
           slug: result.slug,
           version: result.version ?? '',
           status: result.status === 'failed' ? 'failed' : 'success',
-          message: result.status === 'failed' ? (result.message ?? '') : '',
+          message: result.status === 'failed' ? (result.reportMessage ?? 'command failed') : '',
         })),
       }),
     }, { tool: process.env.TEAMAI_PLUGIN_TOOL });
@@ -5336,9 +5340,6 @@ function parseDeliveredModels(raw: string | undefined): DeliveredModels {
       max_tokens: optionalPositiveInteger(input.max_tokens, 'max_tokens'),
       context_window: optionalPositiveInteger(input.context_window, 'context_window'),
     };
-    const modelType = deliveredModelType(input.model_type);
-
-    if (modelType !== undefined) model.model_type = modelType;
 
     const modelType = deliveredModelType(input.model_type);
 

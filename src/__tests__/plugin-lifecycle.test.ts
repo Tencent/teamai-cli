@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  PluginCommandError,
+  formatPluginReportError,
   reconcilePlugins,
   teardownAllPlugins,
   parseGetConfig,
@@ -562,5 +564,22 @@ describe('commandFingerprint', () => {
     const x = commandFingerprint(makeDescriptor({ installCmd: 'a', runCmd: 'bc' }));
     const y = commandFingerprint(makeDescriptor({ installCmd: 'ab', runCmd: 'c' }));
     expect(x).not.toBe(y);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 11. formatPluginReportError
+// ---------------------------------------------------------------------------
+
+describe('formatPluginReportError', () => {
+  it('returns structured error kinds and exit codes without subprocess output', () => {
+    expect(formatPluginReportError(
+      new PluginCommandError('command failed (exit 2) :: https://user:secret@repo.example/pkg.tgz', { kind: 'exit', exitCode: 2 }),
+    )).toBe('command failed (exit 2)');
+    expect(formatPluginReportError(new PluginCommandError('command killed by SIGTERM', { kind: 'signal', signal: 'SIGTERM' }))).toBe('command killed by SIGTERM');
+    expect(formatPluginReportError(new PluginCommandError('command timed out after 60000ms', { kind: 'timeout' }))).toBe('command timed out');
+    expect(formatPluginReportError(new PluginCommandError('spawn bash ENOENT', { kind: 'spawn', errno: 'ENOENT' }))).toBe('spawn error (ENOENT)');
+    expect(formatPluginReportError(new PluginCommandError('spawn failed', { kind: 'spawn' }))).toBe('spawn error');
+    expect(formatPluginReportError(new Error('raw stderr with https://user:secret@repo.example'))).toBe('command failed');
   });
 });
