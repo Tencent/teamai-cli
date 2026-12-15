@@ -65,7 +65,7 @@ function isLowSurrogate(code: number): boolean {
 }
 
 /** At most `room` code units, stopping before a surrogate pair that would otherwise be split. */
-function takeHead(text: string, room: number): { head: string; rest: string } {
+function takeHead(text: string, room: number) {
   if (room <= 0) return { head: '', rest: text };
   let take = Math.min(room, text.length);
 
@@ -89,6 +89,7 @@ export function boundedEnds({ head, tail }: { head: number; tail: number }): Bou
     overflowed = true;
     const cut = takeHead(text, head);
     start = cut.head;
+
     if (cut.rest.length > 0) end.push(cut.rest);
     held = '';
   };
@@ -97,7 +98,9 @@ export function boundedEnds({ head, tail }: { head: number; tail: number }): Bou
     push(chunk) {
       if (!overflowed) {
         held += chunk;
+
         if (held.length > head + tail) overflow(held);
+
         return;
       }
 
@@ -106,7 +109,9 @@ export function boundedEnds({ head, tail }: { head: number; tail: number }): Bou
       if (room > 0) {
         const cut = takeHead(chunk, room);
         start += cut.head;
+
         if (cut.rest.length > 0) end.push(cut.rest);
+
         return;
       }
 
