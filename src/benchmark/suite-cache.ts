@@ -222,8 +222,10 @@ async function suiteSources(config: LocalConfig, everyNamespace: boolean): Promi
       field: '(file)',
       message: 'the roles or projects manifest could not be read; benchmark caches were left unchanged',
     });
+
     return { sources: [], invalid, manifestUnreadable: true };
   }
+
   const shared = await Resources.layer(SUITES, { root, namespace: null });
   report(shared.diagnostics);
   const candidates: NamespaceCandidate<SourceFile>[] = [];
@@ -298,6 +300,7 @@ async function syncSuites(config: LocalConfig, options: SyncScorerOptions, resul
 
   if (manifestUnreadable) {
     for (const diagnostic of invalid) log.warn(`[benchmarks] ${formatDiagnostic(diagnostic)}`);
+
     return;
   }
 
