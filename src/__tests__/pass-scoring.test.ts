@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -215,6 +216,49 @@ describe('a start that does not come back', () => {
     expect(await start(config, runId)).toEqual({ runs: [], refused: [] });
     expect(await scoreRuns(config)).toEqual([]);
     expect(fs.existsSync(file)).toBe(true);
+  });
+
+  it('starts the pass once when two starts reclaim one abandoned key at the same time', async () => {
+    const config = await team(review('[quality]'));
+    const runId = await reviewedRun(config);
+    const file = startKeyOf(config, runId);
+    const dead = spawnSync(process.execPath, ['-e', '']).pid ?? 0;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const abandoned = JSON.stringify({ pid: dead, startedAt: new Date().toISOString() });
+    fs.writeFileSync(file, abandoned);
+
+    // Stage the interleaving a read-check-remove-claim sequence allows: both starts read the abandoned key; the first
+    // removes it and claims it; the second then removes the claim the first just made, and claims the pass too.
+    const realRm = fsp.rm.bind(fsp);
+    const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 800));
+    const content = () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+    let removals = 0;
+    let secondAtRemove: () => void = () => {};
+    const secondReached = new Promise<void>((resolve) => { secondAtRemove = resolve; });
+    const rm = vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+      if (target !== file) return await realRm(target, options);
+      const removal = ++removals;
+
+      if (removal === 1) {
+        // Hold the first reclaimer until the second one has read the abandoned key and reached its own remove.
+        await Promise.race([secondReached, pause()]);
+      } else if (removal === 2) {
+        secondAtRemove();
+        // Wait for the key the first reclaimer just claimed, not the abandoned one it removed, then remove it instead.
+        const until = Date.now() + 1500;
+        while ((content() === abandoned || content() === '') && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 1));
+      }
+      return await realRm(target, options);
+    });
+
+    try {
+      const [first, second] = await Promise.all([start(config, runId), start(config, runId)]);
+
+      expect([...first.runs, ...second.runs]).toHaveLength(1);
+      expect(await scoreRuns(config)).toHaveLength(1);
+    } finally {
+      rm.mockRestore();
+    }
   });
 });
 

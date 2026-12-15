@@ -12,6 +12,7 @@ import type { RunMode } from '../launch-context.js';
 import type { LocalConfig } from '../types.js';
 import type { JsonValue } from '@teamai/shared/json';
 import { getFileMtime, listDirs, readFileSafe, writeJsonAtomic } from '../utils/fs.js';
+import { withFileLock } from '../update.js';
 import { isProcessAlive } from '../pid-monitor.js';
 import type { ScorablePass } from '../workflow/judge-work.js';
 import { startAsCli } from '../workflow/cli-start.js';
@@ -171,6 +172,9 @@ async function removeIfUnchanged(file: string, raw: string): Promise<boolean> {
   }
 }
 
+/** How long a start reclaiming an abandoned key waits for another start reclaiming it: one reclaim is a read, a remove and an exclusive create. */
+const RECLAIM_WAIT = { attempts: 50, delayMs: 20 } as const;
+
 /**
  * Claims the start key of the pass, or says an earlier start holds it: the key an earlier start recorded its run in, or
  * one still in flight. A claim its process never came back from is removed and claimed again, so one start that did not
@@ -178,15 +182,26 @@ async function removeIfUnchanged(file: string, raw: string): Promise<boolean> {
  */
 async function claimStart(file: string): Promise<boolean> {
   if (await claimed(file)) return true;
-  const raw = await readFileSafe(file);
 
-  // The key went between the failed claim and this read: claim it now, as one that recorded no run is no start's.
-  if (raw === null) return await claimed(file);
+  // Reclaiming reads the key, checks what it holds, removes it and claims it again. Two starts at once can both pass
+  // that check and both remove the key, the second removing the claim the first just made, and both start the pass.
+  // So one start reclaims at a time, as `acquireLock` serializes taking over a stale lock.
+  const reclaim = await withFileLock(`${file}.reclaim.lock`, RECLAIM_WAIT, async () => {
+    if (await claimed(file)) return true;
 
-  // A start recorded its run here, or is still inside the window that records it: either way this pass is not this call's.
-  if (await startedRun(file) !== undefined || !await abandoned(file, raw)) return false;
+    const raw = await readFileSafe(file);
 
-  return await removeIfUnchanged(file, raw) && await claimed(file);
+    // The key went between the failed claim and this read: claim it now, as one that recorded no run is no start's.
+    if (raw === null) return await claimed(file);
+
+    // A start recorded its run here, or is still inside the window that records it: either way this pass is not this call's.
+    if (await startedRun(file) !== undefined || !await abandoned(file, raw)) return false;
+
+    return await removeIfUnchanged(file, raw) && await claimed(file);
+  });
+
+  // Another reclaimer kept the lock past the wait: it either claimed the pass or left the key to a later drain.
+  return reclaim.held && reclaim.value;
 }
 
 /**
