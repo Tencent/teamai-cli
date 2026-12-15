@@ -40,7 +40,7 @@ export function extractKeywords(text: string): Set<string> {
   }
 
   // 提取 CJK 字符
-  const cjkChars = text.match(/[一-鿿]/g) ?? [];
+  const cjkChars = text.match(/[\u3400-\u4DBF\u4E00-\u9FFF]/g) ?? [];
 
   for (const char of cjkChars) {
     if (!CJK_STOPWORDS.has(char)) {
