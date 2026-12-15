@@ -282,17 +282,16 @@ async function recordTokenRequests(
 }
 
 /**
- * Scan a full transcript once at Stop time and collect cumulative, idempotent
- * snapshots of:
+ * At Stop, count the full transcript up to the scan cap, or recent complete
+ * JSONL entries for larger transcripts. Counts are snapshots, not deltas:
  * - interrupt:  Claude user interrupt markers or Cursor user-aborted turn_ended records
  * - toolReject: tool_result with is_error=true marked as a user rejection
  * - prompts:    genuine human prompt turns (user entries with real text, excluding
  *               interrupts, tool_results, and meta/sidechain entries).
  *
  * Token usage is read by `readTokenUsage` (src/token-usage/) in the format the
- * tool's `TOOLS` entry names. Uses a streaming line reader so large transcripts
- * don't load fully into memory. Returns zero counts on any error (file missing,
- * too large, permission denied).
+ * tool's `TOOLS` entry names; that reader does not use a tail for totals.
+ * This scanner streams lines without loading the transcript into memory.
  */
 export async function scanTranscriptStop(transcriptPath: string): Promise<TranscriptScanResult> {
   // CodeBuddy persists its transcript as a single `index.json` document, not JSONL.
@@ -370,6 +369,8 @@ const StopTranscriptEntrySchema = TranscriptEntrySchema.extend({
   error: z.string().optional().catch(undefined),
 });
 
+const INTERVENTION_TAIL_BYTES = 8 * 1024 * 1024;
+
 async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<TranscriptScanResult> {
   let interrupt = 0;
   let toolReject = 0;
@@ -381,18 +382,34 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
 
     if (stat.size === 0) return { interrupt, toolReject, toolError, prompts };
 
-    if (stat.size > INTERVENTION_SCAN_MAX_BYTES) {
+    const large = stat.size > INTERVENTION_SCAN_MAX_BYTES;
+
+    // CodeBuddy's index is a JSON document, not a sequence of independent lines.
+    if (large && path.basename(transcriptPath) === 'index.json') {
       log.warn(`dashboard: transcript too large to scan (${stat.size} bytes)`);
 
       return { interrupt, toolReject, toolError, prompts };
     }
 
+    // Include one preceding byte so discarding the first line also works if the
+    // tail starts exactly at a line boundary, where that first line is empty.
+    const start = large ? stat.size - INTERVENTION_TAIL_BYTES - 1 : 0;
+
     const rl = readline.createInterface({
-      input: (await openRegularFile(transcriptPath)).createReadStream({ encoding: 'utf-8' }),
+      input: (await openRegularFile(transcriptPath)).createReadStream({
+        start, end: stat.size - 1, encoding: 'utf-8',
+      }),
       crlfDelay: Infinity,
     });
 
+    let skipPartialLine = start > 0;
+
     for await (const line of rl) {
+      if (skipPartialLine) {
+        skipPartialLine = false;
+        continue;
+      }
+
       const trimmed = line.trim();
 
       // Cursor puts aborts on turn_ended records, not user messages.

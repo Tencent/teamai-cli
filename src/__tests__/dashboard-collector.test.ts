@@ -8,6 +8,7 @@ import {
   parseHookEvent,
   readLastAssistantOutput,
   countInterventions,
+  scanTranscriptStop,
   appendEvent,
   readEvents,
   readSessionOutcomes,
@@ -2243,6 +2244,23 @@ describe('countInterventions', () => {
     const iv = await countInterventions(p);
     expect(iv.interrupt).toBe(1);
     expect(iv.toolReject).toBe(2);
+  });
+
+  it('counts complete recent entries in a large JSONL transcript', async () => {
+    const p = writeTranscript('large.jsonl', [REJECT_LINE]);
+    const size = 51 * 1024 * 1024;
+    const tail = '\n' + [INTERRUPT_LINE, TOOL_ERROR_LINE, NORMAL_USER_LINE].join('\n') + '\n';
+    const fd = fs.openSync(p, 'r+');
+
+    try {
+      fs.writeSync(fd, tail, size - Buffer.byteLength(tail), 'utf-8');
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    expect(await scanTranscriptStop(p)).toEqual({
+      interrupt: 1, toolReject: 0, toolError: 1, prompts: 1,
+    });
   });
 
   it('returns zeros for nonexistent file', async () => {
