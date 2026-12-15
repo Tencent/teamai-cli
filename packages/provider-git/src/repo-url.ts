@@ -74,6 +74,14 @@ function parseGenericGitRepoInputWithOptions(input: string, options: ParseOption
       );
     }
 
+    if (parsed.hostname.startsWith('-')) {
+      throw invalidRepoUrl('hostname must not start with "-"');
+    }
+
+    if (/^ssh:$/i.test(parsed.protocol) && parsed.username.startsWith('-')) {
+      throw invalidRepoUrl('SSH username must not start with "-"');
+    }
+
     if (parsed.search || parsed.hash) {
       throw invalidRepoUrl('query strings and fragments are not supported');
     }
@@ -100,6 +108,14 @@ function parseGenericGitRepoInputWithOptions(input: string, options: ParseOption
         'Invalid Git repo URL. Do not embed credentials in the URL; '
         + 'configure a Git credential helper or SSH key instead.',
       );
+    }
+
+    if (user.startsWith('-') || user.includes('/')) {
+      throw invalidRepoUrl('SSH username must not start with "-" or contain "/"');
+    }
+
+    if (host.startsWith('-') || host.includes('/')) {
+      throw invalidRepoUrl('hostname must not start with "-" or contain "/"');
     }
 
     const { owner, repo, fullPath } = parsePath(rawPath);

@@ -73,7 +73,7 @@ export function tokenize(text: string): string[] {
     }
 
     // Only single-char CJK segments feed the bigram run; anything else ends it.
-    if (word.length === 1 && /[一-鿿]/.test(word)) {
+    if (word.length === 1 && /[\u3400-\u4DBF\u4E00-\u9FFF]/.test(word)) {
       cjkRun.push(word);
     } else {
       flushCjkRun();
@@ -165,14 +165,14 @@ export function wordSegments(text: string): string[] {
       continue;
     }
 
-    if (seg.segment.length === 1 && /[一-鿿]/.test(seg.segment)) {
+    if (seg.segment.length === 1 && /[\u3400-\u4DBF\u4E00-\u9FFF]/.test(seg.segment)) {
       run.push(seg.segment);
       continue;
     }
 
     flushRun();
     words.push(seg.segment);
-    lastWasCjkWord = /^[一-鿿]+$/.test(seg.segment);
+    lastWasCjkWord = /^[\u3400-\u4DBF\u4E00-\u9FFF]+$/.test(seg.segment);
   }
 
   flushRun();
