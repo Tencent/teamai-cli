@@ -149,7 +149,9 @@ describe('models commands', () => {
       value: Object.assign(Readable.from(chunks), { isTTY }), configurable: true,
     });
     try {
-      await expect(addMine({ apiKeyStdin: true })).rejects.toThrow(/--from-env.*--api-key-stdin/);
+      await expect(modelsAdd('mine', { fromEnv: 'MY_MODEL_KEY', apiKeyStdin: true }))
+        .rejects.toThrow(/--from-env.*--api-key-stdin/);
+      expect(askQuestion).not.toHaveBeenCalled();
       await addMine();
       pipeStdin(['sk-pi', 'ped\r\n']);
       await expect(modelsConfigure('local:mine', { fromEnv: 'OTHER_KEY', apiKeyStdin: true }))
