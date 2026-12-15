@@ -30,6 +30,24 @@ function exclusionOnly(agentKey: string): boolean {
 const SHELLS: Record<string, () => string | null> = { workbuddy: resolveWorkbuddy, codebuddy: resolveCodebuddy };
 `, undefined, { files });
 
+  rule.invalid('reports a multiline string-keyed table', `
+const SHELLS: Record<
+  string,
+  string
+> = { workbuddy: 'bundled', codebuddy: 'bundled' };
+`, undefined, { files });
+
+  rule.invalid('reports an open table inside Readonly', `
+const SHELLS = { workbuddy: 'bundled', codebuddy: 'bundled' } satisfies Readonly<Record< string, string>>;
+`, undefined, { files });
+
+  rule.valid('allows a multiline closed union key', `
+const FORMATS: Record<
+  McpFormat,
+  string
+> = { claude: 'mcpServers', codex: 'mcp_servers' };
+`, { files });
+
   rule.invalid('reports a Partial<Record<ToolId, ...>> table', `
 const ALIASES = { tclaude: 'claude', tcodex: 'codex' } satisfies Partial<Record<ToolId, ToolId>>;
 `, undefined, { files });

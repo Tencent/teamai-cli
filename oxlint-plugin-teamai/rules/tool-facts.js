@@ -88,7 +88,7 @@ function tableTypes(node, context) {
  * @returns {boolean}
  */
 function isExhaustive(types) {
-  return types.some((type) => /^(?:Readonly<)?Record<\s*(?!string\s*,)/.test(type.trim()));
+  return types.some((type) => /^(?:Readonly<)?Record<(?!\s*string\s*,)/.test(type.trim()));
 }
 
 /**
