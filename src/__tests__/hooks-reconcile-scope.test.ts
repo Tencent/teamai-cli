@@ -1555,15 +1555,19 @@ describe('reconcileTeamHooksForConfig — the form of Codex\'s hook entries', ()
     expect(await postToolUse()).toEqual(version === undefined ? LOGIN_DEFERRED : UNWAITED);
   });
 
-  it.each(['0.167.0', undefined])('keeps today\'s entries in every field on Windows, whose hooks run no POSIX shell, with a build at %j', async (version) => {
+  it.each([
+    { oldest: '0.148.0', post: UNWAITED },
+    { oldest: '0.147.0', post: WAITED },
+    { oldest: null, post: WAITED },
+  ])('on Windows changes only PostToolUse when the oldest Codex build supports async ($oldest)', async ({ oldest, post }) => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    codexBuild(version);
+    vi.spyOn(await import('../codex-trust.js'), 'oldestCodexBuildVersion').mockResolvedValue(oldest);
 
     await reconcileTeamHooksForConfig(teamConfig, localConfig());
 
     const { hooks } = await fse.readJson(file());
     const today = (await fse.readJson(path.join(__dirname, 'fixtures', 'hooks', 'codex.json'))).hooks;
-    expect(hooks).toEqual(today);
+    expect(hooks).toEqual({ ...today, PostToolUse: post });
   });
 
   it.each(['0.167.0', '0.147.0'])('removes the entries of either form on uninstall, with a build at %s', async (version) => {
