@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelProfileSchema, profileAgents, resolveProfile } from '../models/profile.js';
-import { activeModelProfiles, refusedLegacyValueKeys, refuseLegacyValue, restoreModelProfiles, switchModelProfile } from '../models/switch.js';
+import { activeModelProfiles, isModelProfileManaged, refusedLegacyValueKeys, refuseLegacyValue, restoreModelProfiles, switchModelProfile } from '../models/switch.js';
 import { codexContainerHash, codexManagedContainer, renderTeamaiProviderBlock } from '../models/codex-config.js';
 import { entryHash } from '../resources/mcp-format.js';
 import { saveToolHomes } from '../tool-home.js';
@@ -322,6 +322,15 @@ describe('Codex model switching', () => {
     const config = await fse.readFile(codexFile(), 'utf8');
     expect(config).toContain('env_key = "TEAMAI_TEST_MODEL_KEY"');
     expect(config).not.toContain('from-env');
+  });
+
+  it.skipIf(process.platform === 'win32')('recognizes the managed config through a symlinked root and its real path as the same file', async () => {
+    const realRoot = path.join(home, 'real-codex');
+    await fse.ensureDir(realRoot);
+    await fse.symlink(realRoot, path.join(home, '.codex'), 'dir');
+    expect((await switchModelProfile(routed({ 'openai-responses': ['gpt-team'] }), ['codex']))[0].status).toBe('switched');
+    expect(await isModelProfileManaged('codex', path.join(realRoot, 'config.toml'))).toBe(true);
+    expect(await isModelProfileManaged('codex', codexFile())).toBe(true);
   });
 
   it('switches and restores a BOM-prefixed Codex config without dropping its BOM', async () => {
