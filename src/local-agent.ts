@@ -3583,7 +3583,7 @@ async function runKnotA2aControlDetailed(workspacePath: string, refreshReport: b
 
     if (refreshReport) {
       stage = 'checking Knot CLI';
-      const { stdout } = await execFileAsync('knot-cli', ['--version'], { timeout: 5_000, maxBuffer: 4_096, cwd: runtime.workspace });
+      const { stdout } = await execFileAsync('knot-cli', ['--version'], { timeout: 5_000, maxBuffer: 4_096, cwd: runtime.workspace, windowsHide: true });
       const version = stdout.match(/\bv?(\d+\.\d+\.\d+)\b/)?.[1];
 
       if (!version) throw new Error('Could not detect the Knot CLI version.');
