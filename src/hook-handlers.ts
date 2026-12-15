@@ -92,11 +92,12 @@ const TODOWRITE_HINT_TIMEOUT_MS = 2_500;
 
 /**
  * Background (detached) local-agent HTTP report/sync. Detached runs are not
- * awaited by the host, so they keep a full budget to complete real work such as
- * resource downloads. Prompt-submit local-agent runs use FOREGROUND_HOOK_TIMEOUT_MS.
- * Session-start uses SESSION_START_LOCAL_AGENT_TIMEOUT_MS so its install finishes inline.
+ * awaited by the host, and index.ts exits as soon as the dispatch pass settles,
+ * so this cap must cover report, sync, and multi-command resource downloads/acks
+ * (each fetch still enforces its own 15s timeout). Prompt-submit uses
+ * FOREGROUND_HOOK_TIMEOUT_MS; session-start uses SESSION_START_LOCAL_AGENT_TIMEOUT_MS.
  */
-const LOCAL_AGENT_TIMEOUT_MS = 15_000;
+const LOCAL_AGENT_TIMEOUT_MS = 120_000;
 
 /**
  * Background (detached) vote push: a fetch, then a push of the reports branch
