@@ -24,6 +24,13 @@ export interface GrokDeliveredModel {
   api_key: string;
   max_tokens?: number;
   context_window?: number;
+  /** Catalog protocol: openai-completions, openai-responses, or anthropic-messages. */
+  model_type?: string;
+}
+
+export interface GrokBackendHint {
+  model_id?: string;
+  model_type?: string;
 }
 
 /** What delivery reads of Grok's config.toml: each `[model.<id>]` table (null when it is not plain JSON data), and `[models] default`. */
@@ -41,8 +48,20 @@ function quote(value: string): string {
   return JSON.stringify(value);
 }
 
-/** Grok's `api_backend` for a delivered provider name. */
-export function grokBackend(provider: string): GrokModel['api_backend'] {
+/**
+ * Grok's `api_backend`. An explicit catalog `model_type` always wins; without one,
+ * fall back to the provider name without forcing Responses from the model id alone,
+ * so a Chat-Completions-only gateway is never sent to `/responses`.
+ */
+export function grokBackend(provider: string, hint: GrokBackendHint = {}): GrokModel['api_backend'] {
+  const type = (hint.model_type ?? '').trim().toLowerCase();
+
+  if (type === 'anthropic-messages' || type === 'messages') return 'messages';
+
+  if (type === 'openai-responses' || type === 'responses') return 'responses';
+
+  if (type === 'openai-completions' || type === 'openai-chat-completions' || type === 'chat_completions') return 'chat_completions';
+
   const name = provider.toLowerCase();
 
   if (name.includes('anthropic') || name.includes('claude') || name === 'messages') return 'messages';
@@ -57,7 +76,7 @@ export function grokModelOf(model: GrokDeliveredModel): GrokModel {
     model: model.model_id,
     base_url: model.base_url,
     name: model.name,
-    api_backend: grokBackend(model.provider),
+    api_backend: grokBackend(model.provider, { model_id: model.model_id, model_type: model.model_type }),
     api_key: model.api_key,
   };
 
