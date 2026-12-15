@@ -15,7 +15,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 import { spawn } from 'node:child_process';
 import { log } from '@teamai/shared/log';
 import { getRepoCacheDir } from '../utils/repo-cache.js';
-import { shallowClone, shallowFetch } from '../clone.js';
+import { remoteHeadSha, shallowClone, shallowFetch } from '../clone.js';
 
 /** A `git` that always succeeds with no output: these tests are about how the
  * child is started, not about what it prints. */
@@ -338,5 +338,82 @@ describe('shallowClone — long paths', () => {
 
     // A git-level option: it has to stay ahead of the subcommand.
     if (platform === 'win32') expect(args.slice(0, 2)).toEqual(['-c', 'core.longpaths=true']);
+  });
+});
+
+describe('shallowClone & remoteHeadSha — git argument injection', () => {
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-clone-arginj-'));
+    vi.stubEnv('TEAMAI_CACHE_DIR', tmp);
+    vi.spyOn(log, 'debug').mockImplementation(() => {});
+    vi.mocked(spawn).mockReset();
+    vi.mocked(spawn).mockImplementation(() => makeSilentProcess());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function makeStdoutProcess(stdoutText: string): ChildProcess {
+    let onStdout: ((chunk: Buffer) => void) | undefined;
+    return {
+      stdout: { on: vi.fn((_event: string, cb: (chunk: Buffer) => void) => { onStdout = cb; }) },
+      stderr: { on: vi.fn() },
+      on: vi.fn((event: string, cb: (...args: unknown[]) => void) => {
+        if (event !== 'close') return;
+        void Promise.resolve().then(() => {
+          onStdout?.(Buffer.from(stdoutText));
+          cb(0);
+        });
+      }),
+      kill: vi.fn(),
+    } as unknown as ChildProcess;
+  }
+
+  it('terminates options with -- before the remote URL in shallowClone and remoteHeadSha', async () => {
+    await shallowClone('https://example.com/org/repo.git', path.join(tmp, 'repo'), 'git');
+    const cloneCall = vi.mocked(spawn).mock.calls.find(([, args]) => (args as string[]).includes('clone'));
+    expect(cloneCall).toBeDefined();
+    const cloneArgs = cloneCall![1] as string[];
+    const cloneDashIndex = cloneArgs.indexOf('--');
+    expect(cloneDashIndex).toBeGreaterThan(-1);
+    expect(cloneArgs.slice(cloneDashIndex + 1)).toEqual([
+      'https://example.com/org/repo.git',
+      path.join(tmp, 'repo'),
+    ]);
+
+    vi.mocked(spawn).mockReset();
+    vi.mocked(spawn).mockImplementation(() => makeStdoutProcess('0123456789abcdef\tHEAD\n'));
+    const sha = await remoteHeadSha('https://example.com/org/repo.git', 'git');
+    expect(sha).toBe('0123456789abcdef');
+    const lsRemoteArgs = vi.mocked(spawn).mock.calls[0]?.[1] as string[];
+    const lsDashIndex = lsRemoteArgs.indexOf('--');
+    expect(lsDashIndex).toBeGreaterThan(-1);
+    expect(lsRemoteArgs.slice(lsDashIndex + 1)).toEqual([
+      'https://example.com/org/repo.git',
+      'HEAD',
+    ]);
+  });
+
+  it('rejects option-like remote URLs before spawning git or touching cached clones', async () => {
+    const cachedDir = path.join(tmp, 'existing-cache');
+    const marker = path.join(cachedDir, 'keep.txt');
+    fs.mkdirSync(cachedDir, { recursive: true });
+    fs.writeFileSync(marker, 'preserved\n');
+
+    await expect(
+      shallowClone('--upload-pack=sh@example.com:org/repo.git', cachedDir, 'git'),
+    ).rejects.toThrow(/Invalid Git remote URL/);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(fs.readFileSync(marker, 'utf8')).toBe('preserved\n');
+
+    await expect(
+      remoteHeadSha('--upload-pack=sh@example.com:org/repo.git', 'git'),
+    ).rejects.toThrow(/Invalid Git remote URL/);
+    expect(spawn).not.toHaveBeenCalled();
   });
 });
