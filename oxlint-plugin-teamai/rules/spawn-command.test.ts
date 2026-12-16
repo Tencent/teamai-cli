@@ -19,6 +19,20 @@ import { spawnCommand } from '@teamai/shared/exec';
 export const start = (command: string) => spawnCommand(command, [], {});
 `);
 
+rule.valid('allows a declaration-level type import from cross-spawn', `
+import type { CrossSpawnOptions } from 'cross-spawn';
+export type Options = CrossSpawnOptions;
+`);
+
+rule.valid('allows a type-only specifier in a named import', `
+import { type CrossSpawnOptions } from 'cross-spawn';
+export type Options = CrossSpawnOptions;
+`);
+
+rule.valid('allows type-only re-exports from cross-spawn', `
+export type { CrossSpawnOptions } from 'cross-spawn';
+`);
+
 rule.invalid('rejects importing cross-spawn in teamai\'s source', `
 import crossSpawn from 'cross-spawn';
 export const start = (command: string) => crossSpawn(command, []);

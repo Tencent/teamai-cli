@@ -41,6 +41,20 @@ function isRequire(sourceCode, callee) {
   return (init.type === 'Identifier' && init.name === 'require') || (init.type === 'CallExpression' && isCreateRequire(sourceCode, init.callee));
 }
 
+/** @param {ESTree.ImportDeclaration} node */
+function importsAtRuntime(node) {
+  if (node.importKind === 'type') return false;
+
+  return node.specifiers.length === 0 || node.specifiers.some((specifier) => specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type');
+}
+
+/** @param {ESTree.ExportNamedDeclaration} node */
+function exportsAtRuntime(node) {
+  if (node.exportKind === 'type') return false;
+
+  return node.specifiers.length === 0 || node.specifiers.some((specifier) => specifier.exportKind !== 'type');
+}
+
 export default defineRule({
   meta: {
     type: 'problem',
@@ -51,13 +65,13 @@ export default defineRule({
 
     return {
       ImportDeclaration(node) {
-        if (node.source.value === 'cross-spawn') context.report({ node, message: MESSAGE });
+        if (node.source.value === 'cross-spawn' && importsAtRuntime(node)) context.report({ node, message: MESSAGE });
       },
       ExportNamedDeclaration(node) {
-        if (node.source?.value === 'cross-spawn') context.report({ node, message: MESSAGE });
+        if (node.source?.value === 'cross-spawn' && exportsAtRuntime(node)) context.report({ node, message: MESSAGE });
       },
       ExportAllDeclaration(node) {
-        if (node.source.value === 'cross-spawn') context.report({ node, message: MESSAGE });
+        if (node.source.value === 'cross-spawn' && node.exportKind !== 'type') context.report({ node, message: MESSAGE });
       },
       ImportExpression(node) {
         if (stringLiteralValue(node.source) === 'cross-spawn') context.report({ node, message: MESSAGE });
