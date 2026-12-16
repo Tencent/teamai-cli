@@ -279,6 +279,24 @@ describe.skipIf(process.platform === 'win32')('the wrapper a hook that deferred 
     expect(recorded('bash')).toBeNull();
   });
 
+  it('falls back to a Node on PATH when the recorded Node is gone', () => {
+    const wrapper = written(path.join(tmp, 'gone', 'node'));
+
+    expect(run(['/bin/sh', wrapper, ...HOOK], {}).status).toBe(7);
+    expect(recorded('node')?.argv.slice(1)).toEqual(HOOK);
+  });
+
+  it('exits 127 with a recovery hint when neither recorded nor PATH Node exists', () => {
+    const wrapper = written(path.join(tmp, 'gone', 'node'));
+    const result = spawnSync('/bin/sh', [wrapper, ...HOOK], {
+      env: { HOME: tmp, PATH: path.join(tmp, '.teamai', 'bin') },
+      encoding: 'utf8',
+    });
+
+    expect(result.status).toBe(127);
+    expect(result.stderr).toContain('no executable Node.js found; run teamai pull');
+  });
+
   it('keeps the file it already wrote when nothing in it changed, and replaces it when its Node did', () => {
     const wrapper = written(path.join(fakeBin, 'node'));
     const first = fs.statSync(wrapper).ino;
