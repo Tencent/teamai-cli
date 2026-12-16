@@ -1450,6 +1450,17 @@ async function syncWorktree(spec: BranchWorktreeSpec, wt: string): Promise<Origi
       return FETCHED;
     }
 
+    // The snapshot holds tracked files only. A dry run of the move refuses where it would overwrite an untracked file.
+    try {
+      await git.raw(['read-tree', '-n', '-m', '-u', 'HEAD', upstream]);
+    } catch (refused) {
+      log.debug(`[${spec.logTag}] dropping unpushed commits would overwrite untracked files; using the local copy: ${refused instanceof Error ? refused.message : String(refused)}`);
+
+      if (carried) await applyDirtySnapshot(spec, git, carried);
+
+      return FETCHED;
+    }
+
     log.debug(`[${spec.logTag}] dropping ${ahead} unpushed commit(s) that conflict with ${upstream}: ${e instanceof Error ? e.message : String(e)}`);
 
     try {
