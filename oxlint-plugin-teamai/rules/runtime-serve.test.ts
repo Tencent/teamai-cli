@@ -45,6 +45,15 @@ export const read = (line: string) => RuntimeRequestSchema.safeParse(JSON.parse(
   expect(output).toContain('Leave parsing requests to serveRuntime');
 });
 
+rule.valid('allows a declaration-level type import from readline', `import type { Interface } from 'node:readline';
+export type LineReader = Interface;`);
+
+rule.valid('allows a type-only named import from readline', `import { type Interface as ReadlineInterface } from 'node:readline';
+export type LineReader = ReadlineInterface;`);
+
+rule.valid('allows a type-only stdin import from node:process', `import { type stdin as ProcessStdin } from 'node:process';
+export type Input = typeof ProcessStdin;`);
+
 rule.valid('allows an adapter returning how an op ended as a state', `export const finished = (op: string) => ({ op, state: 'finished', result: {} });`);
 
 rule.valid('allows a failure for a place, which ends no operation', `export const failed = (handle: string) => ({ event: 'failed', handle, failure: { code: 'x', message: 'y' } });`);

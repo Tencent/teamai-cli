@@ -45,6 +45,14 @@ function isStdinKey(node) {
   return (node.type === 'Identifier' && node.name === 'stdin') || stringLiteralValue(node) === 'stdin';
 }
 
+/** @param {ESTree.ImportDeclaration} node */
+function importsAtRuntime(node) {
+  if (node.importKind === 'type') return false;
+
+  return node.specifiers.length === 0
+    || node.specifiers.some((specifier) => specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type');
+}
+
 export default defineRule({
   meta: {
     type: 'problem',
@@ -65,11 +73,11 @@ export default defineRule({
       ImportDeclaration(node) {
         const from = String(node.source.value);
 
-        if (LINE_READERS.has(from)) readsLines(node);
+        if (LINE_READERS.has(from) && importsAtRuntime(node)) readsLines(node);
 
-        if (PROCESS_MODULES.has(from)) {
+        if (PROCESS_MODULES.has(from) && node.importKind !== 'type') {
           for (const specifier of node.specifiers) {
-            if (specifier.type === 'ImportSpecifier' && isStdinKey(specifier.imported)) readsInput(specifier);
+            if (specifier.type === 'ImportSpecifier' && specifier.importKind !== 'type' && isStdinKey(specifier.imported)) readsInput(specifier);
           }
         }
       },
