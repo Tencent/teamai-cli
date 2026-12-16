@@ -41,6 +41,13 @@ export function inScope(file) {
 function literal(node) {
   if (node?.type === 'TemplateLiteral' && node.expressions.length === 0) return node.quasis[0]?.value.cooked ?? undefined;
 
+  if (node?.type === 'BinaryExpression' && node.operator === '+') {
+    const left = literal(node.left);
+    const right = literal(node.right);
+
+    return left === undefined || right === undefined ? undefined : left + right;
+  }
+
   return stringLiteralValue(node);
 }
 

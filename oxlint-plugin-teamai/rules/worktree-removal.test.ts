@@ -57,6 +57,10 @@ rule.invalid('rejects a removal spelled as template literals', inFunction('drop'
   expect(output).toContain(MESSAGE);
 });
 
+rule.invalid('rejects a removal assembled from string literals', inFunction('drop', "await git(main, ['work' + 'tree', 'rem' + 'ove', dir]);"), (output) => {
+  expect(output).toContain(MESSAGE);
+});
+
 rule.invalid('holds a package added later, with no rule edit', inFunction('close', "await git(main, ['worktree', 'remove', '--force', dir]);"), (output) => {
   expect(output).toContain(MESSAGE);
 }, { filename: 'packages/runtime-newcomer/src/place.ts' });
