@@ -171,6 +171,10 @@ export * as fsp from 'node:fs/promises';`, (output) => {
   expect(output.match(/re-exports or passes on a file module/g)).toHaveLength(3);
 }, { filename: 'src/utils/files.ts' });
 
+valid('allows type-only declarations re-exported from a file module', `export type { Stats } from 'node:fs';
+export { type ReadStream } from 'node:fs';
+export type { FileHandle } from 'node:fs/promises';`);
+
 invalid('rejects a file module passed on as a value: an argument, an export, a property, a return', `import fs from 'node:fs';
 import fse from 'fs-extra';
 declare function readWith(files: object, file: string): string;

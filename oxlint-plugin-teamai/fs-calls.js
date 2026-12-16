@@ -219,7 +219,11 @@ export function passesOnFsModule(sourceCode, node) {
  * @returns {boolean}
  */
 export function reExportsFsModule(node) {
-  return node.source !== null && node.source !== undefined && FS.has(String(node.source.value));
+  if (node.source === null || node.source === undefined || !FS.has(String(node.source.value))) return false;
+
+  if (node.exportKind === 'type') return false;
+
+  return node.type === 'ExportAllDeclaration' || node.specifiers.some((specifier) => specifier.exportKind !== 'type');
 }
 
 /** What a rule says of a file module passed on or re-exported. */

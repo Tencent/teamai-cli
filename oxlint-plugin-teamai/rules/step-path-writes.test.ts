@@ -141,6 +141,10 @@ export { appendFile } from 'node:fs/promises';`, (output) => {
   expect(output.match(/re-exports or passes on a file module/g)).toHaveLength(2);
 });
 
+rule.valid('allows type-only declarations re-exported from a file module', `export type { WriteStreamOptions } from 'node:fs';
+export { type PathLike } from 'node:fs';
+export type { FileHandle } from 'node:fs/promises';`);
+
 rule.invalid('rejects an open for reading and writing', `import fs from 'node:fs';
 export const open = (file: string) => fs.openSync(file, 'r+');`, (output) => {
   expect(output).toContain(MESSAGE);
