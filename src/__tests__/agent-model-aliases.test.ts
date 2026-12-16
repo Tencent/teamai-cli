@@ -37,7 +37,7 @@ import { resetWarnOnce } from '../utils/warn-once.js';
 import { openLedger } from '../resources/delivered-copies.js';
 import { loadStateForScope, saveStateForScope } from '../config.js';
 import { checkoutKey } from '../pull.js';
-import { useToolInstances } from '../tool-registry.js';
+import { AGENT_TOOLS, useToolInstances } from '../tool-registry.js';
 import { ModelProfileSchema, resolveProfile, type ModelAgent } from '../models/profile.js';
 import { switchModelProfile } from '../models/switch.js';
 import type { AgentModelRecords, LocalConfig, TeamaiConfig } from '../types.js';
@@ -1063,6 +1063,79 @@ describe('AgentsHandler pull: model aliases', () => {
       const [candidate] = await scan(['claude']);
       expect(candidate.mergedSpec).toBeUndefined();
       expect(candidate.skipReason).toContain('its model cannot be resolved: Invalid model aliases YAML at models/aliases.yaml');
+    });
+
+    describe('a copy whose edit the team already holds, judged as push reads it (#2538)', () => {
+      const item = (spec: AgentSpec) => ({ name: spec.name, type: 'agents' as const,
+        sourcePath: path.join(repoPath, 'agents', `${spec.name}.yaml`), relativePath: `agents/${spec.name}.yaml` });
+
+      /** Pull `spec` to `tools` through a ledger, as `teamai pull` does, and record what it wrote. */
+      async function deliver(tools: readonly ToolName[], spec: AgentSpec, previous?: ReturnType<typeof openLedger>) {
+        await writeCanonical(spec);
+        for (const tool of tools) await fse.ensureDir(path.join(homeDir, `.${tool}`));
+        const ledger = openLedger(previous?.hashes ?? {}, previous?.agentModels);
+        await handler.pullItem(item(spec), teamConfigFor(tools), localConfig, ledger);
+        await recordModels(ledger.agentModels, ledger.hashes);
+
+        return ledger;
+      }
+
+      /** The copy at `file` with a blank line after its frontmatter, the way many editors save it. */
+      const withBlankLine = async (file: string): Promise<string> => (await fse.readFile(file, 'utf-8')).replace(/\n---\n(?!\n)/, '\n---\n\n');
+
+      it.each([
+        ['an alias model', makeSpec({ model: 'strong', tools: ['Read', 'Bash'], tool_extras: { claude: { color: 'red' }, codex: { model_reasoning_effort: 'medium' } } })],
+        ['a literal model', makeSpec({ model: 'claude-sonnet-4', tools: ['Read'], tool_extras: { claude: { color: 'red' } } })],
+      ] as const)('reads every tool\'s render of an agent with %s as holding the team version', async (_, spec) => {
+        await writeAliases(STRONG);
+        await writeCanonical(spec);
+        const tools = AGENT_TOOLS;
+        for (const tool of tools) await fse.ensureDir(path.join(homeDir, `.${tool}`));
+        // Where muse and agy are installed in user scope.
+        for (const dir of ['.config/muse', '.gemini/config']) await fse.ensureDir(path.join(homeDir, dir));
+        const targets = await handler.deliveryTargets(teamConfigFor(tools), localConfig, item(spec));
+
+        // Every agent tool: Trae writes no user-scope agents.
+        expect(targets.map(({ tool }) => tool)).toEqual(AGENT_TOOLS.filter((tool) => tool !== 'trae'));
+        const notHeld = targets.filter(({ content, holdsTeamVersion }) => holdsTeamVersion?.(content!) !== true).map(({ tool }) => tool);
+        expect(notHeld).toEqual([]);
+      });
+
+      it('writes the render over a copy whose instructions edit the team merged, as push finds nothing to push', async () => {
+        await writeAliases(STRONG);
+        const spec = makeSpec({ model: 'strong' });
+        const first = await deliver(['claude', 'codex'], spec);
+        const copy = path.join(homeDir, '.claude/agents/implementer.md');
+        await editDeployed('claude', spec.name, () => {}, 'Member edit.');
+        await fse.writeFile(copy, await withBlankLine(copy));
+        const merged = { ...spec, instructions: 'Member edit.' };
+        await writeCanonical(merged);
+
+        expect(await scan(['claude', 'codex'])).toEqual([]);
+        const again = await deliver(['claude', 'codex'], merged, first);
+
+        expect(again.kept).toEqual([]);
+        expect(again.hashes[copy]).toBe(crypto.createHash('sha256').update(await fse.readFile(copy)).digest('hex'));
+      });
+
+      it('keeps a copy whose model the member set by hand over an alias, even when its spec merges back unchanged', async () => {
+        await writeAliases(STRONG);
+        const spec = makeSpec({ model: 'strong' });
+        const first = await deliver(['claude'], spec);
+        const copy = path.join(homeDir, '.claude/agents/implementer.md');
+        await editDeployed('claude', spec.name, (fields) => { fields['model'] = 'sonnet'; });
+        await fse.writeFile(copy, await withBlankLine(copy));
+        const edited = await fse.readFile(copy, 'utf-8');
+
+        const [candidate] = await scan(['claude']);
+        expect(candidate.mergedSpec).toBeUndefined();
+        expect(candidate.skipReason).toContain('its claude copy');
+
+        const again = await deliver(['claude'], spec, first);
+
+        expect(again.kept).toEqual([{ dest: copy, teamRelPath: 'agents/implementer.yaml', teamChanged: false }]);
+        expect(await fse.readFile(copy, 'utf-8')).toBe(edited);
+      });
     });
   });
 
