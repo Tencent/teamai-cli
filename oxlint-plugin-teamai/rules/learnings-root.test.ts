@@ -10,6 +10,16 @@ import path from 'node:path';
 const root = path.join(getKnowledgeDir(config), 'learnings');
 `, (output) => expect(output).toContain('learningsRoots(localConfig)'));
 
+  rule.invalid('reports a named path join import', `
+import { join } from 'node:path';
+const root = join(getKnowledgeDir(config), 'learnings');
+`);
+
+  rule.invalid('reports a path namespace import under another name', `
+import * as nodePath from 'node:path';
+const root = nodePath.join(getKnowledgeDir(config), 'learnings');
+`);
+
   rule.invalid('reports an absolute learnings suffix', `
 import path from 'node:path';
 const root = path.resolve(base, '/learnings');
