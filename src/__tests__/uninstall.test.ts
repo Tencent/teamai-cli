@@ -968,6 +968,7 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     const { runsDrivenIn } = store;
     let checks = 0;
     let driving: ReturnType<typeof takeRunLock<boolean>> | undefined;
+    let driverSettled: Promise<unknown> | undefined;
     let uninstalled = (): void => undefined;
     const ended = new Promise<void>((resolve) => { uninstalled = resolve; });
     // A driver of the run starts right after the check uninstall makes once it is confirmed, and writes the run's
@@ -982,6 +983,8 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
 
           return true;
         }, { waitMs: 0 });
+        // The driver can reject before releaseLock resumes. Assert the original rejection below.
+        driverSettled = driving.catch(() => undefined);
       }
 
       return driven;
@@ -1005,7 +1008,7 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     vi.spyOn(update, 'releaseLock').mockImplementation(async (lock) => {
       await releaseLock(lock);
 
-      if (lock === removal) await Promise.race([triedRemoval, driving?.catch(() => undefined)]);
+      if (lock === removal) await Promise.race([triedRemoval, driverSettled]);
     });
 
     await uninstall({ force: true });
