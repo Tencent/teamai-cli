@@ -25,7 +25,7 @@ import { recordedNamespace } from '../utils/pending-push.js';
 import { itemCandidate, resolveNamespacedItems, type NamespaceResolution } from '../namespace-resolver.js';
 import { getFileContentAtRev, getFileContentWhenAdded, isPastVersionOf } from '../utils/git.js';
 import {
-  describeMembersDirLeft, forgetDelivered, removeDelivered, isLink, isTeamaiCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy, recordDelivered, recordedUnchanged,
+  describeKeptDir, describeMembersDirLeft, forgetDelivered, removeDelivered, isLink, isTeamaiCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy, recordDelivered, recordedUnchanged,
   type DeliveredHashes, type DeliveryLedger,
 } from './delivered-copies.js';
 import { debugOnce, warnOnce } from '../utils/warn-once.js';
@@ -2726,7 +2726,7 @@ async function removeStaleAgentSiblings(
     }
 
     if (removal === 'notTeamais') {
-      warnOnce(describeMembersDirLeft(sibling, `agents/${stem}`, 'pull'));
+      warnOnce(await describeKeptDir(sibling, `agents/${stem}`, 'pull'));
       continue;
     }
 
