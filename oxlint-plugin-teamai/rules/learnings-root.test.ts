@@ -20,6 +20,11 @@ import * as nodePath from 'node:path';
 const root = nodePath.join(getKnowledgeDir(config), 'learnings');
 `);
 
+  rule.invalid('reports a computed join on an imported path namespace', `
+import * as nodePath from 'node:path';
+const root = nodePath['join'](getKnowledgeDir(config), 'learnings');
+`);
+
   rule.invalid('reports an absolute learnings suffix', `
 import path from 'node:path';
 const root = path.resolve(base, '/learnings');

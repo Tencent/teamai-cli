@@ -1,6 +1,6 @@
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource, isOneOf, variableOf } from '../utils.js';
+import { inProductionSource, isOneOf, stringLiteralValue, variableOf } from '../utils.js';
 
 const PATH_MODULES = new Set(['path', 'node:path']);
 
@@ -12,7 +12,7 @@ const PATH_MODULES = new Set(['path', 'node:path']);
 function memberName(node) {
   if (!node.computed && node.property.type === 'Identifier') return node.property.name;
 
-  return node.property.type === 'Literal' && node.property.value === 'string' ? node.property.value : undefined;
+  return stringLiteralValue(node.property);
 }
 
 /** @param {import('@oxlint/plugins').ESTree.ImportSpecifier} specifier */
