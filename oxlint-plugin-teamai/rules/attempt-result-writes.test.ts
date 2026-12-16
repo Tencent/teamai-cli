@@ -26,6 +26,27 @@ export async function keep(config: never, run: never, attempt: never, text: stri
     expect(output).toContain('a bare writeFile(');
   });
 
+  rule.invalid('reports a result path made through an imported helper alias', `
+import fs from 'node:fs/promises';
+import { attemptResultPath as resultFileFor } from '../../store.js';
+export async function keep(config: never, run: never, attempt: never, text: string): Promise<void> {
+  await fs.writeFile(resultFileFor(config, run, attempt), text);
+}
+`, (output) => {
+    expect(output).toContain('a bare writeFile(');
+  });
+
+  rule.invalid('reports a name bound to an imported helper alias', `
+import fs from 'node:fs/promises';
+import { attemptResultPath as resultFileFor } from '../../store.js';
+export async function keep(config: never, run: never, attempt: never, text: string): Promise<void> {
+  const resultFile = resultFileFor(config, run, attempt);
+  await fs.writeFile(resultFile, text);
+}
+`, (output) => {
+    expect(output).toContain('a bare writeFile(');
+  });
+
   rule.invalid('reports a write to the resultPath a tool launch carries', `
 import { writeJsonAtomic } from '../../../utils/fs.js';
 export async function keep(input: { resultPath: string }, output: string): Promise<void> {

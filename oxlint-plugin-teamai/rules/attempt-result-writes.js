@@ -25,9 +25,12 @@ function calleeName(callee) {
 /**
  * Whether `node` is a call of `attemptResultPath`.
  * @param {ESTree.Node | null | undefined} node
+ * @param {ReadonlySet<string>} names
  */
-function isResultPathCall(node) {
-  return node?.type === 'CallExpression' && calleeName(node.callee) === 'attemptResultPath';
+function isResultPathCall(node, names) {
+  if (node?.type !== 'CallExpression') return false;
+
+  return node.callee.type === 'Identifier' ? names.has(node.callee.name) : calleeName(node.callee) === 'attemptResultPath';
 }
 
 export default defineRule({
@@ -39,6 +42,8 @@ export default defineRule({
     if (!inProductionSource(context) || isOneOf(context, [OWNER])) return {};
     /** Names bound to `attemptResultPath(...)` in this file. */
     const bound = new Set();
+    /** Local names of the helper that builds an attempt's result path. */
+    const pathMakers = new Set(['attemptResultPath']);
 
     /**
      * Whether `target` names an attempt's result file: `attemptResultPath(...)`, a name bound to one, or a `resultPath`,
@@ -46,7 +51,7 @@ export default defineRule({
      * @param {ESTree.Node | undefined} target
      */
     const namesResultFile = (target) => {
-      if (isResultPathCall(target)) return true;
+      if (isResultPathCall(target, pathMakers)) return true;
 
       if (target?.type === 'Identifier') return bound.has(target.name) || target.name === 'resultPath';
 
@@ -54,8 +59,13 @@ export default defineRule({
     };
 
     return {
+      ImportSpecifier(node) {
+        const imported = node.imported.type === 'Identifier' ? node.imported.name : node.imported.value;
+
+        if (imported === 'attemptResultPath') pathMakers.add(node.local.name);
+      },
       VariableDeclarator(node) {
-        if (node.id.type === 'Identifier' && isResultPathCall(node.init)) bound.add(node.id.name);
+        if (node.id.type === 'Identifier' && isResultPathCall(node.init, pathMakers)) bound.add(node.id.name);
       },
       CallExpression(node) {
         const name = calleeName(node.callee);
