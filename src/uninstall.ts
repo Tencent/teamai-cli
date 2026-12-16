@@ -1344,6 +1344,9 @@ async function buildRemovalPlan(
   const perTool = new Map<string, ToolResources>();
   const rulesDirsByTool = new Map<string, readonly string[]>();
   const agentDirsByTool = new Map<string, readonly string[]>();
+  // The skills roots teamai writes in self mode, per tool: init seeds them and uninstall takes them back when empty
+  // (#1880). Only `.claude/skills` was pruned before, by name.
+  const seededSkillDirsByTool = new Map<string, readonly string[]>();
   const globalAdapters = localConfig.scope === 'user';
   const otherInstalls = globalAdapters ? [] : await installsSharingHome(getDataHome(localConfig));
   const { loadLocalAgentConfig } = await import('./local-agent.js');
@@ -1370,6 +1373,8 @@ async function buildRemovalPlan(
     if (globalAdapters && (tool === 'hermes' || tool === 'omp' || tool === 'opencode')) {
       for (const home of await toolHomesAcrossProfiles(tool)) skillWrites.add(path.join(home, 'skills'));
     }
+
+    seededSkillDirsByTool.set(tool, [...skillWrites]);
 
     perTool.set(
       tool,
@@ -1630,7 +1635,7 @@ async function buildRemovalPlan(
     keptFiles: [],
     ruleDirs: [...new Set([...rulesDirsByTool.values()].flat())],
     agentDirs: [...new Set([...agentDirsByTool.values()].flat())],
-    seededDirs: isSelfMode(localConfig) ? [...new Set(toolsToMerge.flatMap((tool) => [...rulesDirsByTool.get(tool) ?? [], ...agentDirsByTool.get(tool) ?? []]))] : [],
+    seededDirs: isSelfMode(localConfig) ? [...new Set(toolsToMerge.flatMap((tool) => [...rulesDirsByTool.get(tool) ?? [], ...agentDirsByTool.get(tool) ?? [], ...seededSkillDirsByTool.get(tool) ?? []]))] : [],
     instanceFolders: instanceFoldersOf(toolsToMerge, toolPaths, baseDir),
     opencodeOwnedGlobs: [],
     agentFiles: [],
