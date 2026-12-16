@@ -20,6 +20,20 @@ export const parsed = parseMatter('---\\ntitle: hi\\n---\\n');
 export const rendered = stringifyFrontmatter({ title: 'hi' }, 'body');
 `);
 
+rule.valid('allows a declaration-level type import from gray-matter', `
+import type { GrayMatterOption } from 'gray-matter';
+export type Options = GrayMatterOption;
+`);
+
+rule.valid('allows a type-only specifier in a named import', `
+import { type GrayMatterOption } from 'gray-matter';
+export type Options = GrayMatterOption;
+`);
+
+rule.valid('allows type-only re-exports from gray-matter', `
+export type { GrayMatterOption } from 'gray-matter';
+`);
+
 rule.invalid('rejects importing gray-matter in production source', `
 import matter from 'gray-matter';
 export const parsed = matter('---\\ntitle: hi\\n---\\n');
