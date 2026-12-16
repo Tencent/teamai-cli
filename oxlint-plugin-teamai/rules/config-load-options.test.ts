@@ -14,6 +14,11 @@ rule.valid('keeps default behavior inside the loader owner', `await loadLocalCon
 rule.valid('allows a fixture to exercise default migration behavior', `await loadLocalConfig();`, { filename: 'src/__tests__/config.test.ts' });
 rule.valid('allows a locally explained write path', `// oxlint-disable-next-line teamai/config-load-options -- this command always writes and refuses dry-run before loading\nawait loadLocalConfig();`);
 rule.valid('recognizes a quoted preview property', `await loadLocalConfig({ 'dryRun': true });`);
+rule.valid('keeps preview options checked with satisfies', `await loadLocalConfig({ dryRun: true } satisfies LoadOptions);`);
+rule.valid('keeps a const preview on a conditional branch', `await autoDetectInit(cwd, preview ? { dryRun: true } as const : options);`);
+rule.valid('forwards a non-null options object', `await loadLocalConfigForScope('user', undefined, options!);`);
+rule.valid('checks options inside an angle bracket assertion', `await loadLocalConfig(<LoadOptions>{ dryRun: true });`);
+rule.invalid('still checks the properties inside a const assertion', `await loadLocalConfig({ children: false } as const);`);
 rule.invalid('rejects a quoted unrelated option', `await loadLocalConfig({ 'children': false });`);
 rule.valid('forwards options held by the command context', `await loadLocalConfig(command.loadOptions);`);
 rule.valid('forwards options returned by a preview policy helper', `await loadLocalConfig(previewOptions());`);
