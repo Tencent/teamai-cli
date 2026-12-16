@@ -33,11 +33,21 @@ export default defineRule({
       ? (key.type === 'Identifier' && names.has(key.name)) || stringLiteralValue(key) === SPELLING
       : key.type === 'Identifier' && key.name === SPELLING);
 
+    /** @param {import('@oxlint/plugins').ESTree.Node | null | undefined} node */
+    const hasMarkerValue = (node) => (node?.type === 'Identifier' && names.has(node.name))
+      || stringLiteralValue(node) === SPELLING
+      || (node?.type === 'TemplateLiteral' && node.expressions.length === 0 && node.quasis[0]?.value.cooked === SPELLING);
+
     return {
       ImportSpecifier(node) {
         const imported = node.imported.type === 'Identifier' ? node.imported.name : stringLiteralValue(node.imported);
 
         if (imported === NAME) names.add(node.local.name);
+      },
+      VariableDeclarator(node) {
+        if (node.id.type === 'Identifier' && node.parent?.type === 'VariableDeclaration' && node.parent.kind === 'const' && hasMarkerValue(node.init)) {
+          names.add(node.id.name);
+        }
       },
       // A read off any env object. Assigning or deleting the property sets the marker for a process, which is allowed.
       MemberExpression(node) {
