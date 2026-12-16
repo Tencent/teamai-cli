@@ -44,6 +44,20 @@ export const parentOf = (pid: number) => {
   return fs.readFileSync(\`/proc/\${pid}/stat\`, 'utf8');
 };`);
 
+rule.valid('allows a /proc read told through an imported alias', `import fs from 'node:fs';
+import { tellProcessRead as announceProcessRead } from '@teamai/shared/process-group';
+export const parentOf = (pid: number) => {
+  announceProcessRead({ ps: ['-o', 'ppid=', '-p', String(pid)], spawned: false });
+  return fs.readFileSync(\`/proc/\${pid}/stat\`, 'utf8');
+};`);
+
+rule.valid('allows a /proc read told through a namespace import', `import fs from 'node:fs';
+import * as processGroup from '@teamai/shared/process-group';
+export const parentOf = (pid: number) => {
+  processGroup.tellProcessRead({ ps: ['-o', 'ppid=', '-p', String(pid)], spawned: false });
+  return fs.readFileSync(\`/proc/\${pid}/stat\`, 'utf8');
+};`);
+
 rule.valid('allows /proc as a mount a sandbox gives, which reads no process', `export const args = ['--proc', '/proc', '--dev', '/dev'];`, { filename: 'packages/runtime-sandbox/src/providers/bwrap.ts' });
 
 rule.valid('allows a test to read /proc', `import fs from 'node:fs';

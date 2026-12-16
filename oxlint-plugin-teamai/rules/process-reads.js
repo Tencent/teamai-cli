@@ -1,12 +1,14 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 
+import { namesExport } from '../imports.js';
 import { inProductionSource, stringLiteralValue } from '../utils.js';
 
 const MESSAGE = 'This reads a process from /proc, which Linux answers from /proc where macOS runs ps, and the agent wait budget runs on Linux, so CI would not see the wait macOS has. Tell the read with tellProcessRead from @teamai/shared/process-group, as the ps macOS runs for it, or read it through process-group.';
 
 /** The one call that tells a process read, which a module reading `/proc` makes. */
 const TELL = 'tellProcessRead';
+const TELL_MODULES = new Set(['@teamai/shared/process-group']);
 
 /**
  * Whether `text`, where `node` stands, names a path under `/proc`: any text that starts with `/proc/`, and `/proc`
@@ -41,6 +43,7 @@ export default defineRule({
   },
   create(context) {
     if (!inProductionSource(context)) return {};
+    const { sourceCode } = context;
     /** @type {ESTree.Node[]} */
     const reads = [];
     /** The names a bare `/proc` is first stored in, and each use of a name a path is built or opened from. */
@@ -70,7 +73,9 @@ export default defineRule({
       },
       /** @param {ESTree.CallExpression} node */
       CallExpression(node) {
-        if (node.callee.type === 'Identifier' && node.callee.name === TELL) isTelling = true;
+        const imported = namesExport(sourceCode, node.callee, { modules: TELL_MODULES, name: TELL });
+
+        if (imported === true || (imported === undefined && node.callee.type === 'Identifier' && node.callee.name === TELL)) isTelling = true;
       },
       'Program:exit'() {
         if (isTelling) return;
