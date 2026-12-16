@@ -207,8 +207,18 @@ function inHome(text: string): boolean {
  * What a runtime shows of an attempt's place in the run's details: a label, a link to open it, and up to 8 facts. A
  * runtime never puts a secret or a path in the member's home in it; one that names such a path is not shown.
  */
+export const RUNTIME_DISPLAY_LABEL_MAX = 80;
+
+/** `label` cut to the display limit without leaving the first half of a surrogate pair at the end. */
+export function fitDisplayLabel(label: string): string {
+  if (label.length <= RUNTIME_DISPLAY_LABEL_MAX) return label;
+  const last = label.charCodeAt(RUNTIME_DISPLAY_LABEL_MAX - 1);
+
+  return label.slice(0, last >= 0xd800 && last <= 0xdbff ? RUNTIME_DISPLAY_LABEL_MAX - 1 : RUNTIME_DISPLAY_LABEL_MAX);
+}
+
 export const RuntimeDisplaySchema = z.object({
-  label: z.string().min(1).max(80),
+  label: z.string().min(1).max(RUNTIME_DISPLAY_LABEL_MAX),
   url: z.string().max(2048).regex(DISPLAY_LINK, 'A display url is http(s) or an app scheme').optional(),
   fields: z.record(z.string().min(1).max(40), z.string().max(200))
     .refine((fields) => Object.keys(fields).length <= 8, 'A display holds at most 8 fields').optional(),

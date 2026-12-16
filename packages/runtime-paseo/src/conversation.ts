@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
-  CANCEL_FAILED, PromptResultSchema, PromptSessionSchema, type PromptUsageSchema, RUN_DIR_ENV, WORKFLOW_DIR_ENV, type OpId, type OpState, type PromptResult, type RuntimeDisplay,
+  CANCEL_FAILED, fitDisplayLabel, PromptResultSchema, PromptSessionSchema, type PromptUsageSchema, RUN_DIR_ENV, WORKFLOW_DIR_ENV, type OpId, type OpState, type PromptResult, type RuntimeDisplay,
   type RuntimeFailure, type RuntimeRequest,
 } from '@teamai/runtime-protocol';
 import type { OpEnd } from '@teamai/runtime-kit/ledger';
@@ -442,7 +442,7 @@ export function conversations(state: ProcessState, { ensureProvider }: { ensureP
 
   /** What the run's details show of a prompt's agent: its title, a link that opens it in Paseo, and where it runs. */
   const agentDisplay = (record: AgentPrompt, workspace: string | undefined, live: Daemon): RuntimeDisplay => ({
-    label: record.create.title.slice(0, 80),
+    label: fitDisplayLabel(record.create.title),
     url: live.link(record.create.agentId),
     fields: { agent: record.create.agentId, ...(workspace && { workspace }), model: record.create.config.provider },
   });

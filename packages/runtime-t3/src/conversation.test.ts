@@ -14,6 +14,18 @@ describe('teamai-runtime-t3', () => {
   describe('a prompt step', () => {
     usePromptStep();
 
+    it('keeps a launched thread label from ending in half of a surrogate pair', async () => {
+      const { runtime, handle } = await opened();
+      const op = 'op-0000000b';
+
+      runtime.send(prompt(handle, op, { step: `${'a'.repeat(79)}😀` }));
+
+      const shown = await runtime.next((line) => line['op'] === op && line['event'] === 'display');
+      expect(RuntimeMessageSchema.safeParse(shown).success).toBe(true);
+      expect(shown).toMatchObject({ display: { label: 'a'.repeat(79) } });
+      expect(await ended(runtime, op)).toMatchObject({ event: 'finished' });
+    });
+
     describe('with no mode or model set for the step', () => {
       it.each<{ set: string; settings: Line; options: Line; mode: string }>([
         { set: 'the member\'s T3 default mode', settings: { defaultRuntimeMode: 'approval-required' }, options: {}, mode: 'approval-required' },

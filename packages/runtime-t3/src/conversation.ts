@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  CANCEL_FAILED, PromptResultSchema, RUN_DIR_ENV, WORKFLOW_DIR_ENV,
+  CANCEL_FAILED, fitDisplayLabel, PromptResultSchema, RUN_DIR_ENV, WORKFLOW_DIR_ENV,
   type ConfinedPrompt, type OpId, type OpState, type PromptLease, type PromptResult, type RuntimeDisplay, type RuntimeFailure, type RuntimeRequest,
 } from '@teamai/runtime-protocol';
 import type { OpEnd } from '@teamai/runtime-kit/ledger';
@@ -174,7 +174,7 @@ function threadMention(environment: Environment, threadId: string): string {
 
 /** What the run's details show of a thread: its title, its link, its id and model. */
 export function threadDisplay(thread: ThreadRecord, environment: Environment): RuntimeDisplay {
-  return { label: thread.title.slice(0, 80), url: threadLink(environment, thread.threadId), fields: { thread: thread.threadId.slice(0, 200), model: thread.model, environment: environment.label } };
+  return { label: fitDisplayLabel(thread.title), url: threadLink(environment, thread.threadId), fields: { thread: thread.threadId.slice(0, 200), model: thread.model, environment: environment.label } };
 }
 
 /**

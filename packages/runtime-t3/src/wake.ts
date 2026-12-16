@@ -1,4 +1,4 @@
-import { WAKE_COMMAND, type OpId, type RuntimeFailure, type RuntimeMessage, type WakeRequest } from '@teamai/runtime-protocol';
+import { fitDisplayLabel, WAKE_COMMAND, type OpId, type RuntimeFailure, type RuntimeMessage, type WakeRequest } from '@teamai/runtime-protocol';
 import { threadLink } from './conversation.js';
 import type { Serving, Session } from './runtime.js';
 import { DRIVER_NAMES, toolOf } from './sessions.js';
@@ -205,7 +205,7 @@ export function wakes({ serving }: { serving: Serving }) {
       kind: 'woken',
       message: {
         op: request.op, event: 'woken', where: link.label,
-        display: { label: title.slice(0, 80), url: threadLink(link, launched.threadId), fields: { thread: launched.threadId.slice(0, 200), environment: link.label } },
+        display: { label: fitDisplayLabel(title), url: threadLink(link, launched.threadId), fields: { thread: launched.threadId.slice(0, 200), environment: link.label } },
       },
     };
   };

@@ -1,4 +1,4 @@
-import type { RuntimeDisplay, RuntimeFailure, RuntimeRequest } from '@teamai/runtime-protocol';
+import { fitDisplayLabel, type RuntimeDisplay, type RuntimeFailure, type RuntimeRequest } from '@teamai/runtime-protocol';
 import type { Daemon } from './daemon/connect.js';
 import { resolvedDir, type AgentPrompt, type Place } from './journal.js';
 import { isStillRunning, isStopped, late, STOP_SETTLE_MS, withoutDaemon, type Conversations } from './conversation.js';
@@ -47,7 +47,7 @@ export function workspaces(state: ProcessState, { ensureProvider, conversation }
     // A worktree Paseo has not opened yet shows nothing until it has.
     if (!place.workspace) return undefined;
 
-    return { label: `Paseo workspace ${place.workspace.name}`.slice(0, 80), fields: { workspace: place.workspace.id, daemon: `Paseo ${live.version}` } };
+    return { label: fitDisplayLabel(`Paseo workspace ${place.workspace.name}`), fields: { workspace: place.workspace.id, daemon: `Paseo ${live.version}` } };
   };
 
   async function open(live: Daemon, request: Extract<RuntimeRequest, { type: 'open' }>): Promise<void> {

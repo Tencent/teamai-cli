@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { OpState, RuntimeDisplay, RuntimeFailure, RuntimeRequest } from '@teamai/runtime-protocol';
+import { fitDisplayLabel, type OpState, type RuntimeDisplay, type RuntimeFailure, type RuntimeRequest } from '@teamai/runtime-protocol';
 import { registerThrough, WRAPPER_PREFIX } from '@teamai/runtime-kit/outer';
 import { endedIn, stillRuns, STOP_WAIT_MS, tasksOf, TERMINAL, threadDisplay, threadLink, whyNotStopped, type Conversations } from './conversation.js';
 import type { InstanceAdder } from './instances.js';
@@ -58,7 +58,7 @@ export async function projectAt(t3: T3, dir: string): Promise<Project | undefine
 function placeDisplay(place: PlaceRecord, environment: Environment): RuntimeDisplay {
   if (place.kind === 'confined') return { label: 'T3 · judge', fields: { environment: environment.label } };
 
-  return { label: `T3 · ${place.projectTitle}`.slice(0, 80), fields: { environment: environment.label, project: place.projectTitle } };
+  return { label: fitDisplayLabel(`T3 · ${place.projectTitle}`), fields: { environment: environment.label, project: place.projectTitle } };
 }
 
 /** What `promise` gave within `ms`, or that it had not by then; it may still settle later. */

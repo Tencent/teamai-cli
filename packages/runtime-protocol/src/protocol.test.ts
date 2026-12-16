@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { boundedStdout, fitReason, PromptLeaseSchema, runsCommand, RuntimeMessageSchema, RuntimeRequestSchema, UNAVAILABLE_REASON_MAX } from './protocol.js';
+import { boundedStdout, fitDisplayLabel, fitReason, PromptLeaseSchema, runsCommand, RuntimeMessageSchema, RuntimeRequestSchema, UNAVAILABLE_REASON_MAX } from './protocol.js';
+
+describe('a runtime display label', () => {
+  it('is cut without leaving the first half of a surrogate pair at the end', () => {
+    expect(fitDisplayLabel(`${'a'.repeat(79)}😀tail`)).toBe('a'.repeat(79));
+  });
+
+  it('keeps a complete supplementary character that exactly fills the limit', () => {
+    expect(fitDisplayLabel(`${'a'.repeat(78)}😀tail`)).toBe(`${'a'.repeat(78)}😀`);
+  });
+});
 
 describe('a reason a runtime gives in init\'s unavailable', () => {
   it('stays as it is when it fits', () => {

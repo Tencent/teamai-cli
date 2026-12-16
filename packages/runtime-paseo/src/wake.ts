@@ -1,5 +1,5 @@
 import type { PaseoAgentConfig } from '@getpaseo/client';
-import { WAKE_COMMAND, type OpId, type RuntimeFailure, type RuntimeMessage, type WakeRequest } from '@teamai/runtime-protocol';
+import { fitDisplayLabel, WAKE_COMMAND, type OpId, type RuntimeFailure, type RuntimeMessage, type WakeRequest } from '@teamai/runtime-protocol';
 import { agentIdOf } from './conversation.js';
 import type { Daemon } from './daemon/connect.js';
 import type { Host } from './daemon/host.js';
@@ -93,7 +93,7 @@ export function wakes({ ledger, write, fail }: Pick<ProcessState, 'ledger' | 'wr
 
         return {
           kind: 'woken',
-          message: { op: request.op, event: 'woken', where: saved.label, display: { label: title.slice(0, 80), url: host.link(agentId), fields: { agent: agentId, host: saved.label } } },
+          message: { op: request.op, event: 'woken', where: saved.label, display: { label: fitDisplayLabel(title), url: host.link(agentId), fields: { agent: agentId, host: saved.label } } },
         };
       } catch (error) {
         const why = (error instanceof Error ? error.message : String(error)).replace(/\.$/, '');
