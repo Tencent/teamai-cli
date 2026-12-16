@@ -1,5 +1,10 @@
 import { ruleHarness } from '../test/harness.ts';
 const rule = ruleHarness('teamai/rules-locate', { filename: 'src/resources/rules.ts' });
 rule.invalid('rejects MCP lookup during rules activation', `locate(tool, 'mcp', install);`);
+rule.invalid('rejects MCP lookup through an imported locate alias', `import { locate as resolveLocation } from '../locate.js';
+resolveLocation(tool, 'mcp', install);`);
+rule.invalid('rejects MCP lookup through a namespace import', `import * as locations from '../locate.js';
+locations.locate(tool, 'mcp', install);`);
+rule.invalid('rejects MCP lookup written as a plain template', `locate(tool, \`mcp\`, install);`);
 rule.valid('allows rules lookups', `locate(tool, 'rules', install);`);
 rule.valid('allows MCP in its own resource handler', `locate(tool, 'mcp', install);`, { filename: 'src/resources/mcp.ts' });
