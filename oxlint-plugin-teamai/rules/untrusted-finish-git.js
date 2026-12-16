@@ -1,10 +1,17 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource } from '../utils.js';
+import { inProductionSource, stringLiteralValue } from '../utils.js';
 
 /** The factory of the git that runs in a checkout a step controlled. */
 const UNTRUSTED = 'untrustedGit';
+
+/** @param {ESTree.MemberExpression} node @returns {string | undefined} */
+function memberName(node) {
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+
+  return stringLiteralValue(node.property);
+}
 
 /**
  * The name a call is made by, through any `await`: `f` of `f()`, of `await f()` and of `ns.f()`.
@@ -18,7 +25,7 @@ function calledName(node) {
 
   if (call.callee.type === 'Identifier') return call.callee.name;
 
-  return call.callee.type === 'MemberExpression' && call.callee.property.type === 'Identifier' ? call.callee.property.name : undefined;
+  return call.callee.type === 'MemberExpression' ? memberName(call.callee) : undefined;
 }
 
 /**
@@ -28,7 +35,7 @@ function calledName(node) {
 function isHostGit(node) {
   if (node.type === 'Identifier') return node.name === 'git';
 
-  return node.type === 'MemberExpression' && node.property.type === 'Identifier' && node.property.name === 'git';
+  return node.type === 'MemberExpression' && memberName(node) === 'git';
 }
 
 /**
@@ -145,7 +152,7 @@ export default defineRule({
         const { callee } = node;
 
         const isCommit = callee.type === 'Identifier' ? commitNames.has(callee.name)
-          : callee.type === 'MemberExpression' && callee.property.type === 'Identifier' && callee.property.name === 'commitWork';
+          : callee.type === 'MemberExpression' && memberName(callee) === 'commitWork';
 
         if (isCommit) commits.push({ node, scopes: [...scopes] });
       },

@@ -107,6 +107,20 @@ export async function finish(root: string, start: string): Promise<unknown> {
 }
 `);
 
+  rule.invalid('reports a commit through a computed namespace member', `
+import * as worktree from '../worktree.js';
+export async function finish(root: string, start: string): Promise<unknown> {
+  return worktree['commitWork'](root, 'teamai: s', start, worktree['git']);
+}
+`);
+
+  rule.valid('allows computed namespace unsafe-git helpers', `
+import * as worktree from '../worktree.js';
+export async function finish(root: string, start: string): Promise<unknown> {
+  return worktree.commitWork(root, 'teamai: s', start, worktree['untrustedGit']({}));
+}
+`, { filename: 'src/workflow/place/writer.ts' });
+
   rule.valid('allows a commit through a renamed or namespaced commitWork given untrustedGit', `
 import * as worktree from '../worktree.js';
 import { commitWork as commit, untrustedGit } from '../worktree.js';
