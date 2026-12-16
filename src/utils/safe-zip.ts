@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { unzipSync, type Unzipped } from 'fflate';
 import { writeRegularFile } from '@teamai/shared/regular-file';
-import { ensureDir } from './fs.js';
+import { ensureDir, pathExists, remove } from './fs.js';
 import { assertWithinRoot } from './path-safety.js';
 
 /** Maximum accepted compressed ZIP archive size (50 MiB). */
@@ -242,20 +242,29 @@ export async function extractSafeZipToDir(
 ): Promise<void> {
   const entries = readSafeZipEntries(zip, limits);
   const resolvedRoot = path.resolve(extractDir);
+  const existed = await pathExists(resolvedRoot);
   await ensureDir(resolvedRoot);
 
-  for (const [entryPath, bytes] of Object.entries(entries)) {
-    if (entryPath.endsWith('/') || entryPath.endsWith('\\')) continue;
+  try {
+    for (const [entryPath, bytes] of Object.entries(entries)) {
+      if (entryPath.endsWith('/') || entryPath.endsWith('\\')) continue;
 
-    const normalized = entryPath.replaceAll('\\', '/');
-    const outPath = path.resolve(resolvedRoot, normalized);
-    assertWithinRoot(resolvedRoot, outPath, `path traversal detected in ZIP archive: ${entryPath}`);
+      const normalized = entryPath.replaceAll('\\', '/');
+      const outPath = path.resolve(resolvedRoot, normalized);
+      assertWithinRoot(resolvedRoot, outPath, `path traversal detected in ZIP archive: ${entryPath}`);
 
-    if (outPath === resolvedRoot) {
-      throw new Error(`path traversal detected in ZIP archive: ${entryPath}`);
+      if (outPath === resolvedRoot) {
+        throw new Error(`path traversal detected in ZIP archive: ${entryPath}`);
+      }
+
+      await ensureDir(path.dirname(outPath));
+      await writeRegularFile(outPath, bytes);
+    }
+  } catch (error) {
+    if (!existed) {
+      await remove(resolvedRoot).catch(() => undefined);
     }
 
-    await ensureDir(path.dirname(outPath));
-    await writeRegularFile(outPath, bytes);
+    throw error;
   }
 }

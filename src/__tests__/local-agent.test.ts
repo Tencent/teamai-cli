@@ -5454,4 +5454,104 @@ describe('local-agent: safe ZIP extraction for skills and rules', () => {
     expect(acks[0]?.status).toBe('failed');
     expect(String(acks[0]?.error ?? '')).toMatch(/maximum extracted size|too large/i);
   });
+
+  it('discards partial skill extraction and reports failed ack when extraction fails after writing files', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const brokenZip = zipSync({
+      'partial-skill/SKILL.md': strToU8('---\nname: partial-skill\ndescription: broken\n---\n'),
+      'partial-skill/conflict': strToU8('regular file'),
+      'partial-skill/conflict/nested.txt': strToU8('fails after earlier writes'),
+    });
+
+    const acks = await runZipCommand({
+      id: 14,
+      type: 'install_skill',
+      skill_slug: 'partial-skill',
+      skill_version: '1.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, brokenZip);
+
+    expect(acks[0]?.status).toBe('failed');
+    expect(String(acks[0]?.error ?? '')).not.toBe('');
+    expect(await fse.pathExists(path.join(tmpDir, '.codebuddy', 'skills', 'partial-skill'))).toBe(false);
+    expect(await fse.readdir(path.join(tmpDir, '.codebuddy', 'skills'))).toEqual([]);
+  });
+
+  it('preserves the previously installed skill version and manifest when an update fails mid-extraction', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const v1Zip = zipSync({
+      'safe-skill/SKILL.md': strToU8('---\nname: safe-skill\ndescription: v1\n---\n# v1\n'),
+      'safe-skill/v1.txt': strToU8('keep-v1'),
+    });
+
+    const installAcks = await runZipCommand({
+      id: 15,
+      type: 'install_skill',
+      skill_slug: 'safe-skill',
+      skill_version: '1.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, v1Zip);
+    expect(installAcks[0]?.status).toBe('success');
+
+    const brokenV2Zip = zipSync({
+      'safe-skill/SKILL.md': strToU8('---\nname: safe-skill\ndescription: v2\n---\n# v2\n'),
+      'safe-skill/conflict': strToU8('regular file'),
+      'safe-skill/conflict/nested.txt': strToU8('fails mid-extraction'),
+    });
+
+    const updateAcks = await runZipCommand({
+      id: 16,
+      type: 'install_skill',
+      skill_slug: 'safe-skill',
+      skill_version: '2.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, brokenV2Zip);
+
+    expect(updateAcks[0]?.status).toBe('failed');
+    expect(String(updateAcks[0]?.error ?? '')).not.toBe('');
+    const skillDir = path.join(tmpDir, '.codebuddy', 'skills', 'safe-skill');
+    expect(await fse.readFile(path.join(skillDir, 'SKILL.md'), 'utf-8')).toContain('# v1');
+    expect(await fse.readFile(path.join(skillDir, 'v1.txt'), 'utf-8')).toBe('keep-v1');
+    expect(await fse.pathExists(path.join(skillDir, 'conflict'))).toBe(false);
+
+    const manifest = await fse.readJson(path.join(tmpDir, '.teamai', 'local-agent', 'manifest.json'));
+    expect(manifest.scopes?.user?.skills?.['safe-skill']?.version).toBe('1.0.0');
+  });
+
+  it('preserves the previously installed rule version and manifest when an update fails mid-extraction', async () => {
+    const { zipSync, strToU8 } = await import('fflate');
+    const v1Zip = zipSync({
+      'safe-rule.md': strToU8('# rule v1\n'),
+    });
+
+    const installAcks = await runZipCommand({
+      id: 17,
+      type: 'install_rule',
+      rule_slug: 'safe-rule',
+      rule_version: '1.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, v1Zip);
+    expect(installAcks[0]?.status).toBe('success');
+
+    const brokenV2Zip = zipSync({
+      'safe-rule.md': strToU8('# rule v2\n'),
+      'conflict': strToU8('regular file'),
+      'conflict/nested.md': strToU8('fails mid-extraction'),
+    });
+
+    const updateAcks = await runZipCommand({
+      id: 18,
+      type: 'install_rule',
+      rule_slug: 'safe-rule',
+      rule_version: '2.0.0',
+      download_url: `http://127.0.0.1:${port}/pkg.zip`,
+    }, brokenV2Zip);
+
+    expect(updateAcks[0]?.status).toBe('failed');
+    expect(String(updateAcks[0]?.error ?? '')).not.toBe('');
+    expect(await fse.readFile(path.join(tmpDir, '.codebuddy', 'rules', 'safe-rule.md'), 'utf-8')).toContain('# rule v1');
+
+    const manifest = await fse.readJson(path.join(tmpDir, '.teamai', 'local-agent', 'manifest.json'));
+    expect(manifest.scopes?.user?.rules?.['safe-rule']?.version).toBe('1.0.0');
+  });
 });

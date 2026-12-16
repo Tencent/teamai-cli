@@ -164,6 +164,58 @@ describe('installSkillZip', () => {
     expect(fs.existsSync(path.join(skillsDir, 'dragon-doctor', 'v2.txt'))).toBe(true);
     expect(fs.existsSync(path.join(skillsDir, 'dragon-doctor', 'v1.txt'))).toBe(false);
   });
+
+  it('discards partial output on mid-extraction write failure during a fresh install', async () => {
+    // First two entries write cleanly, then `conflict/nested.txt` fails because
+    // `conflict` was already written as a regular file.
+    const collidingZip = zipSync({
+      'weather/SKILL.md': strToU8('---\nname: weather\ndescription: broken\n---\npartial'),
+      'weather/conflict': strToU8('regular file'),
+      'weather/conflict/nested.txt': strToU8('cannot create dir over file'),
+    });
+
+    await expect(installSkillZip(collidingZip, 'weather', skillsDir)).rejects.toThrow();
+    expect(fs.existsSync(path.join(skillsDir, 'weather'))).toBe(false);
+    expect(fs.readdirSync(skillsDir)).toEqual([]);
+  });
+
+  it('preserves the previously usable version and discards partial output when an update fails mid-extraction', async () => {
+    const v1 = makeSkillZip('weather', { 'v1.txt': 'keep-v1' });
+    await installSkillZip(v1, 'weather', skillsDir);
+
+    const brokenV2 = zipSync({
+      'weather/SKILL.md': strToU8('---\nname: weather\ndescription: v2 broken\n---\nv2-body'),
+      'weather/conflict': strToU8('regular file'),
+      'weather/conflict/nested.txt': strToU8('triggers EEXIST/ENOTDIR after earlier writes'),
+    });
+
+    await expect(installSkillZip(brokenV2, 'weather', skillsDir)).rejects.toThrow();
+
+    expect(fs.readFileSync(path.join(skillsDir, 'weather', 'v1.txt'), 'utf-8')).toBe('keep-v1');
+    expect(fs.readFileSync(path.join(skillsDir, 'weather', 'SKILL.md'), 'utf-8')).toContain('description: test skill');
+    expect(fs.existsSync(path.join(skillsDir, 'weather', 'conflict'))).toBe(false);
+    // No leftover staging directories remain in targetSkillsDir.
+    expect(fs.readdirSync(skillsDir).sort()).toEqual(['_slug-map.json', 'weather']);
+  });
+
+  it('preserves a previously renamed installation when an update fails mid-extraction', async () => {
+    const v1 = makeSkillZip('doctor', { 'v1.txt': 'keep-v1' }, { name: 'dragon-doctor' });
+    await installSkillZip(v1, 'doctor', skillsDir);
+
+    const brokenV2 = zipSync({
+      'doctor/SKILL.md': strToU8('---\nname: dragon-doctor\ndescription: v2 broken\n---\nv2-body'),
+      'doctor/conflict': strToU8('regular file'),
+      'doctor/conflict/nested.txt': strToU8('triggers EEXIST/ENOTDIR after earlier writes'),
+    });
+
+    await expect(installSkillZip(brokenV2, 'doctor', skillsDir)).rejects.toThrow();
+
+    expect(fs.readFileSync(path.join(skillsDir, 'dragon-doctor', 'v1.txt'), 'utf-8')).toBe('keep-v1');
+    expect(fs.readFileSync(path.join(skillsDir, 'dragon-doctor', 'SKILL.md'), 'utf-8')).toContain('description: test skill');
+    expect(fs.existsSync(path.join(skillsDir, 'doctor'))).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(skillsDir, '_slug-map.json'), 'utf-8'))).toEqual({ doctor: 'dragon-doctor' });
+    expect(fs.readdirSync(skillsDir).sort()).toEqual(['_slug-map.json', 'dragon-doctor']);
+  });
 });
 
 describe('executeSkillCommand', () => {
@@ -227,5 +279,36 @@ describe('executeSkillCommand', () => {
       download_url: 'https://smh.example.com/missing.zip',
     };
     await expect(executeSkillCommand(cmd, skillsDir)).rejects.toThrow(/HTTP 404/);
+  });
+
+  it('update_skill rejects and keeps the previous installation intact when extraction fails after partial writes', async () => {
+    const v1 = makeSkillZip('weather', { 'v1.txt': 'v1-data' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(v1 as unknown as BodyInit, { status: 200 })));
+    await executeSkillCommand({
+      id: 1,
+      type: 'install_skill',
+      skill_slug: 'weather',
+      skill_version: '1.0.0',
+      download_url: 'https://smh.example.com/v1.zip',
+    }, skillsDir);
+
+    const brokenV2 = zipSync({
+      'weather/SKILL.md': strToU8('---\nname: weather\ndescription: v2\n---\nbroken'),
+      'weather/conflict': strToU8('file'),
+      'weather/conflict/child.txt': strToU8('fails after partial writes'),
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(brokenV2 as unknown as BodyInit, { status: 200 })));
+
+    await expect(executeSkillCommand({
+      id: 2,
+      type: 'update_skill',
+      skill_slug: 'weather',
+      skill_version: '2.0.0',
+      download_url: 'https://smh.example.com/v2.zip',
+    }, skillsDir)).rejects.toThrow();
+
+    expect(fs.readFileSync(path.join(skillsDir, 'weather', 'v1.txt'), 'utf-8')).toBe('v1-data');
+    expect(fs.existsSync(path.join(skillsDir, 'weather', 'conflict'))).toBe(false);
+    expect(fs.readdirSync(skillsDir).sort()).toEqual(['_slug-map.json', 'weather']);
   });
 });
