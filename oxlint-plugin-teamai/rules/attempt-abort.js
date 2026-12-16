@@ -11,6 +11,13 @@ const STOPS = new Set(['cancel', 'stop']);
 
 const MESSAGE = 'Pass the step\'s signal to the attempt instead of listening for its abort here: AttemptRun.open(view, { signal }) and AttemptRun.setup(request, events, { signal }) cancel the attempt on that abort in whatever phase it is in, and a listener added by its caller misses each phase before it, such as an open whose place is never ready.';
 
+/** @param {ESTree.MemberExpression} node */
+function memberName(node) {
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+
+  return stringLiteralValue(node.property);
+}
+
 /**
  * Whether `node` is a function: a declaration, an expression or an arrow.
  * @param {ESTree.Node} node
@@ -57,9 +64,10 @@ export default defineRule({
       CallExpression(node) {
         const { callee } = node;
 
-        if (callee.type !== 'MemberExpression' || callee.computed || callee.property.type !== 'Identifier') return;
+        if (callee.type !== 'MemberExpression') return;
+        const operation = memberName(callee);
 
-        if (callee.property.name === 'addEventListener' && stringLiteralValue(node.arguments[0]) === 'abort') {
+        if (operation === 'addEventListener' && stringLiteralValue(node.arguments[0]) === 'abort') {
           const handler = handlerFunction(sourceCode, node.arguments[1]);
 
           if (handler) listeners.push({ node, handler });
@@ -67,7 +75,7 @@ export default defineRule({
           return;
         }
 
-        if (!STOPS.has(callee.property.name)) return;
+        if (operation === undefined || !STOPS.has(operation)) return;
 
         for (let /** @type {ESTree.Node | null} */ at = node.parent; at !== null; at = at.parent) if (isFunction(at)) stopping.add(at);
       },

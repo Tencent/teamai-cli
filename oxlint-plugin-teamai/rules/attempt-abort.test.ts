@@ -26,6 +26,14 @@ rule.invalid('rejects a listener whose cancel sits in a function inside it', `ex
   signal.addEventListener('abort', () => { setImmediate(() => { void attempt.cancel(); }); });
 };`);
 
+rule.invalid('rejects computed abort listener and cancel properties', `export const run = (attempt: { cancel: () => Promise<void> }, signal: AbortSignal) => {
+  signal['addEventListener']('abort', () => { void attempt['cancel'](); });
+};`);
+
+rule.invalid('rejects optional computed abort listener and stop properties', `export const run = (attempt: { stop: () => Promise<void> }, signal?: AbortSignal) => {
+  signal?.['addEventListener']('abort', () => { void attempt?.['stop'](); });
+};`);
+
 rule.invalid('rejects a listener declared as a function', `export function run(attempt: { cancel: () => Promise<void> }, signal: AbortSignal) {
   function onAbort() { void attempt.cancel(); }
   signal.addEventListener('abort', onAbort);
