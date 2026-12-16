@@ -33,6 +33,24 @@ export async function keep(input: { resultPath: string }, output: string): Promi
 }
 `, undefined, { filename: 'src/workflow/steps/prompt.ts' });
 
+  rule.invalid('reports a write through a computed fs method', `
+import fs from 'node:fs/promises';
+import { attemptResultPath } from '../../store.js';
+export async function keep(config: never, run: never, attempt: never, text: string): Promise<void> {
+  const resultFile = attemptResultPath(config, run, attempt);
+  await fs['writeFile'](resultFile, text);
+}
+`, (output) => {
+    expect(output).toContain('a bare writeFile(');
+  });
+
+  rule.invalid('reports a write to a computed resultPath field', `
+import { writeJsonAtomic } from '../../../utils/fs.js';
+export async function keep(input: { resultPath: string }, output: string): Promise<void> {
+  await writeJsonAtomic(input['resultPath'], { output });
+}
+`, undefined, { filename: 'src/workflow/steps/prompt.ts' });
+
   rule.valid('allows the write through AttemptResult.write', `
 import { AttemptResult } from '../../attempt-result.js';
 import { attemptResultPath } from '../../store.js';

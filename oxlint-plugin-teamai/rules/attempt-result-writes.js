@@ -1,13 +1,20 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource, isOneOf } from '../utils.js';
+import { inProductionSource, isOneOf, stringLiteralValue } from '../utils.js';
 
 /** The one module that writes an attempt's result file, masked. */
 const OWNER = 'src/workflow/attempt-result.ts';
 
 /** Calls that write the file their first argument names. */
 const WRITERS = new Set(['writeJsonAtomic', 'writeFileAtomic', 'writeFile', 'writeFileSync', 'appendFile', 'appendFileSync']);
+
+/** @param {ESTree.MemberExpression} node @returns {string | undefined} */
+function memberName(node) {
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+
+  return stringLiteralValue(node.property);
+}
 
 /**
  * The name a call is made by: `f` of `f()` and of `x.f()`.
@@ -17,7 +24,7 @@ const WRITERS = new Set(['writeJsonAtomic', 'writeFileAtomic', 'writeFile', 'wri
 function calleeName(callee) {
   if (callee.type === 'Identifier') return callee.name;
 
-  if (callee.type === 'MemberExpression' && !callee.computed && callee.property.type === 'Identifier') return callee.property.name;
+  if (callee.type === 'MemberExpression') return memberName(callee);
 
   return undefined;
 }
@@ -50,7 +57,7 @@ export default defineRule({
 
       if (target?.type === 'Identifier') return bound.has(target.name) || target.name === 'resultPath';
 
-      return target?.type === 'MemberExpression' && !target.computed && target.property.type === 'Identifier' && target.property.name === 'resultPath';
+      return target?.type === 'MemberExpression' && memberName(target) === 'resultPath';
     };
 
     return {
