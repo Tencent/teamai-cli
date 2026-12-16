@@ -2,13 +2,20 @@ import path from 'node:path';
 
 import { defineRule } from '@oxlint/plugins';
 
-import { isOneOf, sourcePath } from '../utils.js';
+import { isOneOf, sourcePath, stringLiteralValue } from '../utils.js';
 
 /** Pull's own file, beside every file under `src/resources/`, where pull delivers and deletes copies (#1577, #1787). */
 const PULL_FILE = 'src/pull.ts';
 const RESOURCES_DIR = 'src/resources/';
 
 const MESSAGE = 'Delete a delivered copy with removeDelivered(ledger, dest): it also takes the copy off the delivery record, and a bare remove( leaves a stale entry. For a path pull never records, such as a team-repo file, disable this line and say why.';
+
+/** @param {import('@oxlint/plugins').ESTree.MemberExpression} node */
+function memberName(node) {
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+
+  return stringLiteralValue(node.property);
+}
 
 /**
  * Whether the module `source`, imported from the linted file at `file`, is fs-extra or `src/utils/fs`.
@@ -59,8 +66,8 @@ export default defineRule({
 
         const isRemove = callee.type === 'Identifier'
           ? removes.has(callee.name)
-          : callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier' && modules.has(callee.object.name)
-            && callee.property.type === 'Identifier' && callee.property.name === 'remove';
+          : callee.type === 'MemberExpression' && callee.object.type === 'Identifier' && modules.has(callee.object.name)
+            && memberName(callee) === 'remove';
 
         if (isRemove) context.report({ node, message: MESSAGE });
       },

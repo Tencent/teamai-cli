@@ -47,6 +47,24 @@ export async function sweep(dir: string): Promise<void> {
     expect(output).toContain('removeDelivered(ledger, dest)');
   }, { filename: 'src/resources/agents.ts' });
 
+  rule.invalid('reports remove called through a computed module property', `
+import fse from 'fs-extra';
+export async function sweep(dir: string): Promise<void> {
+  await fse['remove'](dir);
+}
+`, (output) => {
+    expect(output).toContain('removeDelivered(ledger, dest)');
+  }, { filename: 'src/resources/rules.ts' });
+
+  rule.invalid('reports an optional computed remove call', `
+import * as fsu from '../utils/fs.js';
+export async function sweep(dir: string): Promise<void> {
+  await fsu?.['remove'](dir);
+}
+`, (output) => {
+    expect(output).toContain('removeDelivered(ledger, dest)');
+  }, { filename: 'src/resources/agents.ts' });
+
   rule.valid('allows the removal through removeDelivered', `
 import { removeDelivered, type DeliveryLedger } from './resources/delivered-copies.js';
 export async function sweep(ledger: DeliveryLedger | undefined, dir: string): Promise<void> {
