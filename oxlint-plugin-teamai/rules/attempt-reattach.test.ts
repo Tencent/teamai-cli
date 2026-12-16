@@ -17,6 +17,14 @@ rule.invalid('rejects one elsewhere under src/workflow, as a cancel\'s', `export
   return runtime.reattach(handle);
 }`, undefined, { filename: 'src/workflow/runtimes/cancelled.ts' });
 
+rule.invalid('rejects reattach read through a computed property', `export async function stop(runtime: { reattach: (handle: string) => Promise<unknown> }, handle: string) {
+  return runtime['reattach'](handle);
+}`, undefined, { filename: 'src/workflow/runtimes/cancelled.ts' });
+
+rule.invalid('rejects an optional computed reattach call', `export async function stop(runtime: { reattach: (handle: string) => Promise<unknown> } | undefined, handle: string) {
+  return runtime?.['reattach'](handle);
+}`, undefined, { filename: 'src/workflow/runtimes/cancelled.ts' });
+
 rule.valid('allows the attempt\'s reattached', `export const attempt = (runtime: { reattach: (handle: string) => Promise<unknown> }) => {
   const reattached = async (handle: string) => {
     const seen = await runtime.reattach(handle);

@@ -1,7 +1,7 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource, isOneOf, lintedPath } from '../utils.js';
+import { inProductionSource, isOneOf, lintedPath, stringLiteralValue } from '../utils.js';
 
 /** The attempt, whose `reattached` reads every reattach of its runtime. */
 const OWNER = 'src/workflow/runtimes/attempt.ts';
@@ -42,7 +42,10 @@ export default defineRule({
       CallExpression(node) {
         const { callee } = node;
 
-        if (callee.type !== 'MemberExpression' || callee.computed || callee.property.type !== 'Identifier' || callee.property.name !== 'reattach') return;
+        if (callee.type !== 'MemberExpression') return;
+        const operation = !callee.computed && callee.property.type === 'Identifier' ? callee.property.name : stringLiteralValue(callee.property);
+
+        if (operation !== 'reattach') return;
 
         if (isOwner && enclosingFunctionName(node) === READER) return;
         context.report({ node, message: MESSAGE });
