@@ -105,8 +105,16 @@ function denormalizeToolName(irName: string): string {
   return IR_TO_CB_TOOL.get(irName) ?? irName;
 }
 
+function cutArgumentPreview(text: string): string {
+  if (text.length <= 160) return text;
+  const cut = text.slice(0, 160);
+  const last = cut.charCodeAt(cut.length - 1);
+
+  return `${last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut}…`;
+}
+
 /** Summary text shown for a tool call when collapsed (native providerData.argumentsDisplayText). */
-function argumentsDisplayText(name: string, args: ToolArguments | undefined): string {
+export function argumentsDisplayText(name: string, args: ToolArguments | undefined): string {
   if (!args) return name;
 
   const preferred = z.string().safeParse(
@@ -115,13 +123,13 @@ function argumentsDisplayText(name: string, args: ToolArguments | undefined): st
   );
 
   if (preferred.success && preferred.data.trim()) {
-    return preferred.data.length > 160 ? `${preferred.data.slice(0, 160)}…` : preferred.data;
+    return cutArgumentPreview(preferred.data);
   }
 
   try {
     const s = JSON.stringify(args);
 
-    return s.length > 160 ? `${s.slice(0, 160)}…` : s;
+    return cutArgumentPreview(s);
   } catch {
     return name;
   }

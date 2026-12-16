@@ -25,9 +25,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AgentAdapter, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
 import { z } from 'zod';
-import type { Session, SessionMetadata, Message, ContentBlock, ThinkingBlock, ToolArguments, ToolCallBlock, ToolResultBlock } from '@teamai/tool-core/sessions/ir';
+import type { Session, SessionMetadata, Message, ContentBlock, ThinkingBlock, ToolCallBlock, ToolResultBlock } from '@teamai/tool-core/sessions/ir';
 import { imagePlaceholderText, MessageMetadataSchema, toolArgumentsFrom } from '@teamai/tool-core/sessions/ir';
-import { CbContentItemSchema, cbRecords, type CbFunctionCallProviderData, type CbRecord, type CbWrittenLine } from './codebuddy-adapter.js';
+import { CbContentItemSchema, argumentsDisplayText, cbRecords, type CbFunctionCallProviderData, type CbRecord, type CbWrittenLine } from './codebuddy-adapter.js';
 import {
   encodeCwdCodeBuddy,
   decodeCwdGeneric,
@@ -114,28 +114,6 @@ function resolveSessionTitle(session: Session, sessionId: string): string {
   }
 
   return cleanTitleText(session.title) || fallbackTitle(sessionId);
-}
-
-/** Summary text shown for a tool call when collapsed (native providerData.argumentsDisplayText). */
-function argumentsDisplayText(name: string, args: ToolArguments | undefined): string {
-  if (!args) return name;
-
-  const preferred = z.string().safeParse(
-    args.command ?? args.path ?? args.pattern ?? args.glob_pattern ?? args.target_directory ??
-    args.target_file ?? args.query ?? args.url ?? args.filePath,
-  );
-
-  if (preferred.success && preferred.data.trim()) {
-    return preferred.data.length > 160 ? `${preferred.data.slice(0, 160)}…` : preferred.data;
-  }
-
-  try {
-    const s = JSON.stringify(args);
-
-    return s.length > 160 ? `${s.slice(0, 160)}…` : s;
-  } catch {
-    return name;
-  }
 }
 
 // ---------------------------------------------------------------------------
