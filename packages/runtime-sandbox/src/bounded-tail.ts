@@ -51,18 +51,12 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
   };
 }
 
-function isHighSurrogate(unit: number): boolean {
-  return unit >= 0xd800 && unit <= 0xdbff;
-}
-
-/**
- * `at`, moved back one unit where the cut there would separate the two halves of one character: a high surrogate half
- * followed by the low surrogate half it belongs with.
- */
+/** Move the cut back one unit only if it would split a surrogate pair. */
 function cutBetweenCharacters(text: string, at: number): number {
   const before = text.charCodeAt(at - 1);
+  const after = text.charCodeAt(at);
 
-  return isHighSurrogate(before) && text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff ? at - 1 : at;
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff ? at - 1 : at;
 }
 
 /**
@@ -73,42 +67,25 @@ function cutBetweenCharacters(text: string, at: number): number {
 export function boundedEnds({ head, tail }: { head: number; tail: number }): BoundedTail {
   let whole: string | undefined = '';
   let start = '';
-  let pendingHigh = '';
   const end = boundedTail(tail);
-
-  const pushAfterOverflow = (chunk: string): void => {
-    let incoming = pendingHigh + chunk;
-    pendingHigh = '';
-
-    // Hold half a character at this chunk's end until the next chunk shows
-    // whether either side of the head or tail boundary may keep the pair.
-    if (isHighSurrogate(incoming.charCodeAt(incoming.length - 1))) {
-      pendingHigh = incoming.slice(-1);
-      incoming = incoming.slice(0, -1);
-    }
-
-    const room = Math.max(0, head - start.length);
-    const kept = cutBetweenCharacters(incoming, Math.min(incoming.length, room));
-
-    start += incoming.slice(0, kept);
-    end.push(incoming.slice(kept));
-  };
 
   return {
     push(chunk) {
-      if (whole !== undefined) {
-        whole += chunk;
-
-        if (whole.length <= head + tail) return;
-
-        const buffered = whole;
-        whole = undefined;
-        pushAfterOverflow(buffered);
+      if (whole === undefined) {
+        end.push(chunk);
 
         return;
       }
 
-      pushAfterOverflow(chunk);
+      whole += chunk;
+
+      if (whole.length <= head + tail) return;
+
+      // Refilling a shortened prefix from a later chunk can steal the opening brace of a JSON result.
+      const kept = cutBetweenCharacters(whole, head);
+      start = whole.slice(0, kept);
+      end.push(whole.slice(kept));
+      whole = undefined;
     },
     text() {
       return whole ?? `${start}\n${end.text()}`;
