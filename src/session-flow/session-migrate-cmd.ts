@@ -142,6 +142,12 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
       }
     }
 
+    // Combining an explicit session id with --all silently expanded a migration to
+    // every listed session. Refuse the conflicting selectors before listing anything.
+    if (opts.all && sessionId) {
+      return { error: { code: 'invalid_arguments', message: '--all migrates every session: pass either --all or a session id, not both.' } };
+    }
+
     const limitText = opts.all ? opts.limit?.trim() : undefined;
     const limit = limitText === undefined ? undefined : Number(limitText);
 
