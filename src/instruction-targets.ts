@@ -2,12 +2,14 @@ import path from 'node:path';
 import { z } from 'zod';
 import { hookSourceMatches } from './utils/hook-source.js';
 import { getsRulesFromExtension } from './resources/rule-format.js';
-import { pathExists, readFileSafe, readJsonObject, remove, writeFile } from './utils/fs.js';
+import { pathExists, pruneEmptyDirs, readFileSafe, readJsonObject, remove, writeFile } from './utils/fs.js';
 import { getUserHome } from '@teamai/shared/home';
 import { isCodexTool } from './utils/tool-names.js';
 import { type BlocksHeader, type ChannelProbe, type RunTime } from '@teamai/tool-core/definition';
 import { channelsOf, TOOL_ORDER } from './tool-registry.js';
 import { hookAdapterDir, hookSettingsFile, installOf, locate, ownOf, writable, type FilePlace, type Gate, type Install } from './locate.js';
+import { isWithin } from './utils/agent-path.js';
+import { ensureRuleDir, forgetRuleDir, madeRuleDir, type DeliveryLedger } from './resources/delivered-copies.js';
 import {
   opencodeContextReference, opencodeV1ClaudeFile, readOpencodeInstructionList, reconcileOpencodeInstructions,
 } from './resources/opencode-config.js';
@@ -903,4 +905,64 @@ export async function applyInstructionPlan(
   }
 
   return { report, failures, files: plan.files.map((file) => files.get(file.path)!) };
+}
+
+/** Every installed tool's rules directory, as this scope writes it. */
+async function installedRulesDirs(config: TeamaiConfig, localConfig: LocalConfig): Promise<string[]> {
+  const install = installOf(config, localConfig);
+  const dirs: string[] = [];
+
+  for (const tool of Object.keys(install.toolPaths)) {
+    const dir = writable(await locate(tool, 'rules', install))?.path;
+
+    if (dir !== undefined) dirs.push(dir);
+  }
+
+  return dirs;
+}
+
+/**
+ * Record the tool rules directories `plan` makes to hold teamai's instruction
+ * files (culture, shared instructions, recall): writing the file makes the
+ * directory, so pull owns it as it does a rule directory it creates (#2447).
+ * Only a directory inside a tool's rules directory is recorded; a tool's own
+ * root stays.
+ */
+export async function recordInstructionRuleDirs(
+  config: TeamaiConfig,
+  localConfig: LocalConfig,
+  plan: InstructionPlan,
+  ledger: DeliveryLedger | undefined,
+): Promise<void> {
+  if (ledger === undefined || plan.changes.length === 0) return;
+  const dirs = await installedRulesDirs(config, localConfig);
+
+  for (const change of plan.changes) {
+    if (change.content === null || !dirs.some((dir) => isWithin(change.path, dir))) continue;
+    await ensureRuleDir(ledger, path.dirname(change.path));
+  }
+}
+
+/**
+ * Remove a rules directory teamai made once the plan's last instruction file
+ * in it is gone, as pull does for a rule directory (#2447). A directory the
+ * member made, or one still holding a file of theirs, stays.
+ */
+export async function pruneEmptyInstructionRuleDirs(
+  config: TeamaiConfig,
+  localConfig: LocalConfig,
+  plan: InstructionPlan,
+  ledger: DeliveryLedger | undefined,
+): Promise<void> {
+  if (ledger === undefined || plan.changes.length === 0) return;
+  const dirs = await installedRulesDirs(config, localConfig);
+
+  for (const change of plan.changes) {
+    if (change.content !== null || !dirs.some((dir) => isWithin(change.path, dir))) continue;
+
+    for (let dir = path.dirname(change.path); dirs.some((root) => isWithin(dir, root)) && madeRuleDir(ledger, dir); dir = path.dirname(dir)) {
+      if (!await pruneEmptyDirs(dir)) break;
+      forgetRuleDir(ledger, dir);
+    }
+  }
 }

@@ -24,7 +24,8 @@ import { pathExists, readJson, writeJson, listFiles, listDirs, listFilesRecursiv
 import { reconcilePlacementRecords } from './utils/pending-push.js';
 import {
   applyInstructionPlan, channelReadiness, holdsInstructionBlocks, hookLimitProblem, instructionHookChannelInstallable, instructionHookText,
-  planInstructionFiles, registerOpencodeContext, resolveInstructionTargets, retiredFilesOfReached, type InstructionBlocks, type InstructionTarget,
+  planInstructionFiles, pruneEmptyInstructionRuleDirs, recordInstructionRuleDirs, registerOpencodeContext, resolveInstructionTargets,
+  retiredFilesOfReached, type InstructionBlocks, type InstructionTarget,
 } from './instruction-targets.js';
 import { getHandler, EnvHandler } from './resources/index.js';
 import { removedAgentOrigin, reportHeldAgents, updateJoycodeAgentIndex, type RedeployedCopy } from './resources/agents.js';
@@ -1662,7 +1663,7 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
  * checkout with no record gets none, and `save` writes nothing when the
  * record did not change.
  */
-export async function editDeliveryRecord(localConfig: LocalConfig): Promise<{ ledger: DeliveryLedger; save: () => Promise<void> }> {
+export async function editDeliveryRecord(localConfig: LocalConfig, options: { create?: boolean } = {}): Promise<{ ledger: DeliveryLedger; save: () => Promise<void> }> {
   const ledger = await openCheckoutLedger(localConfig);
   const recorded = (): string => JSON.stringify([ledger.hashes, [...ledger.createdRuleDirs]]);
   const opened = recorded();
@@ -1672,10 +1673,14 @@ export async function editDeliveryRecord(localConfig: LocalConfig): Promise<{ le
     save: async () => {
       if (recorded() === opened) return;
       const state = await loadStateForScope(localConfig);
-      const record = (await checkoutRecordEntry(localConfig, state)).record;
+      const { key, storedKey, record: existing } = await checkoutRecordEntry(localConfig, state);
+      const recordKey = existing ? (storedKey ?? key) : key;
 
-      if (!record) return;
+      if (recordKey === undefined || (existing === undefined && options.create !== true)) return;
+      const record = existing ?? { rev: FORCED_FULL_SYNC_REV, targets: [] };
+
       setDelivered(record, ledger);
+      state.lastPullByWorkspace = { ...state.lastPullByWorkspace, [recordKey]: record };
       await saveStateForScope(state, localConfig);
     },
   };
@@ -2460,8 +2465,10 @@ async function pullForScope(
             }
           }
 
-          const delivery = await syncManagedInstructions(freshConfig, localConfig, roleContext, scopeLabel, false, recorder);
+          const instructionRecord = await editDeliveryRecord(localConfig);
+          const delivery = await syncManagedInstructions(freshConfig, localConfig, roleContext, scopeLabel, false, recorder, instructionRecord.ledger);
           instructions?.set(localConfig, delivery);
+          await instructionRecord.save();
           // Same reason: a machine that already pulled a tombstone with an older
           // CLI keeps the copies that CLI failed to delete, and its stored rev
           // never moves again. Re-run the cleanup so the upgrade reaches it (#576).
@@ -3101,7 +3108,7 @@ async function pullForScope(
 
   if (await checkoutRemoved()) return;
   // Steps 3.6-3.8: Deliver team culture, shared instructions and the recall block.
-  const delivery = await syncManagedInstructions(freshConfig, localConfig, roleContext, scopeLabel, options.dryRun, ledger.recorder);
+  const delivery = await syncManagedInstructions(freshConfig, localConfig, roleContext, scopeLabel, options.dryRun, ledger.recorder, ledger);
   instructions?.set(localConfig, delivery);
 
   if (await checkoutRemoved()) return;
@@ -3582,6 +3589,7 @@ async function syncManagedInstructions(
   scopeLabel: string,
   dryRun = false,
   recorder?: DeliveryRecorder,
+  ledger?: DeliveryLedger,
 ): Promise<InstructionDelivery> {
   const { blocks, claudemdFiles } = await resolveInstructionBlocks(config, localConfig, roleContext);
   const resolved = await resolveInstructionTargets(config, localConfig);
@@ -3598,7 +3606,12 @@ async function syncManagedInstructions(
   const plan = await planInstructionFiles(targets, blocks);
 
   for (const warning of plan.warnings) log.warn(`[${scopeLabel}] ${warning}`);
+
+  if (!dryRun) await recordInstructionRuleDirs(config, localConfig, plan, ledger);
+
   const { report, failures, files } = await applyInstructionPlan(plan, { dryRun });
+
+  if (!dryRun) await pruneEmptyInstructionRuleDirs(config, localConfig, plan, ledger);
 
   for (const line of report) {
     if (dryRun) log.info(`[dry-run] ${line}`);
