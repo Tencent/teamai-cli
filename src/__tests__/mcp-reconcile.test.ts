@@ -3741,6 +3741,7 @@ servers:
     expect(toml).toContain('"X-Trace" = "trace-1"');
     expect(toml).toContain('"X-Team" = "literal-value"');
     expect(toml).toContain('startup_timeout_sec = 600');
+    expect(toml).toContain('tool_timeout_sec = 600');
     delete process.env.REMOTE_TOKEN;
     delete process.env.TRACE_ID;
   });
@@ -3793,6 +3794,7 @@ servers:
     transport: stdio
     command: my-mcp
     args: ['--flag']
+    timeout: 1500
     tools: [codex]
 `);
 
@@ -3803,6 +3805,9 @@ servers:
     expect(after).toContain('trust_level = "trusted"');
     expect(after).toContain('[mcp_servers.local-tool]');
     expect(after).toContain('command = "my-mcp"');
+    expect(parseToml(after).mcp_servers).toMatchObject({
+      'local-tool': { startup_timeout_sec: 2, tool_timeout_sec: 1.5 },
+    });
   });
 
   it('round-trips literal Codex MCP env keys through injection, repeat injection and removal', async () => {
