@@ -8,6 +8,7 @@ import { log, spinner } from '@teamai/shared/log';
 import { getHandler } from './resources/index.js';
 import type { GlobalOptions, ResourceType, LocalConfig, TeamaiConfig, State } from './types.js';
 import { askConfirmation } from './utils/prompt.js';
+import { GitError } from 'simple-git';
 
 const REMOVABLE_TYPES: ResourceType[] = ['skills', 'rules', 'agents', 'mcp'];
 
@@ -51,20 +52,28 @@ export async function remove(
   // below can reset a clone with unpushed commits (#900).
   if (options.dryRun || localConfig.repo.kind === 'self') {
     const { withKnowledgeWorktree, withDefaultBranchPreview, EmptyRepoError, PreviewFetchError, DirtyPreviewError } = await import('./utils/reports-branch.js');
-    const body = (checkoutConfig: LocalConfig) => removeCore(removable, names, options, checkoutConfig, teamConfig);
+    // A git failure before the body runs is the checkout's refresh (fetch, or the worktree at origin/<default>).
+    let started = false;
+
+    const body = (checkoutConfig: LocalConfig) => {
+      started = true;
+
+      return removeCore(removable, names, options, checkoutConfig, teamConfig);
+    };
 
     try {
       if (options.dryRun) {
         await withDefaultBranchPreview(localConfig, body, { allowStale: localConfig.repo.kind === 'self' });
       } else {
-        await withKnowledgeWorktree(localConfig, body);
+        // A stale base lacks a tombstone or placement merged since: removing is a write, so refuse it.
+        await withKnowledgeWorktree(localConfig, body, { requireFreshBase: true });
       }
     } catch (e) {
       // Every branch is a failed removal: the caller asked to remove something
       // and nothing was removed, so the exit code says so whichever way it failed.
       if (e instanceof DirtyPreviewError || e instanceof DetachedTeamRepoError) {
         log.error(e.message);
-      } else if (e instanceof PreviewFetchError) {
+      } else if (e instanceof PreviewFetchError || (!started && e instanceof GitError)) {
         refuseUnrefreshedRemoval(names, e);
       } else if (e instanceof EmptyRepoError) {
         log.error(e.message);

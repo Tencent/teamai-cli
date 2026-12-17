@@ -171,3 +171,161 @@ describe('self mode: push scans .teamai knowledge dir', () => {
     expect(items.map((i) => i.name)).toContain('new-rule');
   });
 });
+
+/**
+ * Self mode: `teamai remove agents` commits its removal in the knowledge
+ * worktree (#2517). The member's own checkout of main tracks the agent's source
+ * in <repo>/.teamai/agents/; the review branch removes it for everyone once it
+ * merges and the member pulls, so the removal never deletes that copy itself,
+ * whether origin accepts the branch or not. The tombstone the branch carries,
+ * read from a freshly fetched base, is what keeps the scan from republishing it.
+ */
+describe('self mode: remove agents leaves the member\'s tracked source alone', () => {
+  let tmpDir: string;
+  let bizRoot: string;
+  let origin: string;
+  let localConfig: LocalConfig;
+  const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const source = (): string => path.join(bizRoot, '.teamai', 'agents', 'tester.md');
+  const pushBranches = (): string => git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads/teamai/push/');
+  const errors: string[] = [];
+
+  const teamConfig = {
+    team: 'app', description: '', repo: 'https://github.com/acme/app.git', provider: 'git', reviewers: [],
+    sharing: { skills: {}, rules: { enforced: [] }, docs: { localDir: '' }, env: { injectShellProfile: true } },
+    toolPaths: { claude: { agents: '.claude/agents' } },
+  } as unknown as TeamaiConfig;
+
+  beforeEach(async () => {
+    tmpDir = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-self-remove-'));
+    vi.stubEnv('HOME', path.join(tmpDir, 'home'));
+    await fse.ensureDir(path.join(tmpDir, 'home'));
+    origin = path.join(tmpDir, 'origin.git');
+    git(tmpDir, 'init', '-q', '--bare', '--initial-branch=main', origin);
+    bizRoot = path.join(tmpDir, 'biz');
+    git(tmpDir, 'clone', '-q', origin, bizRoot);
+    git(bizRoot, 'config', 'user.email', 't@t.com');
+    git(bizRoot, 'config', 'user.name', 't');
+    git(bizRoot, 'checkout', '-q', '-b', 'main');
+    await fse.outputFile(path.join(bizRoot, '.teamai', 'teamai.yaml'), 'team: app\nmode: self\nprovider: git\n');
+    await fse.outputFile(source(), '---\nname: tester\ndescription: Team tester\n---\nTest it.\n');
+    await fse.outputFile(path.join(bizRoot, '.gitignore'), '.claude/\n');
+    git(bizRoot, 'add', '-A');
+    git(bizRoot, 'commit', '-q', '-m', 'team agent');
+    git(bizRoot, 'push', '-q', '-u', 'origin', 'main');
+
+    localConfig = {
+      repo: { localPath: path.join(bizRoot, '.teamai'), remote: 'https://github.com/acme/app.git', kind: 'self', businessRepoRoot: bizRoot },
+      username: 'alice',
+      scope: 'project',
+      projectRoot: bizRoot,
+      dataHome: path.join(tmpDir, 'data'),
+      additionalRoles: [],
+    };
+    errors.length = 0;
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.doUnmock('../config.js');
+    vi.doUnmock('@teamai/shared/log');
+    vi.resetModules();
+    process.exitCode = undefined;
+    await fse.remove(tmpDir);
+  });
+
+  const runRemove = async (): Promise<void> => {
+    vi.resetModules();
+    vi.doMock('../config.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../config.js')>()),
+      autoDetectInit: vi.fn().mockResolvedValue({ localConfig, teamConfig }),
+    }));
+    const record = (message: unknown): void => { errors.push(String(message)); };
+
+    vi.doMock('@teamai/shared/log', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@teamai/shared/log')>()),
+      log: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn(record), debug: vi.fn(), dim: vi.fn() },
+      spinner: vi.fn(() => ({ start: vi.fn().mockReturnThis(), succeed: vi.fn(), fail: vi.fn(record) })),
+    }));
+    const { remove } = await import('../remove.js');
+
+    await remove('agents', ['tester'], { force: true });
+  };
+
+  /** A reviewer merges the review branch into main on origin. */
+  const mergeOnOrigin = (): void => {
+    const reviewer = path.join(tmpDir, 'reviewer');
+    git(tmpDir, 'clone', '-q', origin, reviewer);
+    const branch = pushBranches().trim();
+    expect(branch).toMatch(/^refs\/heads\/teamai\/push\//);
+    git(reviewer, '-c', 'user.email=r@t.com', '-c', 'user.name=r', 'merge', '-q', '--no-edit', `origin/${branch.slice('refs/heads/'.length)}`);
+    git(reviewer, 'push', '-q', 'origin', 'HEAD:main');
+  };
+
+  /** What the next `teamai push` scan offers, from a fresh knowledge worktree as push builds it. */
+  const scannedAgents = async (): Promise<string[]> => {
+    const { withKnowledgeWorktree } = await import('../utils/reports-branch.js');
+    const { AgentsHandler } = await import('../resources/agents.js');
+
+    return withKnowledgeWorktree(localConfig, async (checkoutConfig) => (
+      await new AgentsHandler().scanLocalForPush(teamConfig, checkoutConfig)
+    ).map((item) => item.name), { requireFreshBase: true });
+  };
+
+  it('leaves the member\'s tree clean when origin refuses the push', async () => {
+    // Origin now refuses every push, as a protected remote or a lost permission does.
+    await fse.outputFile(path.join(origin, 'hooks', 'pre-receive'), '#!/bin/sh\necho rejected >&2\nexit 1\n', { mode: 0o755 });
+
+    await runRemove();
+
+    expect(process.exitCode).toBe(1);
+    expect(pushBranches()).toBe('');
+    expect(git(bizRoot, 'status', '--porcelain')).toBe('');
+  });
+
+  it('leaves the member\'s tree clean when the review branch is pushed', async () => {
+    await runRemove();
+
+    expect(process.exitCode).toBeUndefined();
+    const branch = pushBranches().trim();
+    expect(git(origin, 'show', '--stat', '--format=', branch)).toContain('.teamai/agents/tester.md');
+    // Never deleted here: the removal reaches this checkout when the branch merges and the member pulls.
+    expect(git(bizRoot, 'status', '--porcelain')).toBe('');
+  });
+
+  it('removes the unedited source on the pull after the merge, and the scan does not resurface it (#649)', async () => {
+    await runRemove();
+    mergeOnOrigin();
+
+    git(bizRoot, 'pull', '-q', '--ff-only');
+
+    expect(await fse.pathExists(source())).toBe(false);
+    expect(git(bizRoot, 'status', '--porcelain')).toBe('');
+    expect(await scannedAgents()).not.toContain('tester');
+  });
+
+  it('keeps a source the member edited when the merge is pulled, and the scan does not publish it (#649)', async () => {
+    const edited = '---\nname: tester\ndescription: Team tester\n---\nTest it, carefully.\n';
+    await fse.outputFile(source(), edited);
+
+    await runRemove();
+    mergeOnOrigin();
+
+    expect(() => git(bizRoot, 'pull', '-q', '--ff-only')).toThrow(/local changes|overwritten|modify\/delete/i);
+    expect(await fse.readFile(source(), 'utf8')).toBe(edited);
+    expect(await scannedAgents()).not.toContain('tester');
+  });
+
+  it('refuses the removal when the team repo cannot be fetched', async () => {
+    // Fetching fails while pushing would still work: a stale base must not reach origin as a removal.
+    git(bizRoot, 'remote', 'set-url', '--push', 'origin', origin);
+    git(bizRoot, 'remote', 'set-url', 'origin', path.join(tmpDir, 'unreachable.git'));
+
+    await runRemove();
+
+    expect(process.exitCode).toBe(1);
+    expect(errors.join('\n')).toMatch(/could not be refreshed.*Nothing was removed/s);
+    expect(pushBranches()).toBe('');
+    expect(git(bizRoot, 'status', '--porcelain')).toBe('');
+  });
+});
