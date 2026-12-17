@@ -391,9 +391,65 @@ scope: 'user',
     expect(await fse.pathExists(teamSkill)).toBe(false);
   });
 
-  it('should return empty array when skill does not exist', async () => {
+  it('should return empty array and write no tombstone when the team repo has no such skill (#2467)', async () => {
+    const claudeSkill = path.join(homeDir, '.claude', 'skills', 'ghost-skill');
+    await fse.outputFile(path.join(claudeSkill, 'SKILL.md'), '# Ghost');
+
     const removed = await handler.removeItem('ghost-skill', teamConfig, localConfig);
     expect(removed.length).toBe(0);
+    expect(await fse.pathExists(path.join(localConfig.repo.localPath, 'skills', '.removed'))).toBe(false);
+    expect(await fse.pathExists(claudeSkill)).toBe(true);
+  });
+
+  it('removes the namespaced skill <ns>/<name> names, and tombstones it (#2467)', async () => {
+    const teamSkill = path.join(localConfig.repo.localPath, 'skills', 'payments', 'pay-check');
+    await fse.outputFile(path.join(teamSkill, 'SKILL.md'), '# Pay');
+
+    expect(await handler.removeItem('payments/pay-check', teamConfig, localConfig)).toContain(teamSkill);
+    expect(await fse.pathExists(teamSkill)).toBe(false);
+    expect(await fse.readFile(path.join(localConfig.repo.localPath, 'skills', '.removed'), 'utf-8')).toBe('pay-check\n');
+  });
+
+  it('refuses a bare name that skills in several places share', async () => {
+    for (const ns of ['fe', 'be']) await fse.outputFile(path.join(localConfig.repo.localPath, 'skills', ns, 'lint', 'SKILL.md'), '# Lint');
+
+    await expect(handler.removeItem('lint', teamConfig, localConfig)).rejects.toThrow('skills/be/lint, skills/fe/lint');
+    expect(await fse.pathExists(path.join(localConfig.repo.localPath, 'skills', 'fe', 'lint'))).toBe(true);
+    expect(await fse.pathExists(path.join(localConfig.repo.localPath, 'skills', '.removed'))).toBe(false);
+  });
+
+  // Its name is delivered flat: the tools' copy may be the other place's, and a tombstone would make every pull delete it.
+  it('removes <ns>/<name> alone, keeping the tools\' copy and writing no tombstone, while another place keeps that name', async () => {
+    for (const ns of ['fe', 'be']) await fse.outputFile(path.join(localConfig.repo.localPath, 'skills', ns, 'lint', 'SKILL.md'), '# Lint');
+    const claudeSkill = path.join(homeDir, '.claude', 'skills', 'lint');
+    await fse.outputFile(path.join(claudeSkill, 'SKILL.md'), '# Lint');
+    commitTeamRepo(localConfig.repo.localPath);
+
+    await handler.removeItem('fe/lint', teamConfig, localConfig);
+
+    expect(await fse.pathExists(claudeSkill)).toBe(true);
+
+    expect(await fse.pathExists(path.join(localConfig.repo.localPath, 'skills', 'fe', 'lint'))).toBe(false);
+    expect(await fse.pathExists(path.join(localConfig.repo.localPath, 'skills', 'be', 'lint'))).toBe(true);
+    expect(await fse.pathExists(path.join(localConfig.repo.localPath, 'skills', '.removed'))).toBe(false);
+  });
+
+  it('removes the team skill outside the member role namespaces (#2467)', async () => {
+    const skillsDir = path.join(localConfig.repo.localPath, 'skills');
+    const rootSkill = path.join(skillsDir, 'shared-skill');
+    const projectSkill = path.join(skillsDir, 'pay', 'pay-check');
+
+    for (const dir of [rootSkill, projectSkill, path.join(skillsDir, 'fe', 'fe-skill')]) {
+      await fse.ensureDir(dir);
+      await fse.writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${path.basename(dir)}\ndescription: d\n---\n`);
+    }
+
+    const member = { ...localConfig, primaryRole: 'fe' };
+
+    expect(await handler.removeItem('shared-skill', teamConfig, member)).toEqual([rootSkill]);
+    expect(await handler.removeItem('pay-check', teamConfig, member)).toEqual([projectSkill]);
+    expect(await fse.pathExists(rootSkill)).toBe(false);
+    expect(await fse.pathExists(projectSkill)).toBe(false);
   });
 
   it('should not affect other skills when removing one', async () => {
@@ -806,28 +862,6 @@ scope: 'user',
 
       const tombstones = await handler.readTombstones(localConfig);
       expect(tombstones.has('nonexistent-rule')).toBe(true);
-    });
-
-    it('should write tombstone for skills even when directory does not exist', async () => {
-      const handler = new SkillsHandler();
-      const localConfig: LocalConfig = {
-        repo: { localPath: path.join(tmpDir, 'team-repo'), remote: '' },
-        username: 'testuser',
-        updatePolicy: 'auto',
-additionalRoles: [],
-scope: 'user',
-      };
-      const teamConfig: TeamaiConfig = {
-        team: 'test', description: '', repo: '', provider: 'tgit' as const, reviewers: [],
-        sharing: { skills: {}, rules: { enforced: [] }, docs: { localDir: '' }, env: { injectShellProfile: true } },
-        toolPaths: { claude: { skills: '.claude/skills', rules: '.claude/rules' } },
-      };
-
-      const removed = await handler.removeItem('nonexistent-skill', teamConfig, localConfig);
-      expect(removed.length).toBe(0);
-
-      const tombstones = await handler.readTombstones(localConfig);
-      expect(tombstones.has('nonexistent-skill')).toBe(true);
     });
   });
 
