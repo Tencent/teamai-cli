@@ -110,6 +110,43 @@ console.log(JSON.stringify({ type: 'result', structured_output: { verdict: 'fixe
   expect(await listing()).toEqual(['transcript.md']);
 });
 
+it('gives a schema-constrained CodeBuddy judge streamed NDJSON and keeps StructuredOutput enabled', async () => {
+  const { dir } = await evidenceDir();
+  const record = path.join(root, 'invocation.json');
+  const home = path.join(root, 'codebuddy-home');
+  await fs.mkdir(home);
+  vi.stubEnv('CODEBUDDY_CONFIG_DIR', home);
+  const schema = { type: 'object', required: ['verdict'], properties: { verdict: { type: 'string' } } };
+  const codebuddy = await fakeTool('codebuddy', '2.191.3', `
+const args=process.argv.slice(2);
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ args, cwd: process.cwd(), env: process.env, stdin }));
+const format=args[args.indexOf('--output-format')+1];
+const tools=args[args.indexOf('--tools')+1].split(',');
+if (format !== 'stream-json') {
+  console.log(JSON.stringify([
+    { type: 'message', role: 'user' },
+    { type: 'result', result: 'I cannot call StructuredOutput: it is not an available tool.' },
+  ], null, 2));
+} else if (!tools.includes('StructuredOutput')) {
+  console.log(JSON.stringify({ type: 'result', result: 'I cannot call StructuredOutput: it is not an available tool.' }));
+} else {
+  console.log(JSON.stringify({ type: 'result', structured_output: { verdict: 'fixed' } }));
+}`);
+
+  const result = await runConfined({ tool: 'codebuddy', dir, prompt: 'Say whether the fix landed.', schema, level: 'best-effort', timeoutMs: 60_000, attempt: ATTEMPT }, { resolveTool: machineWith({ codebuddy }) });
+
+  expect(result).toMatchObject({ ok: true, reply: { verdict: 'fixed' }, run: { tool: 'codebuddy', isolation: 'best-effort' } });
+  const invocation = Invocation.parse(JSON.parse(await fs.readFile(record, 'utf8')));
+  expect(invocation.cwd).toBe(dir);
+  expect(invocation.stdin).toContain('Say whether the fix landed.');
+  expect(invocation.args).toEqual(expect.arrayContaining([
+    '--tools', 'Read,Grep,Glob,StructuredOutput',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--json-schema', JSON.stringify(schema),
+  ]));
+});
+
 it('passes no team secret or credential to the tool, and marks its session as launched by teamai', async () => {
   const { dir } = await evidenceDir();
   const record = path.join(root, 'invocation.json');

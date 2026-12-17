@@ -45,7 +45,7 @@ export function confinedArgs(input: ConfinedArgsInput): string[] {
     case 'codex':
       return ['-a', 'never', 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '--ignore-rules', ...(input.schemaFile === undefined ? [] : ['--output-schema', input.schemaFile]), ...CODEX_DISABLED.flatMap((feature) => ['--disable', feature]), '-o', input.answerFile, ...input.configArgs, ...model, ...(input.model?.effort ? ['-c', `model_reasoning_effort=${JSON.stringify(input.model.effort)}`] : []), '-'];
     case 'codebuddy':
-      return ['-p', '--tools', 'Read,Grep,Glob', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--permission-mode', 'dontAsk', '--settings', JSON.stringify({ permissions: { allow: ['Read(./**)'] } }), '--output-format', 'json', ...jsonSchemaArgs(input), ...model];
+      return ['-p', '--tools', input.schema === undefined ? 'Read,Grep,Glob' : 'Read,Grep,Glob,StructuredOutput', '--strict-mcp-config', '--no-session-persistence', '--setting-sources', '', '--permission-mode', 'dontAsk', '--settings', JSON.stringify({ permissions: { allow: ['Read(./**)'] } }), '--output-format', 'stream-json', '--verbose', ...jsonSchemaArgs(input), ...model];
     case 'cursor':
       return ['-p', '--output-format', 'json', '--mode', 'ask', '--sandbox', 'enabled', '--trust', ...model];
     case 'pi':
