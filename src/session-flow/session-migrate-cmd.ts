@@ -222,6 +222,8 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
       ({ error: { code: 'not_found', message: `No ${source} session ${sessionId} in ${workCwd}.` } });
 
     if (metas.length === 0) {
+      if (sessionId) return printNotFound();
+
       return { empty: { source, sessionId, cwd: workCwd } };
     }
 
