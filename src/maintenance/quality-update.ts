@@ -1,13 +1,16 @@
 // -*- coding: utf-8 -*-
+import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { readRegularFileNoLink, writeRegularFile } from '@teamai/shared/regular-file';
 import { z } from 'zod';
 import type { DefaultFolderParams } from '../default-folders.js';
 
-import { DRAFT_SUFFIX, listDirs, listFiles, pathExists, readFileSafe, writeFile } from '../utils/fs.js';
+import { DRAFT_SUFFIX, ensureDir, errnoCode, listDirs, listFiles, readFileSafe } from '../utils/fs.js';
 import { parseJson } from '@teamai/shared/json';
 import { listLearningFiles } from '../utils/learnings-roots.js';
 import { parseFrontmatter } from '../utils/frontmatter.js';
+import { resolveReal } from '../utils/path-safety.js';
 import { tokenize } from '../utils/tokenizer.js';
 import { readUserVotes } from '../votes.js';
 import { log } from '@teamai/shared/log';
@@ -109,6 +112,77 @@ interface ResolvedEntry {
   type: 'docs' | 'rules' | 'skills';
 }
 
+function knowledgeRootsOf(repoPath: string): readonly string[] {
+  return [
+    path.join(repoPath, 'docs'),
+    path.join(repoPath, 'rules'),
+    path.join(repoPath, 'skills'),
+  ];
+}
+
+function isStrictlyWithin(root: string, candidate: string): boolean {
+  const rel = path.relative(root, candidate);
+
+  return rel.length > 0 && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** A relative doc/rule vote id: allows nested namespaces but never traversal, null bytes, or absolute paths. */
+function isSafeRelativeEntryPath(value: string): boolean {
+  if (value.length === 0 || value.includes('\0')) return false;
+
+  if (value.startsWith('/') || value.startsWith('\\') || /^[A-Za-z]:/.test(value)) return false;
+
+  return value.split(/[/\\]/).every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}
+
+async function isContainedRegularFile(candidate: string, root: string): Promise<boolean> {
+  if (!isStrictlyWithin(path.resolve(root), path.resolve(candidate))) return false;
+
+  try {
+    const stats = await fs.lstat(candidate);
+
+    if (!stats.isFile()) return false;
+  } catch {
+    return false;
+  }
+
+  return isStrictlyWithin(resolveReal(root), resolveReal(candidate));
+}
+
+async function assertNotLinkOrNonFile(filePath: string): Promise<void> {
+  try {
+    const stats = await fs.lstat(filePath);
+
+    if (stats.isSymbolicLink() || !stats.isFile()) {
+      throw new Error(`Refusing to access symlink or non-regular file: "${filePath}"`);
+    }
+  } catch (error) {
+    if (errnoCode(error) === 'ENOENT') return;
+    throw error;
+  }
+}
+
+interface VerifiedEntryPath {
+  resolvedPath: string;
+  realRoots: readonly string[];
+}
+
+function assertKnowledgeEntryPath(entryPath: string, repoPath: string): VerifiedEntryPath {
+  if (entryPath.length === 0 || entryPath.includes('\0')) {
+    throw new Error('Path traversal detected: entry path must be non-empty and contain no null bytes');
+  }
+
+  const resolvedPath = path.resolve(entryPath);
+  const realEntry = resolveReal(resolvedPath);
+  const realRoots = knowledgeRootsOf(repoPath).map((root) => resolveReal(root));
+
+  if (!realRoots.some((root) => isStrictlyWithin(root, realEntry))) {
+    throw new Error(`Path traversal detected: "${realEntry}" is outside allowed knowledge directories under "${repoPath}"`);
+  }
+
+  return { resolvedPath, realRoots };
+}
+
 /**
  * Where a vote id lives on disk.
  *
@@ -121,13 +195,16 @@ async function resolveEntry(
   docId: string,
   dirs: { docs?: string; rules?: string; skills?: string },
 ): Promise<ResolvedEntry | null> {
-  const filename = docId.endsWith('.md') ? docId : `${docId}.md`;
+  if (isSafeRelativeEntryPath(docId)) {
+    const filename = docId.endsWith('.md') ? docId : `${docId}.md`;
+    const segments = filename.split(/[/\\]/);
 
-  for (const [type, dir] of [['docs', dirs.docs], ['rules', dirs.rules]] as const) {
-    if (!dir) continue;
-    const candidate = path.join(dir, filename);
+    for (const [type, dir] of [['docs', dirs.docs], ['rules', dirs.rules]] as const) {
+      if (!dir) continue;
+      const candidate = path.join(dir, ...segments);
 
-    if (await pathExists(candidate)) return { path: candidate, type };
+      if (await isContainedRegularFile(candidate, dir)) return { path: candidate, type };
+    }
   }
 
   if (!dirs.skills) return null;
@@ -163,7 +240,7 @@ async function findSkillFile(skillsDir: string, skillName: string): Promise<stri
   const skillMdIn = async (dir: string): Promise<string | null> => {
     const candidate = path.join(dir, 'SKILL.md');
 
-    return await pathExists(candidate) ? candidate : null;
+    return await isContainedRegularFile(candidate, skillsDir) ? candidate : null;
   };
 
   const flat = await skillMdIn(path.join(skillsDir, skillName));
@@ -368,7 +445,12 @@ export interface DraftEntry {
  * drafts come next when there are any.
  */
 async function stale(votesDir: string, repoPath: string, gates: StaleGates): Promise<{ entries: DraftEntry[] }> {
-  const entries = await findStaleEntries(votesDir, { docs: `${repoPath}/docs`, rules: `${repoPath}/rules`, skills: `${repoPath}/skills` }, gates);
+  const entries = await findStaleEntries(
+    votesDir,
+    { docs: path.join(repoPath, 'docs'), rules: path.join(repoPath, 'rules'), skills: path.join(repoPath, 'skills') },
+    gates,
+  );
+
   reportStaleEntries(entries);
 
   if (entries.length > 0) log.info('\nGenerating AI-powered update drafts...');
@@ -380,15 +462,36 @@ async function stale(votesDir: string, repoPath: string, gates: StaleGates): Pro
   };
 }
 
+export interface DraftContextOptions extends RelatedAdoptedLearningsOptions {
+  repoPath: string;
+}
+
 /**
  * The `context` step: the entry's content, and the learnings members adopted instead, as the part of the prompt that
  * shows them, or '' when there are none.
  */
-async function context(entry: { path: string; docId: string }, votesDir: string, learningsDirs: readonly string[], options: RelatedAdoptedLearningsOptions): Promise<{ content: string; related: string }> {
-  const content = await readFileSafe(entry.path);
+async function context(
+  entry: { path: string; docId: string },
+  votesDir: string,
+  learningsDirs: readonly string[],
+  options: DraftContextOptions,
+): Promise<{ content: string; related: string }> {
+  const { resolvedPath } = assertKnowledgeEntryPath(entry.path, options.repoPath);
+
+  let content: string;
+
+  try {
+    content = await readRegularFileNoLink(resolvedPath, 'utf-8');
+  } catch (error) {
+    if (errnoCode(error) === 'ENOENT') {
+      throw new Error(`${entry.path} is empty or cannot be read, so there is nothing to draft an update of.`, { cause: error });
+    }
+
+    throw error;
+  }
 
   if (!content) throw new Error(`${entry.path} is empty or cannot be read, so there is nothing to draft an update of.`);
-  const related = await findRelatedAdoptedLearnings(entry, votesDir, learningsDirs, options);
+  const related = await findRelatedAdoptedLearnings({ docId: entry.docId, path: resolvedPath }, votesDir, learningsDirs, options);
 
   return {
     content,
@@ -399,9 +502,34 @@ async function context(entry: { path: string; docId: string }, votesDir: string,
 }
 
 /** The `write` step: writes `draft` beside the entry at `entryPath`, as `<entry>.draft.md`. */
-async function writeDraft(entryPath: string, draft: string): Promise<{ draft: string }> {
-  const draftPath = `${entryPath}${DRAFT_SUFFIX}`;
-  await writeFile(draftPath, draft);
+async function writeDraft(entryPath: string, draft: string, repoPath: string): Promise<{ draft: string }> {
+  const { resolvedPath, realRoots } = assertKnowledgeEntryPath(entryPath, repoPath);
+  await assertNotLinkOrNonFile(resolvedPath);
+
+  const draftPath = `${resolvedPath}${DRAFT_SUFFIX}`;
+  assertKnowledgeEntryPath(draftPath, repoPath);
+  await assertNotLinkOrNonFile(draftPath);
+
+  const parentDir = path.dirname(draftPath);
+
+  const isAllowedParent = (): boolean => {
+    const realParent = resolveReal(parentDir);
+
+    return realRoots.some((root) => realParent === root || isStrictlyWithin(root, realParent));
+  };
+
+  if (!isAllowedParent()) {
+    throw new Error(`Path traversal detected: "${parentDir}" resolves outside allowed knowledge directories under "${repoPath}"`);
+  }
+
+  await ensureDir(parentDir);
+
+  if (!isAllowedParent()) {
+    throw new Error(`Path traversal detected: "${parentDir}" resolves outside allowed knowledge directories under "${repoPath}"`);
+  }
+
+  await assertNotLinkOrNonFile(draftPath);
+  await writeRegularFile(draftPath, draft);
   log.success(`  Draft written: ${draftPath}`);
 
   return { draft: draftPath };

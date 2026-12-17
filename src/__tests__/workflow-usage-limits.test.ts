@@ -68,6 +68,23 @@ describe('usage limits of one drive', () => {
     expect(limits.held(Date.parse('2026-11-08T14:01:00Z'))).toEqual({});
   });
 
+  it.each([
+    ['API Error: Request rejected (429)', '2026-11-08T14:00:00Z'],
+    ['resets 2pm (Europe/Madrid)', '2026-11-08T14:00:00Z'],
+    ['resets 4pm (Europe/Madrid)', '2026-11-08T15:00:00Z'],
+  ])('keeps the latest active reset when a parallel step reports %s', (message, expected) => {
+    const limits = UsageLimits.open({ zone });
+    limits.hit({ tool: 'claude', message: 'resets 3pm (Europe/Madrid)', now });
+    limits.hit({ tool: 'claude', message, now: now + 1000 });
+
+    const reopened = UsageLimits.open({ zone, kept: limits.kept() });
+    const until = Date.parse(expected);
+
+    expect(reopened.whenIdle(now + 1000, ['claude'])).toMatchObject({ kind: 'wait', until });
+    expect(reopened.held(until - 1)).toHaveProperty('claude');
+    expect(reopened.held(until)).toEqual({});
+  });
+
   it('waits for a reset within the cap, and gives up on one past it', () => {
     const limits = UsageLimits.open({ capMs: 6 * hour, zone });
     limits.hit({ tool: 'claude', message: 'You\'ve hit your limit · resets 3pm (Europe/Madrid)', now });
