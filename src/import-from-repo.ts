@@ -202,8 +202,10 @@ async function stage(flags: { item: string; settings: string; wikiRoot: string }
 
   if (item.kind === 'repo') {
     const { fetchRepo, repoSourceOf } = await import('./import-repo.js');
+    const { remoteRepoSlug } = await import('./import-codebase.js');
     const source = repoSourceOf(item.url);
-    const { owner, repo, providerName, cacheDir, slug } = source;
+    const { owner, repo, providerName, cacheDir } = source;
+    const slug = await remoteRepoSlug({ slug: source.slug, repoUrl: item.url, wikiRoot });
     log.info(`Importing remote repo: ${owner}/${repo} (provider: ${providerName})`);
 
     const fetched = await fetchRepo(source, {
@@ -245,6 +247,11 @@ async function stage(flags: { item: string; settings: string; wikiRoot: string }
     const { localCheckoutSlug } = await import('./import-codebase.js');
     slug = await localCheckoutSlug({ sourceDir: dir, slug: await defaultProjectSlug(dir), wikiRoot });
     log.info(`Scanning local directory: ${dir} (project: ${slug})`);
+  } else if (item.repoUrl) {
+    // `ci extract-mr` gives the slug explicitly; it still needs the same
+    // collision check as a checkout that derives its slug from its origin.
+    const { remoteRepoSlug } = await import('./import-codebase.js');
+    slug = await remoteRepoSlug({ slug, repoUrl: item.repoUrl, wikiRoot });
   }
 
   const stagingDir = await staged({ ...extract, sourceDir: dir, slug, repoUrl: item.repoUrl, sourceMrUrl: item.mrUrls });
