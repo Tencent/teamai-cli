@@ -112,6 +112,10 @@ describe('classifyToolCall', () => {
 
     expect(ps('Get-Content .\\my` doc.md')).toMatchObject({ category: 'read', paths: [at('my doc.md')] });
     expect(ps('Get-Content ".\\my` doc.md"')).toMatchObject({ category: 'read', paths: [at('my doc.md')] });
+    expect(ps("Get-Content '\\\\server\\share\\doc.md'")).toMatchObject({
+      category: 'read',
+      paths: ['\\\\server\\share\\doc.md'],
+    });
   });
 
   it('an unquoted leading ~/, $HOME/ or ${HOME}/ is the home directory; a quoted ~ is a literal one', () => {
