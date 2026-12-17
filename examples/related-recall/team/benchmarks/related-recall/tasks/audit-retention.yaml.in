@@ -2,7 +2,7 @@ schemaVersion: v1alpha1
 title: Restore audit log retention
 prompt: Set `auditRetentionDays()` in limits.cjs to the value specified by team policy.
 startingCommit: PROJECT_COMMIT
-covers: [rules/audit-retention.md, docs/audit-retention.md]
+covers: [rules/audit-retention.md, docs/op-17.md]
 check:
   run: node .related-recall-check.cjs
   protect: ['.related-recall-check.cjs']

@@ -1,6 +1,6 @@
 ---
 related:
-  REFERENCES: docs/queue-retry.md
+  REFERENCES: docs/op-42.md
 ---
 
 # Restore the queue retry delay
