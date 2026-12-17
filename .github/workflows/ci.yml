@@ -307,6 +307,11 @@ jobs:
       - name: Hook shells
         run: npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/hook-shells-windows.test.ts
 
+      # Git for Windows reachable only through PATH: standard locations and the
+      # HKLM InstallPath are hidden. The injected CodeBuddy command must run.
+      - name: CodeBuddy hook with Git only on PATH
+        run: npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/codebuddy-path-only-git.test.ts
+
       - name: Long-path team-repo pull
         run: npx vitest run --config vitest.e2e.config.ts src/__tests__/e2e/windows-longpaths.test.ts
 
