@@ -263,6 +263,10 @@ interface ApiKeyOptions {
   apiKeyStdin?: boolean;
 }
 
+function validateApiKeyOptions(options: ApiKeyOptions): void {
+  if (options.fromEnv !== undefined && options.apiKeyStdin) throw new Error('Choose either --from-env or --api-key-stdin, not both.');
+}
+
 async function apiKeyFromOptions(options: ApiKeyOptions): Promise<StoredModelInput | undefined> {
   if (options.fromEnv) return { env: options.fromEnv };
 
@@ -456,6 +460,7 @@ function addModelProtocol(groups: ModelGroup[], models: string[], protocol: Mode
 }
 
 export async function modelsAdd(id: string, options: AddOptions): Promise<void> {
+  validateApiKeyOptions(options);
   const [local, context] = await Promise.all([loadLocalProfiles(), teamContext()]);
 
   if (!context) return;
@@ -499,6 +504,7 @@ interface ConfigureOptions extends ApiKeyOptions {
 }
 
 export async function modelsConfigure(reference: string, options: ConfigureOptions): Promise<void> {
+  validateApiKeyOptions(options);
   const found = await findProfile(reference);
 
   if (!found) return;
