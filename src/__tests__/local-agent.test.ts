@@ -5441,6 +5441,7 @@ describe('local-agent: config.json a person edited', () => {
 
 describe('local-agent: onesuite CLS off when the cloud removes the agent', () => {
   const onesuiteConfig = () => path.join(tmpDir, '.onesuite-pilot', 'config.json');
+  const clsOff = () => path.join(tmpDir, '.teamai', 'local-agent', 'onesuite-cls-off.json');
   const restartMarker = () => path.join(tmpDir, 'onesuite-restart-marker');
 
   const pilotConfig = {
@@ -5516,6 +5517,7 @@ describe('local-agent: onesuite CLS off when the cloud removes the agent', () =>
     expect(saved.agents.codex.enabled).toBe(true);
     if (agent !== 'codebuddy') expect(saved.agents.codebuddy.enabled).toBe(true);
     if (agent === 'claude-code') expect(saved.agents['claude-code'].captureMessageContent).toBe(true);
+    expect(await fse.readJson(clsOff())).toEqual([agent]);
     expect(await waitForMarker(2000)).toBe('restart\n');
   });
 
@@ -5538,6 +5540,7 @@ describe('local-agent: onesuite CLS off when the cloud removes the agent', () =>
     expect(saved.enabled).toBe(true);
     expect(saved.agents.codex.enabled).toBe(false);
     expect(saved.agents['claude-code'].enabled).toBe(true);
+    expect(await fse.readJson(clsOff())).toEqual(['codex']);
     expect(await waitForMarker(2000)).toBe('restart\n');
   });
 
@@ -5552,6 +5555,7 @@ describe('local-agent: onesuite CLS off when the cloud removes the agent', () =>
     await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
 
     expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
     expect(await waitForMarker(200)).toBeNull();
   });
 
@@ -5571,6 +5575,7 @@ describe('local-agent: onesuite CLS off when the cloud removes the agent', () =>
     }
 
     expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
     expect(await waitForMarker(200)).toBeNull();
   });
 
@@ -5589,6 +5594,7 @@ describe('local-agent: onesuite CLS off when the cloud removes the agent', () =>
     await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
 
     expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
     expect(await waitForMarker(200)).toBeNull();
   });
 
@@ -5601,6 +5607,106 @@ describe('local-agent: onesuite CLS off when the cloud removes the agent', () =>
     await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
 
     expect(await fse.pathExists(onesuiteConfig())).toBe(false);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('turns the remembered agent back on when a later report succeeds', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    let rejectReport = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/report') && rejectReport
+        ? removed()
+        : new Response(JSON.stringify({ ok: true }))
+    )));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+    await fse.remove(restartMarker());
+    rejectReport = false;
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(true);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.enabled).toBe(true);
+    expect(saved.agents['claude-code']).toEqual({ enabled: true, captureMessageContent: true });
+    expect(saved.agents.codebuddy.enabled).toBe(true);
+    expect(saved.agents.codex.enabled).toBe(true);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('turns the remembered agent back on when a later sync succeeds', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    let rejectSync = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/sync') && rejectSync
+        ? removed()
+        : new Response(JSON.stringify({ ok: true }))
+    )));
+    const prompt = {
+      cwd: tmpDir,
+      tool: 'codex',
+      event: { type: 'prompt_submit' as const, timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool: 'codex' },
+    };
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(prompt)).resolves.toBe(false);
+    await fse.remove(restartMarker());
+    rejectSync = false;
+    await expect(reportAndSyncLocalAgent(prompt)).resolves.toBe(true);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.agents.codex.enabled).toBe(true);
+    expect(saved.agents['claude-code'].enabled).toBe(true);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('leaves an agent off when this process did not turn it off', async () => {
+    await setupConfig();
+    const off = {
+      ...pilotConfig,
+      agents: { ...pilotConfig.agents, codebuddy: { enabled: false } },
+    };
+    await writePilot(off);
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }))));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('codebuddy'))).resolves.toBe(true);
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('does not turn the agent back on when get-config succeeds', async () => {
+    await setupConfig();
+    const off = {
+      ...pilotConfig,
+      agents: { ...pilotConfig.agents, 'claude-code': { enabled: false, captureMessageContent: true } },
+    };
+    await writePilot(off);
+    await fse.outputJson(clsOff(), ['claude-code']);
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubEnv('TEAMAI_PLUGIN_TOOL', 'claude');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }))));
+
+    try {
+      const { runPluginReconcileWorker } = await import('../local-agent.js');
+      await runPluginReconcileWorker();
+    } finally {
+      delete process.env.TEAMAI_PLUGIN_TOOL;
+    }
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.readJson(clsOff())).toEqual(['claude-code']);
     expect(await waitForMarker(200)).toBeNull();
   });
 });
