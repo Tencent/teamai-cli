@@ -2,6 +2,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { hookSourceMatches } from './utils/hook-source.js';
 import { getsRulesFromExtension } from './resources/rule-format.js';
+import { splitRuleFrontmatter } from './resources/team-rule.js';
 import { pathExists, readFileSafe, readJsonObject, remove, writeFile } from './utils/fs.js';
 import { getUserHome } from '@teamai/shared/home';
 import { isCodexTool } from './utils/tool-names.js';
@@ -752,7 +753,7 @@ async function planFile(
   // teamai's own rule file needs its header to be loaded at all: put it back
   // if it was lost or edited, replacing any other frontmatter.
   if (target.owned && target.header && hasTeamaiBlock(content) && !content.startsWith(target.header)) {
-    content = target.header + content.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/^\n*/, '\n');
+    content = target.header + splitRuleFrontmatter(content).body.replace(/^(?:\r?\n)*/, '\n');
   }
 
   if (content === (existing ?? target.header ?? '')) return null;
