@@ -18,7 +18,9 @@ afterEach(() => {
 describe('the commands a world puts on PATH', () => {
   it('are git, every tool, every sandbox provider teamai runs on this machine, and the T3 and Paseo commands', async () => {
     // docs/dev/glossary.md, Sandbox provider: docker, podman, sbx, seatbelt (macOS's /usr/bin/sandbox-exec), bwrap; vercel runs elsewhere.
-    expect(await worldCommandNames()).toEqual(expect.arrayContaining(['git', 'claude', 'codex', 'codebuddy', 'opencode', 'docker', 'podman', 'sbx', '/usr/bin/sandbox-exec', 'bwrap', 't3', 'paseo']));
+    expect(await worldCommandNames()).toEqual(expect.arrayContaining([
+      'git', 'claude', 'codex', 'codebuddy', 'opencode', 'docker', 'podman', 'sbx', path.normalize('/usr/bin/sandbox-exec'), 'bwrap', 't3', 'paseo',
+    ]));
   });
 
   /** A checkout whose teamai ships `runtime-fake` as an executable, and whose package declares `exports` in its package.json. */
