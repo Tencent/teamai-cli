@@ -106,6 +106,18 @@ describe('classifyToolCall', () => {
     expect(shell('Get-Content doc.md')).toMatchObject({ category: 'read', paths: [at('doc.md')] });
   });
 
+  it('decodes PowerShell backtick escapes before identifying the file a command read', () => {
+    const ps = (command: string): ReturnType<typeof classifyToolCall> =>
+      classifyToolCall({ tool_name: 'PowerShell', tool_input: { command }, tool_response: { stdout: '' }, cwd: CWD });
+
+    expect(ps('Get-Content .\\my` doc.md')).toMatchObject({ category: 'read', paths: [at('my doc.md')] });
+    expect(ps('Get-Content ".\\my` doc.md"')).toMatchObject({ category: 'read', paths: [at('my doc.md')] });
+    expect(ps("Get-Content '\\\\server\\share\\doc.md'")).toMatchObject({
+      category: 'read',
+      paths: ['\\\\server\\share\\doc.md'],
+    });
+  });
+
   it('an unquoted leading ~/, $HOME/ or ${HOME}/ is the home directory; a quoted ~ is a literal one', () => {
     const home = getUserHome();
     for (const operand of ['~/doc.md', '$HOME/doc.md', '${HOME}/doc.md']) {
