@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   checkoutMaster: vi.fn(), generateBranchName: vi.fn(() => 'init-roles'), unusedBranchName: vi.fn(async () => 'init-roles'),
   askQuestion: vi.fn(), askConfirmation: vi.fn(), pathExists: vi.fn(),
   saveRolesManifest: vi.fn(), createPrWithFallback: vi.fn(),
+  getCurrentBranch: vi.fn(), getDefaultBranch: vi.fn(), PUSH_BRANCH_PREFIX: 'teamai/push/',
 }));
 vi.mock('../config.js', () => ({ autoDetectInit: mocks.autoDetectInit }));
 vi.mock('../utils/git.js', () => mocks);
@@ -20,7 +21,11 @@ vi.mock('@teamai/shared/log', () => ({
 import { rolesInit } from '../roles-cmd.js';
 
 describe('roles init refresh ordering', () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mocks.getCurrentBranch.mockResolvedValue('main');
+    mocks.getDefaultBranch.mockResolvedValue('main');
+  });
 
   it('does not retrieve and overwrite a manifest added upstream during the questions', async () => {
     let checkedOutManifest: unknown;

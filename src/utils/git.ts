@@ -1655,7 +1655,7 @@ async function switchToDefaultBranch(git: SimpleGit, defaultBranch: string): Pro
  * branch and would throw an uncaught git error out of the caller. The stray
  * branch self-heals via resetToCleanMaster on the next run.
  */
-async function leaveAndDeletePushBranch(
+export async function leaveAndDeletePushBranch(
   git: SimpleGit,
   defaultBranch: string,
   branchName: string,
