@@ -667,7 +667,10 @@ describe('hooksList', () => {
         }
 
         expect(mockedGetHookStatus).toHaveBeenCalledWith(
-            path.join(COPILOT_HOME_FIXTURE, 'hooks/teamai.json'),
+            // The CLI resolves COPILOT_HOME to an absolute path, which on
+            // Windows prefixes the drive (`C:\tmp\...`) instead of keeping
+            // the bare POSIX root path.join produces.
+            path.resolve(COPILOT_HOME_FIXTURE, 'hooks/teamai.json'),
             { tool: 'copilot', from: 'version', builtinOverride: undefined },
         );
     });
@@ -725,6 +728,11 @@ describe('hooksList', () => {
         // is the status. Falling through to the generic branch printed
         // "not configured" for tools the pipeline does install hooks for.
         mockHome(TEST_HOME);
+        // Pin the Hermes home under the mocked HOME like every other tool:
+        // the Windows platform default would otherwise probe this machine's
+        // real %LOCALAPPDATA%\hermes, and the settings column would report a
+        // path no fixture owns.
+        vi.stubEnv('HERMES_HOME', path.join(TEST_HOME, '.hermes'));
         const out: string[] = [];
         const consoleLog = vi.spyOn(console, 'log').mockImplementation((m?: unknown) => { out.push(String(m)); });
         mockedAutoDetectInit.mockResolvedValue({
@@ -739,7 +747,9 @@ describe('hooksList', () => {
         }
 
         const text = out.join('\n');
-        expect(text).toContain('~/.hermes/hooks/teamai-status-report.sh');
+        // The artifact prints under the `~`-abbreviated home, with the
+        // platform's own separators.
+        expect(text).toContain(`~${path.sep}${path.join('.hermes', 'hooks', 'teamai-status-report.sh')}`);
         expect(text).not.toContain('no settings configured');
     });
 
@@ -864,7 +874,7 @@ describe('hooksRemove', () => {
             TEST_HOME,
             [],
             expect.any(String),
-            { removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: '/path/to/project', mainCheckout: null, keepRecordsFor: new Set(), unwritten: [], codexTrust: { kind: 'enabled', codexHome: `${TEST_HOME}/.codex` } },
+            { removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: '/path/to/project', mainCheckout: null, keepRecordsFor: new Set(), unwritten: [], codexTrust: { kind: 'enabled', codexHome: path.join(TEST_HOME, '.codex') } },
         );
         const userManifest = mockedReconcile.mock.calls[0][3] as string;
         expect(userManifest).toContain(TEST_HOME);
@@ -903,7 +913,7 @@ describe('hooksRemove', () => {
                 removeAll: true, scope: 'project', installedBaseDir: '/path/to/project', teamHookProjectRoot: undefined, mainCheckout: null, keepRecordsFor: new Set(), unwritten: [],
                 // The team hooks in settings.local.json go too (#915).
                 selfLocalTeamHooks: { relocate: false },
-                codexTrust: { kind: 'enabled', codexHome: `${TEST_HOME}/.codex` },
+                codexTrust: { kind: 'enabled', codexHome: path.join(TEST_HOME, '.codex') },
             },
         );
     });
@@ -984,7 +994,9 @@ describe('hooksRemove', () => {
         }
 
         expect(mockedReconcileStandalone).toHaveBeenCalledWith(
-            path.join(COPILOT_HOME_FIXTURE, 'hooks/teamai.json'),
+            // Resolved like the list case above: the CLI resolves
+            // COPILOT_HOME to an absolute, platform-native path.
+            path.resolve(COPILOT_HOME_FIXTURE, 'hooks/teamai.json'),
             'copilot',
             [],
             expect.objectContaining({ removeAll: true }),
