@@ -254,6 +254,28 @@ describe('ZCode model-I/O parser', () => {
     expect(mocks.sql[0]).toContain('time_deleted IS NULL AND time_archived IS NULL');
   });
 
+  it.each(['malformed', 'unreadable'])('keeps both session references when one rollout is %s', async (kind) => {
+    const { adapter, cwd, file, id } = adapterFixture();
+    const brokenId = '11111111-1111-1111-1111-111111111111';
+    const brokenFile = path.join(path.dirname(file), `model-io-sess_${brokenId}.jsonl`);
+
+    mocks.rows.unshift({
+      id: `sess_${brokenId}`, directory: cwd, title: null, time_created: 1_794_709_200_000,
+      time_updated: 1_794_709_210_000, time_archived: null,
+    });
+    if (kind === 'malformed') fs.writeFileSync(brokenFile, '{truncated');
+    else fs.mkdirSync(brokenFile);
+
+    const listed = await adapter.listConversations(cwd);
+
+    expect(listed).toMatchObject([
+      { sessionId: brokenId, filePath: brokenFile, title: 'ZCode session 11111111' },
+      { sessionId: id, filePath: file, title: 'List files', messageCount: 6 },
+    ]);
+    expect(listed[0]?.messageCount).toBeUndefined();
+    await expect(adapter.readSession({ sessionId: brokenId, filePath: brokenFile })).rejects.toThrow();
+  });
+
   it('includes archived sessions only when requested and keeps the store read-only', async () => {
     const { adapter, id } = adapterFixture();
     mocks.rows = [];
