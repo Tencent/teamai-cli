@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { answered, failed, jsonLines, opencodeModelArgs, type CallOutput, type CallReading, type LaunchAdapter, type StepArgsHow, type StepArgsInput } from '@teamai/tool-core/launch';
-import { readToolMetadata } from '@teamai/tool-core/stdout';
+import { OpenCodeError, readToolMetadata } from '@teamai/tool-core/stdout';
 
 
 const OpenCodeSession = z.object({ sessionID: z.string() });
 
 const OpenCodeEvent = z.union([
   z.object({ type: z.literal('text'), part: z.object({ text: z.string() }) }),
-  z.object({ type: z.literal('error'), error: z.object({ message: z.string() }) }),
+  OpenCodeError,
 ]);
 
 /** OpenCode prints the answer as `text` parts and an error as an `error` event; `step_finish` carries the tokens. */
