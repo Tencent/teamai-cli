@@ -25,7 +25,7 @@ import { recordedNamespace } from '../utils/pending-push.js';
 import { itemCandidate, resolveNamespacedItems, type NamespaceResolution } from '../namespace-resolver.js';
 import { getFileContentAtRev, getFileContentWhenAdded, isPastVersionOf } from '../utils/git.js';
 import {
-  describeMembersDirLeft, forgetDelivered, removeDelivered, isLink, isTeamaiCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy, recordDelivered, recordedUnchanged,
+  describeMembersDirLeft, ensureAgentDir, forgetDelivered, removeDelivered, isLink, isTeamaiCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy, recordDelivered, recordedUnchanged,
   type DeliveredHashes, type DeliveryLedger,
 } from './delivered-copies.js';
 import { debugOnce, warnOnce } from '../utils/warn-once.js';
@@ -1029,8 +1029,6 @@ export class AgentsHandler extends ResourceHandler {
           continue;
         }
 
-        await ensureDir(destDir);
-
         // Only a rendered spec can leave a sibling behind: its extension follows
         // the tool's format and changes when `targets` does. A legacy `.md` is
         // copied verbatim to one extension for every tool, so a same-stem
@@ -1039,6 +1037,9 @@ export class AgentsHandler extends ResourceHandler {
         if (!isLegacyAgent(agentItem)) {
           await removeStaleAgentSiblings(destDir, item.name, render.ext, ledger, origin);
         }
+
+        // After the siblings: removing teamai's last copy there takes a directory pull made with it (#2571).
+        await ensureAgentDir(ledger, destDir);
 
         await writeFile(dest, render.content);
 

@@ -1429,6 +1429,8 @@ export const StateSchema = z.object({
      * made stays. A record without it, from an older CLI, keeps every rules directory.
      */
     createdRuleDirs: z.array(z.string()).optional(),
+    /** The tools' agents directories pull made (#2571): each goes once teamai's last agent copy leaves it, and with uninstall. */
+    createdAgentDirs: z.array(z.string()).optional(),
   })).optional(),
   /**
    * The exclude files holding each git exclude owner's block that this

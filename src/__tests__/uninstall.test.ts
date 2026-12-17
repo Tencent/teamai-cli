@@ -2191,6 +2191,38 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     expect([await fse.pathExists(rulesDir) ? await fse.readdir(rulesDir) : null, await fse.pathExists(path.join(projectRoot, '.cursor', 'rules', 'mine.mdc'))]).toEqual([left, true]);
   });
 
+  // A pull that made a tool's agents folder and removed the team's last agent leaves it empty, with no agent file for
+  // uninstall to walk up from (#2571). One the member made stays, and so does one an older record does not say about.
+  it.each([
+    ['removes the empty agents folder a pull made, emptied of the team\'s last agent', ['.claude/agents'], null],
+    ['keeps the empty agents folder the member made', [], []],
+    ['keeps the empty agents folder an older record says nothing about', undefined, []],
+  ])('%s', async (_name, made, left) => {
+    const { homeDir, repoPath } = await setupFixture(tmpDir);
+    const projectRoot = path.join(tmpDir, 'business-repo');
+    const agentsDir = path.join(projectRoot, '.claude', 'agents');
+    vi.stubEnv('HOME', homeDir);
+    vi.stubEnv('SHELL', '/bin/zsh');
+    await fse.ensureDir(agentsDir);
+    const dataHome = path.join(homeDir, '.teamai', 'projects', 'business-repo-0123456789abcdef');
+    await fse.ensureDir(dataHome);
+    const localConfig = makeLocalConfig(homeDir, repoPath, { scope: 'project', projectRoot, dataHome });
+
+    await saveStateForScope({
+      ...await loadStateForScope(localConfig),
+      lastPullByWorkspace: {
+        [await checkoutKey(projectRoot)]: {
+          rev: 'r1', targets: [], delivered: {}, ...(made ? { createdAgentDirs: made.map((dir) => path.join(projectRoot, dir)) } : {}),
+        },
+      },
+    }, localConfig);
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig: makeTeamConfig({ toolPaths: { claude: { skills: '.claude/skills', agents: '.claude/agents' } } }) });
+
+    await uninstall({ force: true });
+
+    expect(await fse.pathExists(agentsDir) ? await fse.readdir(agentsDir) : null).toEqual(left);
+  });
+
   it.each([
     ['takes a side branch origin has nothing to add to', [], ''],
     ['keeps a side branch holding a publish that could not push, and names it', ['[teamai] learning: retry on 429'], '  teamai-learnings\n'],

@@ -1637,6 +1637,7 @@ function setAgentModels(record: CheckoutRecord, agentModels: AgentModelRecords):
 function setDelivered(record: CheckoutRecord, ledger: DeliveryLedger): void {
   record.delivered = ledger.hashes;
   record.createdRuleDirs = [...ledger.createdRuleDirs].sort();
+  record.createdAgentDirs = [...ledger.createdAgentDirs].sort();
 }
 
 /** The ledger a pull of that checkout starts from (see DeliveryLedger), carrying the pull's `recorder` when it has one. */
@@ -1650,7 +1651,7 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
     .filter(([other]) => other !== storedKey)
     .map(([, other]) => other.delivered ?? {}));
 
-  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords, record?.createdRuleDirs);
+  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords, record?.createdRuleDirs, record?.createdAgentDirs);
 
   return recorder ? { ...ledger, recorder } : ledger;
 }
@@ -1664,7 +1665,7 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
  */
 export async function editDeliveryRecord(localConfig: LocalConfig): Promise<{ ledger: DeliveryLedger; save: () => Promise<void> }> {
   const ledger = await openCheckoutLedger(localConfig);
-  const recorded = (): string => JSON.stringify([ledger.hashes, [...ledger.createdRuleDirs]]);
+  const recorded = (): string => JSON.stringify([ledger.hashes, [...ledger.createdRuleDirs], [...ledger.createdAgentDirs]]);
   const opened = recorded();
 
   return {
@@ -1853,6 +1854,8 @@ function awaitingFullSync(records: Record<string, CheckoutRecord>): Record<strin
     if (record.delivered) reset.delivered = record.delivered;
 
     if (record.createdRuleDirs) reset.createdRuleDirs = record.createdRuleDirs;
+
+    if (record.createdAgentDirs) reset.createdAgentDirs = record.createdAgentDirs;
 
     if (record.agentModels) reset.agentModels = record.agentModels;
 

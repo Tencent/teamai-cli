@@ -180,8 +180,8 @@ interface RemovalPlan {
   agentDirs: string[];
   /**
    * In self mode, the rules and agents directories of the tools this removes, which init makes before anything is in
-   * them; otherwise their rules directories a pull made (`createdRuleDirs`), which a pull that removed the team's last
-   * rule leaves with no rule file to walk up from. Each goes once empty.
+   * them; otherwise their rules and agents directories a pull made (`createdRuleDirs`, `createdAgentDirs`), which a pull
+   * that removed the team's last rule or agent leaves with no file to walk up from. Each goes once empty.
    */
   seededDirs: string[];
   /** Rules directories the member made, as the delivery records say (`createdRuleDirs`): each stays once empty. */
@@ -1614,6 +1614,9 @@ async function buildRemovalPlan(
   const madeRuleDirs = checkoutRecords.flatMap((record) => record.createdRuleDirs ?? []);
   const pullMade = (dir: string): boolean => madeRuleDirs.some((made) => isWithin(dir, made));
   const tracksMadeDirs = !isSelfMode(localConfig) && checkoutRecords.some((record) => record.createdRuleDirs !== undefined);
+  // And the agents directories they made (#2571): a pull that removed the team's last agent leaves one with no agent file to walk up from.
+  const madeAgentDirs = checkoutRecords.flatMap((record) => record.createdAgentDirs ?? []);
+  const pullMadeAgents = (dir: string): boolean => madeAgentDirs.some((made) => isWithin(dir, made));
 
   const plan: RemovalPlan = {
     sharedRetentionOnly: false,
@@ -1645,7 +1648,7 @@ async function buildRemovalPlan(
     agentDirs: [...new Set([...agentDirsByTool.values()].flat())],
     seededDirs: [...new Set(toolsToMerge.flatMap((tool) => isSelfMode(localConfig)
       ? [...rulesDirsByTool.get(tool) ?? [], ...agentDirsByTool.get(tool) ?? []]
-      : (rulesDirsByTool.get(tool) ?? []).filter(pullMade)))],
+      : [...(rulesDirsByTool.get(tool) ?? []).filter(pullMade), ...(agentDirsByTool.get(tool) ?? []).filter(pullMadeAgents)]))],
     membersRuleDirs: tracksMadeDirs ? [...new Set([...rulesDirsByTool.values()].flat())].filter((dir) => !pullMade(dir)) : [],
     instanceFolders: instanceFoldersOf(toolsToMerge, toolPaths, baseDir),
     opencodeOwnedGlobs: [],
