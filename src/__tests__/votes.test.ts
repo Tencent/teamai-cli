@@ -937,6 +937,53 @@ describe('recallFeedback', () => {
     expect(after.votes['doc-zero'].upvoted_count).toBe(0);
     expect(after.votes['doc-zero'].last_upvoted_at).toBeUndefined();
   });
+
+  describe('contention (#2284)', () => {
+    beforeEach(() => {
+      vi.doMock('../update.js', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('../update.js')>()),
+        acquireLock: () => Promise.resolve(false),
+      }));
+    });
+
+    afterEach(() => {
+      vi.doUnmock('../update.js');
+    });
+
+    it('exits non-zero when a positive vote is not recorded', async () => {
+      const votesDir = path.join(tmpDir, '.teamai', 'user-votes');
+      fs.mkdirSync(votesDir, { recursive: true });
+      const votePath = path.join(votesDir, 'testuser.yaml');
+      await saveUserVotes(votePath, { version: 2, votes: { 'doc-a': { recalled_count: 1, upvoted_count: 0, last_recalled_at: '' } }, deltas: {} });
+      const before = fs.readFileSync(votePath, 'utf8');
+      const previousExitCode = process.exitCode;
+      try {
+        process.exitCode = 0;
+        await recallFeedback({ positive: 'doc-a' });
+        expect(process.exitCode).toBe(1);
+        expect(fs.readFileSync(votePath, 'utf8')).toBe(before);
+      } finally {
+        process.exitCode = previousExitCode;
+      }
+    });
+
+    it('exits non-zero when a negative vote is not recorded', async () => {
+      const votesDir = path.join(tmpDir, '.teamai', 'user-votes');
+      fs.mkdirSync(votesDir, { recursive: true });
+      const votePath = path.join(votesDir, 'testuser.yaml');
+      await saveUserVotes(votePath, { version: 2, votes: { 'doc-b': { recalled_count: 1, upvoted_count: 1, last_recalled_at: '', last_upvoted_at: '' } }, deltas: {} });
+      const before = fs.readFileSync(votePath, 'utf8');
+      const previousExitCode = process.exitCode;
+      try {
+        process.exitCode = 0;
+        await recallFeedback({ negative: 'doc-b' });
+        expect(process.exitCode).toBe(1);
+        expect(fs.readFileSync(votePath, 'utf8')).toBe(before);
+      } finally {
+        process.exitCode = previousExitCode;
+      }
+    });
+  });
 });
 
 describe('adoption counters (#1391)', () => {

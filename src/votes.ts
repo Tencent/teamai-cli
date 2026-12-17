@@ -889,6 +889,7 @@ export async function recallFeedback(opts: { positive?: string; negative?: strin
 
     if (credited === null) {
       log.warn(`Could not record upvote for ${opts.positive}: votes file is busy, try again`);
+      process.exitCode = 1;
     } else {
       log.success(`Upvoted: ${opts.positive}`);
     }
@@ -946,6 +947,7 @@ export async function recallFeedback(opts: { positive?: string; negative?: strin
 
     if (!acquired) {
       log.warn(`Could not record negative signal for ${opts.negative}: votes file is busy, try again`);
+      process.exitCode = 1;
     } else if (value === 'missing') {
       log.warn(`Document not found in votes: ${opts.negative}`);
     } else if (value === 'none') {
