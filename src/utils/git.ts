@@ -789,6 +789,22 @@ export async function assertAttachedTeamRepo(git: SimpleGit, localPath: string):
 }
 
 /**
+ * Whether `branch` is a generated `teamai/push/` branch origin does not hold.
+ *
+ * The shape `pullRepo` fails on after a refused push: the branch exists locally
+ * with an unpushed commit, and `git pull --ff-only` cannot resolve it. Only such
+ * a branch is stranded — a branch origin does hold is a normal local checkout,
+ * and one the user named themselves is theirs to manage.
+ */
+async function isStrandedPushBranch(git: SimpleGit, branch: string): Promise<boolean> {
+  if (!branch.startsWith(PUSH_BRANCH_PREFIX)) return false;
+
+  const { all } = await git.branchLocal();
+
+  return !all.includes(`remotes/origin/${branch}`);
+}
+
+/**
  * Pull the latest changes from origin into a local team-repo clone.
  *
  * Non-destructive by default:
@@ -805,11 +821,30 @@ export async function assertAttachedTeamRepo(git: SimpleGit, localPath: string):
  * so the caller surfaces the real network/auth cause. The pull and the fetch
  * run under the block timeout; a pull that stalled is re-thrown as it is,
  * since a fetch from the same remote would stall again.
+ *
+ * A clone a refused push left on a `teamai/push/` branch origin never got is
+ * first switched back to its default branch: neither layer can resolve a branch
+ * with no upstream, so the member would otherwise stay stuck until another push
+ * happened to move HEAD (#2510).
  */
 export async function pullRepo(localPath: string, abort?: AbortSignal): Promise<string> {
   const git = createGit(localPath, abort);
   const remote = createGitWithBlockTimeout(localPath, abort);
   await assertAttachedTeamRepo(git, localPath);
+
+  // Recovery is best-effort: a git call it cannot make (an unborn clone, a mock
+  // in tests) must not keep the pull itself from running and reporting.
+  try {
+    const branch = (await git.revparse(['--abbrev-ref', 'HEAD'])).trim();
+
+    if (branch && await isStrandedPushBranch(git, branch)) {
+      const defaultBranch = await getDefaultBranch(localPath);
+      log.debug(`${branch} is not on origin (a refused push left it behind); switching to ${defaultBranch} before pulling`);
+      await switchToDefaultBranch(git, defaultBranch);
+    }
+  } catch (recoveryErr) {
+    log.debug(`Could not check for a stranded push branch: ${recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr)}`);
+  }
 
   try {
     const result = await remote.pull(['--ff-only', '--progress']);
