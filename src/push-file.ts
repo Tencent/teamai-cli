@@ -24,6 +24,7 @@ import { autoDetectInit } from './config.js';
 import { providerForRemote } from './providers/registry.js';
 import { createPrWithFallback } from './push.js';
 import { isPlaceableType } from './push-namespaces.js';
+import { RESOURCE_LAYOUTS } from './resources/resolver.js';
 import { assertNotReadOnly } from './read-only.js';
 import { getDataHome, SYNC_LOCK_FILENAME, type GlobalOptions } from './types.js';
 import { acquireLock, releaseLock } from './update.js';
@@ -63,6 +64,9 @@ const NAME = BENCHMARK_NAME.source.slice(1, -1);
 
 /** `benchmarks/<suite>/tasks/<task>.yaml` or `benchmarks/<namespace>/<suite>/tasks/<task>.yaml`; group 1 is the suite directory. */
 const TASK_PATH = new RegExp(`^(benchmarks/(?:${NAME}/)?${NAME})/tasks/${NAME}\\.yaml$`);
+
+/** The suite marker names a benchmark suite directory may hold, as the resource resolver reads them. */
+const SUITE_MARKERS = [RESOURCE_LAYOUTS.benchmarks.marker, ...RESOURCE_LAYOUTS.benchmarks.markerAliases ?? []];
 
 /** `--path` as a destination, or why it names no place a team file can go. Read without any repo. */
 function destinationOf(teamPath: string): Destination | { refusal: string } {
@@ -328,7 +332,7 @@ type Placement = { kind: 'placeable'; existing?: TreeEntry } | { kind: 'refused'
 
 /**
  * Checks the destination against the tree of `base`, whose paths sit under `prefix`: refuses a path that goes through a
- * symlink or a file, or names no regular file, and a benchmark task whose suite has no suite.yaml. Every check that needs the team
+ * symlink or a file, or names no regular file, and a benchmark task whose suite holds no suite marker. Every check that needs the team
  * repo's tree lives here; `destinationOf` holds the ones that need no repo.
  */
 async function placementAt(git: ReturnType<typeof createGit>, { base, prefix, destination: { teamPath, suiteDir } }: { base: string; prefix: string; destination: Destination }): Promise<Placement> {
@@ -359,8 +363,8 @@ async function placementAt(git: ReturnType<typeof createGit>, { base, prefix, de
     return { kind: 'refused', message: `${teamPath} is not a regular file in the team repo, so it is not pushed. Give the path of a file.`, code: 2 };
   }
 
-  if (suiteDir !== undefined && (await entryAt(`${suiteDir}/suite.yaml`))?.type !== 'blob') {
-    return { kind: 'refused', message: `${suiteDir}/suite.yaml does not exist, so ${teamPath} belongs to no suite. Pick a suite the team repo has under benchmarks/.`, code: 1 };
+  if (suiteDir !== undefined && !(await Promise.all(SUITE_MARKERS.map(async (marker) => (await entryAt(`${suiteDir}/${marker}`))?.type === 'blob'))).some(Boolean)) {
+    return { kind: 'refused', message: `${suiteDir} holds no suite marker (${SUITE_MARKERS.join(' or ')}), so ${teamPath} belongs to no suite. Pick a suite the team repo has under benchmarks/.`, code: 1 };
   }
 
   return existing !== undefined ? { kind: 'placeable', existing } : { kind: 'placeable' };
