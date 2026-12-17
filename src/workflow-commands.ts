@@ -587,7 +587,8 @@ export async function startWorkflow(name: string, options: StartOptions, shortcu
     const cached = await loadCachedWorkflow(config, name);
 
     if (!cached) {
-      writeEnvelope({ error: workflowNotFound(name) }, secrets);
+      const conflict = await namespaceConflictOf(config, name);
+      writeEnvelope({ error: conflict === undefined ? workflowNotFound(name) : { code: 'workflow_namespace_conflict', message: conflict } }, secrets);
 
       return;
     }

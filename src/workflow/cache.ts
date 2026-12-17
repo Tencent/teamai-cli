@@ -239,6 +239,12 @@ export async function resolveStart(config: LocalConfig, name: string): Promise<{
   // read; `loadCachedWorkflow` warned about that file already, so the refusal stays in the project's scope.
   if (here === null && (await readCacheEntry(config, name)).kind === 'unreadable') return { config, workflow: null };
 
+  // A project that pulled `name` in two namespaces it receives has no runnable
+  // version, but it must keep its own scope rather than silently run the user
+  // scope's workflow of the same name (#2267). The caller reports the conflict.
+
+  if (here === null && (await namespaceConflictOf(config, name)) !== undefined) return { config, workflow: null };
+
   const user = await loadLocalConfigForScope('user', undefined, { dryRun: true });
   const there = user ? await loadCachedWorkflow(user, name) : null;
 
