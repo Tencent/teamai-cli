@@ -810,3 +810,38 @@ describe('hooks', () => {
     });
   });
 });
+
+describe('hooks — a member hook that only mentions a teamai command (#2444)', () => {
+  const guard = 'f="$HOME/guard.py"; [ -f "$f" ] || { echo "guard missing: $f. Run teamai pull in your own terminal." >&2; exit 2; }; python3 "$f" || exit 2';
+
+  beforeEach(() => {
+    mockFiles = {};
+    vi.clearAllMocks();
+  });
+
+  it.each(['claude', 'codex'])('%s: inject and remove leave it in place', async (tool) => {
+    const entry = { matcher: 'Bash', hooks: [{ type: 'command', command: guard }] };
+    mockFiles['/test/settings.json'] = { hooks: { PreToolUse: [entry] } };
+
+    await injectHooks('/test/settings.json', tool);
+    const commands = () => extractCommands((mockFiles['/test/settings.json'] as { hooks: Record<string, unknown[]> }).hooks);
+    expect(commands()).toContain(guard);
+
+    await removeHooks('/test/settings.json', tool);
+    expect(commands()).toEqual([guard]);
+  });
+
+  it.each(['claude', 'codex'])('%s: a longer subcommand token is not a teamai invocation', async (tool) => {
+    const longer = 'teamai pull-preview';
+    const entry = (command: string) => ({ matcher: '*', hooks: [{ type: 'command', command }] });
+    mockFiles['/test/settings.json'] = { hooks: { SessionStart: [entry(longer), entry('teamai pull --silent')] } };
+    const commands = () => extractCommands((mockFiles['/test/settings.json'] as { hooks: Record<string, unknown[]> }).hooks);
+
+    await injectHooks('/test/settings.json', tool);
+    expect(commands()).toContain(longer);
+    expect(commands()).not.toContain('teamai pull --silent');
+
+    await removeHooks('/test/settings.json', tool);
+    expect(commands()).toEqual([longer]);
+  });
+});
