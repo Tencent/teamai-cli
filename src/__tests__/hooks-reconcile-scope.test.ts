@@ -2207,6 +2207,34 @@ describe('reconcileHooks — a hook a workspace holds back (#913)', () => {
 
 // #993 bug 12: an unrecorded team hook entry equal to a render of a team hook at any revision is teamai's.
 describe('reconcileHooks — an unrecorded team hook entry, judged by the team\'s hook history', () => {
+  it('replaces only unique historical renders without a description in Claude user settings', async () => {
+    const file = path.join(home, '.claude', 'settings.json');
+    const manifestPath = path.join(home, '.teamai', 'managed-hooks.json');
+    const previous: HookDef = { source: 'team', key: 'context', event: 'SessionStart', description: '[teamai:hook:context] Context', command: 'node context-v1.js', timeout: 15 };
+    const current = { ...previous, command: 'node context-v2.js' };
+    const old = { matcher: '*', hooks: [{ type: 'command', command: previous.command, timeout: 15 }] };
+    const edited = { ...old, hooks: [{ ...old.hooks[0], timeout: 60 }] };
+    const personal = { ...old, description: 'My own context' };
+    const shared = { ...previous, command: 'node shared.js' };
+    const ambiguous = { ...old, hooks: [{ ...old.hooks[0], command: shared.command }] };
+    await fse.writeJson(file, { hooks: { SessionStart: [old, edited, personal, ambiguous] } });
+    const options = { manifestPath, teamHookHistory: async () => [previous, current, shared, { ...shared, key: 'another' }] };
+
+    await reconcileHooks(file, 'claude', [current], options);
+    const entries = (await claudeSettings()).hooks.SessionStart;
+    expect(entries.filter((entry) => !entry.description?.startsWith('[teamai'))).toEqual([edited, personal, ambiguous]);
+    const team = entries.filter((entry) => entry.description === current.description);
+    expect(team).toHaveLength(1);
+    expect(team[0].hooks[0].command).toContain(current.command);
+    expect((await manifest()).claude).toEqual([{ id: current.key, event: current.event, command: team[0].hooks[0].command }]);
+
+    const once = await fse.readFile(file, 'utf8');
+    await reconcileHooks(file, 'claude', [current], options);
+    expect(await fse.readFile(file, 'utf8')).toBe(once);
+    await reconcileHooks(file, 'claude', [], { ...options, removeAll: true });
+    expect((await claudeSettings()).hooks.SessionStart).toEqual([edited, personal, ambiguous]);
+  });
+
   it.each(['cursor', 'copilot', 'zcode'])('leaves one entry for a changed team hook in %s hooks, without the hook manifest', async (tool) => {
     const root = await fse.realpath(project);
     const file = path.join(home, `${tool}-hooks.json`);
