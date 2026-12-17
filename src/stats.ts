@@ -107,7 +107,8 @@ function mergeLocalAndReported(localStats: SkillStats[], reported: UserStats | n
     if (existing) {
       existing.count += stat.count;
 
-      if (stat.lastUsed > existing.lastUsed) {
+      // parseUserStats reads a missing lastUsed as '', an invalid date that a local use replaces.
+      if (stat.lastUsed > existing.lastUsed || Number.isNaN(existing.lastUsed.getTime())) {
         existing.lastUsed = stat.lastUsed;
       }
     } else {
@@ -127,6 +128,8 @@ function formatRelativeTime(date: Date): string {
   const diffMin = Math.floor(diffMs / 60_000);
   const diffHr = Math.floor(diffMs / 3_600_000);
   const diffDays = Math.floor(diffMs / 86_400_000);
+
+  if (Number.isNaN(diffMs)) return 'unknown';
 
   if (diffMin < 1) return 'just now';
 
