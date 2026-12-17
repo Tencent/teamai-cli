@@ -1571,8 +1571,14 @@ export class SkillsHandler extends ResourceHandler {
       ? scopedNamespaces.map((namespace) => path.join(localConfig.repo.localPath, 'skills', namespace))
       : [path.join(localConfig.repo.localPath, 'skills')];
 
-    // The skill's folder, or the one file it is kept as.
-    const teamDirs = places.flatMap((place) => [path.join(place, name), path.join(place, `${name}.md`)]);
+    // The skill's folder, or the one file it is kept as; and every team skill of
+    // the name the listing found, since the tombstone hides them all (#2467).
+    const listed = (await readTeamSkills(localConfig.repo.localPath)).skills.filter((skill) => skill.name === name);
+
+    const teamDirs = [...new Set([
+      ...places.flatMap((place) => [path.join(place, name), path.join(place, `${name}.md`)]),
+      ...listed.map((skill) => path.resolve(skill.source)),
+    ])];
 
     // Only teamai's copy in each tool's skills directory goes (#993): one on
     // this checkout's record, what pull writes today from the team source, or
