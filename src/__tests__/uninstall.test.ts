@@ -7045,23 +7045,31 @@ describe('user-scope uninstall and the projects still set up (#1025)', () => {
   });
 
   it.each([
-    { config: 'reads', parses: true, otherKept: false },
-    { config: 'cannot be read', parses: false, otherKept: true },
-  ])('keeps the source installation records of a kept project whose config $config', async ({ parses, otherKept }) => {
+    { config: 'reads', parses: true, repositoryId: 'a'.repeat(64), keepBothCaches: false },
+    { config: 'cannot be read', parses: false, repositoryId: 'a'.repeat(64), keepBothCaches: true },
+    { config: 'reads a legacy record', parses: true, repositoryId: undefined, keepBothCaches: true },
+    { config: 'reads an invalid cache id', parses: true, repositoryId: '../other', keepBothCaches: true },
+  ])('keeps the source records and caches a kept project needs when its config $config', async ({ parses, repositoryId, keepBothCaches }) => {
     const { teamaiHome } = await userScope();
     const { config, localConfig } = await projectConfig('proj');
     await partition(teamaiHome, 'app', { 'config.yaml': parses ? config : 'not: [valid\n' });
     const installations = path.join(teamaiHome, 'sources', 'skills-src', 'installations');
-    const record = (teamCheckout: string): string => JSON.stringify({ teamCheckout, lastPull: '2026-01-01T00:00:00.000Z', installedSkills: ['s'] });
+    const record = (teamCheckout: string, id?: string): string => JSON.stringify({ teamCheckout, repositoryId: id, installedSkills: ['s'] });
     const projectRecord = path.join(installations, 'a.json');
     const otherRecord = path.join(installations, 'b.json');
-    await fse.outputFile(projectRecord, record(localConfig.repo.localPath));
-    await fse.outputFile(otherRecord, record(path.join(teamaiHome, 'team-repo')));
+    const projectCache = path.join(teamaiHome, 'source-repos', 'a'.repeat(64), 'repo', 'teamai.yaml');
+    const otherCache = path.join(teamaiHome, 'source-repos', 'b'.repeat(64), 'repo', 'teamai.yaml');
+    await fse.outputFile(projectRecord, record(localConfig.repo.localPath, repositoryId));
+    await fse.outputFile(otherRecord, record(path.join(teamaiHome, 'team-repo'), 'b'.repeat(64)));
+    await fse.outputFile(projectCache, 'team: project');
+    await fse.outputFile(otherCache, 'team: other');
 
     await uninstall({ force: true });
 
-    expect(await fse.readFile(projectRecord, 'utf8')).toBe(record(localConfig.repo.localPath));
-    expect(await fse.pathExists(otherRecord)).toBe(otherKept);
+    expect(await fse.readFile(projectRecord, 'utf8')).toBe(record(localConfig.repo.localPath, repositoryId));
+    expect(await fse.pathExists(otherRecord)).toBe(!parses);
+    expect(await fse.pathExists(projectCache)).toBe(true);
+    expect(await fse.pathExists(otherCache)).toBe(keepBothCaches);
   });
 
   /**
