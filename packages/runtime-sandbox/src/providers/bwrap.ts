@@ -102,7 +102,7 @@ export const bwrap: NativeSandbox = {
 
     // The options every sandbox takes, on the host's root: what AppArmor or a kernel without user namespaces refuses.
     const refused = await new Promise<string | undefined>((resolve) => {
-      execFile(executable, [...OPTIONS, '--new-session', '--ro-bind', '/', '/', 'true'], { env, timeout: 10_000 }, (error, _stdout, stderr) => {
+      execFile(executable, [...OPTIONS, '--new-session', '--ro-bind', '/', '/', 'true'], { env, timeout: 10_000, windowsHide: true }, (error, _stdout, stderr) => {
         resolve(error ? String(stderr).trim().split('\n').at(-1) || error.message : undefined);
       });
     });

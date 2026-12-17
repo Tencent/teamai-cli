@@ -29,7 +29,7 @@ const execFileAsync = promisify(execFile);
 
 /** The main checkout of the repository `worktree` belongs to. */
 async function mainCheckout(worktree: string): Promise<string> {
-  const { stdout } = await execFileAsync('git', ['-C', worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const { stdout } = await execFileAsync('git', ['-C', worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { windowsHide: true });
 
   return path.dirname(stdout.trim());
 }

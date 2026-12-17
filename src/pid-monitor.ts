@@ -90,6 +90,7 @@ function queryPsProcessTable(): Map<number, ProcessEntry> | undefined {
             timeout: 2000,
             maxBuffer: 16 * 1024 * 1024,
             stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
         });
 
         return parseProcessTable(out);
