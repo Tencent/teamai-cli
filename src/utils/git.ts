@@ -3,11 +3,9 @@ import fs from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import fse from 'fs-extra';
-import { readRegularFile, writeRegularFile } from '@teamai/shared/regular-file';
 import simpleGit, { type SimpleGit, type outputHandler } from 'simple-git';
 import { z } from 'zod';
 import { execCommand } from './exec.js';
-import { errnoCode } from './fs.js';
 import { GitAnswers } from './git-answers.js';
 import { gitFindsNoRepository, linkedWorktreesStamp, repositoryStamp } from './git-discovery.js';
 import { log } from './logger.js';
@@ -432,16 +430,16 @@ async function withRestoredGitFile<T>(git: SimpleGit, repoPath: string, name: st
   let before: Buffer | undefined;
 
   try {
-    before = await readRegularFile(file);
+    before = await fs.promises.readFile(file);
   } catch (error) {
-    if (errnoCode(error) !== 'ENOENT') throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 
   try {
     return await run();
   } finally {
     if (before === undefined) await fs.promises.rm(file, { force: true }).catch(() => undefined);
-    else await writeRegularFile(file, before).catch(() => undefined);
+    else await fs.promises.writeFile(file, before).catch(() => undefined);
   }
 }
 
