@@ -49,10 +49,10 @@ function attemptObserved(what: string): string | undefined {
 }
 
 /**
- * Whether the observer reads a provider's sandboxes: seatbelt has none to list, and vercel runs on another machine. A
+ * Whether the observer reads a provider's sandboxes: seatbelt has none to list, and vercel and e2b run on another machine. A
  * new provider fails the type check until it has a row.
  */
-const OBSERVER_READS = { docker: true, podman: true, sbx: true, bwrap: true, seatbelt: false, vercel: false } satisfies Record<keyof typeof PROVIDER_COMMANDS, boolean>;
+const OBSERVER_READS = { docker: true, podman: true, sbx: true, bwrap: true, seatbelt: false, vercel: false, e2b: false } satisfies Record<keyof typeof PROVIDER_COMMANDS, boolean>;
 
 /** Whether the observer reads sandboxes of `provider`, as a record names it; one this harness does not know, it may. */
 export function observerReads(provider: string): boolean {

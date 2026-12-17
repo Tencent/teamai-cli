@@ -1,8 +1,8 @@
 # Sandbox 运行时
 
-`sandbox` [步骤运行时](workflow-advanced.md#驱动定义和步骤运行时)把工作流步骤的每次尝试放进一个独立的沙箱里运行：Docker Sandboxes 的微型虚拟机、来自团队构建的镜像的容器、这台机器上的沙箱进程，或者 Vercel Sandbox。Agent 只能处理该步骤的工作树，碰不到你机器上的其他内容。sandbox 在那里启动工具，并执行步骤的各项限制；结果的读取，以及提交和推送，仍然由 teamai 在主机上完成。
+`sandbox` [步骤运行时](workflow-advanced.md#驱动定义和步骤运行时)把工作流步骤的每次尝试放进一个独立的沙箱里运行：Docker Sandboxes 的微型虚拟机、来自团队构建的镜像的容器、这台机器上的沙箱进程，或由 Vercel 或 E2B 托管的云沙箱。Agent 只能处理该步骤的工作树，碰不到你机器上的其他内容。sandbox 在那里启动工具，并执行步骤的各项限制；结果的读取，以及提交和推送，仍然由 teamai 在主机上完成。
 
-这个版本支持 `sbx`（[Docker Sandboxes](#sbxdocker-sandboxes)）、`docker`、`podman`、`seatbelt`、`bwrap` 和 `vercel`。它随 teamai 一起发布，可执行文件名为 `teamai-runtime-sandbox`。
+这个版本支持 `sbx`（[Docker Sandboxes](#sbxdocker-sandboxes)）、`docker`、`podman`、`seatbelt`、`bwrap`、`vercel` 和 `e2b`。它随 teamai 一起发布，可执行文件名为 `teamai-runtime-sandbox`。
 
 ## 快速开始
 
@@ -83,13 +83,14 @@ teamai-r7c41d09e2b6a5f13-a3e9b0c51  ghcr.io/acme/agent:1  Up 41 seconds
 
 ## Sandbox 档案
 
-sandbox 档案写明沙箱从什么构建：它的 provider 和该 provider 的选项。团队把它放成 `sandboxes/<name>.yaml`，或者放成文件夹 `sandboxes/<name>/`，里面有 `SANDBOX.yaml` 和它构建时用的文件，比如 `Containerfile`。`use: sandbox`（或 `through: sandbox`）的条目用 `sandbox: <name>` 指定它，不写时运行档案 `default`。teamai 先在你的 `~/.teamai/sandboxes/` 里找这个名字，再到团队仓库里找，最后在它自带的档案里找，那里 `<name>` 也会按 `teamai-<name>` 找到：`default` 是 teamai 的 `teamai-default`，一个 sbx microVM；`sbx`、`docker`、`podman`、`seatbelt`、`bwrap` 和 `vercel` 各有一个，可以直接指定或复制（`teamai-docker` 和 `teamai-podman` 没写镜像，复制后要设上）。你的 `~/.teamai/sandboxes/` 或团队仓库里有这个名字的文件夹却没有 `SANDBOX.yaml`（缺失或拼错）时，运行失败并指出该文件夹，不会转到下一个位置。你或团队的档案和 teamai 的某个档案同名时，运行开始时会提示一次。每次尝试的记录都写明它运行的档案、来自哪里、它的修订、它的 provider，以及 sandbox 运行时说它在那里强制执行的内容：隔离级别，以及是否守住网络、token 和轮次限制。
+sandbox 档案写明沙箱从什么构建：它的 provider 和该 provider 的选项。团队把它放成 `sandboxes/<name>.yaml`，或者放成文件夹 `sandboxes/<name>/`，里面有 `SANDBOX.yaml` 和它构建时用的文件，比如 `Containerfile`。`use: sandbox`（或 `through: sandbox`）的条目用 `sandbox: <name>` 指定它，不写时运行档案 `default`。teamai 先在你的 `~/.teamai/sandboxes/` 里找这个名字，再到团队仓库里找，最后在它自带的档案里找，那里 `<name>` 也会按 `teamai-<name>` 找到：`default` 是 teamai 的 `teamai-default`，一个 sbx microVM；`sbx`、`docker`、`podman`、`seatbelt`、`bwrap`、`vercel` 和 `e2b` 各有一个，可以直接指定或复制（`teamai-docker` 和 `teamai-podman` 没写镜像，复制后要设上）。你的 `~/.teamai/sandboxes/` 或团队仓库里有这个名字的文件夹却没有 `SANDBOX.yaml`（缺失或拼错）时，运行失败并指出该文件夹，不会转到下一个位置。你或团队的档案和 teamai 的某个档案同名时，运行开始时会提示一次。每次尝试的记录都写明它运行的档案、来自哪里、它的修订、它的 provider，以及 sandbox 运行时说它在那里强制执行的内容：隔离级别，以及是否守住网络、token 和轮次限制。
 
 条目的 `options` 只保留 teamai 自己读取的 `credentials` 和 `max_parallel`；写在那里的其他键会在任何步骤运行之前失败，并说明要把它移到哪个档案文件。读不了的档案、写了未知 provider 的档案，或者含有链接的档案文件夹，同样会失败并指出它的文件。
 
 | 键 | 示例 | 含义 |
 | --- | --- | --- |
-| `provider` | `docker` | `sbx`、`docker`、`podman`、`seatbelt`、`bwrap` 或 `vercel` |
+| `provider` | `docker` | `sbx`、`docker`、`podman`、`seatbelt`、`bwrap`、`vercel` 或 `e2b` |
+| `template` | `acme-agent` | 仅用于 `e2b`。默认模板 `base` 用于命令步骤。提示词步骤需要装好对应工具 的模板。 |
 | `agent` | `claude` | 仅 `sbx`：每个沙箱从哪个 agent 模板启动，`claude` 或 `codex`，或者一个自带工具的 kit 引用。不写时，每次尝试从它自己工具的模板启动：Claude 步骤用 `claude`，Codex 步骤用 `codex`，命令步骤用裸的 `shell`。`agent: shell` 会被拒绝，因为那个模板里没有 agent。 |
 | `image` | `ghcr.io/acme/agent:1` | 仅 `docker` 和 `podman`：预先构建的镜像。它需要 `/bin/sh` 以及步骤要运行的工具：`claude`、`codex` 或 `codebuddy`。需要读取历史的步骤还要装 `git`。步骤运行时 `TZ` 设为你的时区，镜像只有带 zoneinfo（`tzdata`）才会应用它，这样工具给出的“请在 <时间> 后重试”才按你的时区读取：快速开始里基于 Debian `node:22-bookworm-slim` 的镜像自带它，Alpine 镜像需要 `apk add tzdata`。 |
 | `warm` | `prepare: npm ci --ignore-scripts` | 包管理器缓存已填好的镜像，只做一次，每次尝试都用它。见[预热镜像](#预热镜像)。 |
@@ -220,6 +221,7 @@ docker exec -w /home/me/acme/app/.teamai/workflow-worktrees/… -e NPM_TOKEN -e 
 | `seatbelt` | 只有它的凭据写到的端口，在这台 Mac 的任何地址上，所以连步骤自己启动的服务器也连不到；Unix 套接字只能是它的位置里的，以及 DNS 解析器的 | `worktree` |
 | `bwrap` | 这台机器的每个端口，以及它的抽象 Unix 套接字：步骤和这台机器共用网络 | `worktree` |
 | `vercel` | 什么都连不到：凭据里写 `localhost` 会以 `bad_option` 失败 | `sandbox`，包括 unattended |
+| `e2b` | 什么都连不到：凭据里写 `localhost` 会以 `bad_option` 失败 | `sandbox`，包括 unattended |
 
 在 `worktree` 上，带 `requires: { isolation: sandbox }` 或 `permissions: unattended` 的步骤不会交给这个运行时，应用的工具也不会经由 [`teamai-sandbox-<tool>`](#通过应用运行teamai-sandbox-tool) 在那里运行。在经过过滤的 `docker` 步骤里，忽略 `HTTPS_PROXY` 和 `HTTP_PROXY` 的客户端连不到这台机器之外的任何东西；环境里写了你自己的代理的步骤也一样：teamai 不会把过滤器的流量转给另一个代理。
 
@@ -514,6 +516,43 @@ runtimes:
 sudo apt install bubblewrap
 ```
 
+## E2B
+
+`e2b` 为每次尝试新建一个 [E2B 沙箱](https://e2b.dev/docs)。只跑命令时，在主机上设置 `E2B_API_KEY`，并在驱动里写 `sandbox: e2b`，即可使用内置档案。下面的示例用团队自己的档案运行 Claude。请把 `acme-agent` 换成装有 Claude CLI 的模板名，并确保模板提供 `tar`，允许 root 命令使用支持 `cgroup.kill` 的 cgroup v2。
+
+```yaml
+# sandboxes/e2b.yaml
+provider: e2b
+template: acme-agent
+timeout: 45m
+provider_auth:
+  E2B_API_KEY: env:E2B_API_KEY
+```
+
+```yaml
+# drivers/e2b.yaml
+schemaVersion: v1alpha1
+name: e2b
+tool: claude
+runtimes:
+  - use: sandbox
+    sandbox: e2b
+    options:
+      credentials:
+        CLAUDE_CODE_OAUTH_TOKEN: env:CLAUDE_CODE_OAUTH_TOKEN
+      max_parallel: 4
+```
+
+```sh
+teamai workflow start review --driver e2b
+```
+
+teamai 在主机上读取 `E2B_API_KEY`。也可以把来源改成 `file:~/.config/e2b-key`，让文件只存放密钥。密钥文件只能有一个硬链接，且必须放在工作树、运行目录、工具主目录和只读路径（包括工作流目录）之外。步骤环境和 `credentials` 也不要包含该密钥。示例中的 Claude 凭据只交给运行提示词的工具。
+
+teamai 按主机上的绝对路径复制工作树、运行目录和工具主目录。Git 目录和工作流文件夹只读。结束时，teamai 同步工作树和工具主目录里的修改及删除，取回结果和运行目录里新增或修改的文件。符号链接按链接复制。关闭尝试时，teamai 删除沙箱，不保留快照。
+
+`timeout` 允许 `1m` 到 `24h`，还需符合 E2B 套餐限制。省略时，有截止时间的步骤会多留 5 分钟回传文件，其他步骤默认 45 分钟。显式设置的时长也必须覆盖这 5 分钟。
+
 ## Vercel
 
 `vercel` 把每次尝试放进它自己的 [Vercel Sandbox](https://vercel.com/docs/vercel-sandbox)，也就是 Vercel 上的一个微型虚拟机。它的镜像自带 Claude，所以它提供 Claude 步骤。
@@ -568,7 +607,7 @@ OpenCode 在那里只运行它的免费模型：teamai 不给它任何登录。
 ln -s "$(command -v teamai-runtime-sandbox)" ~/.local/bin/teamai-sandbox-acme-claude
 ```
 
-沙箱是这个条目的外层运行时，从不做内层：让 `sandbox` 经由另一个运行时运行的驱动定义会以 `driver_invalid` 失败。它必须把位置挂载在主机上的同一路径，并让工具连不到这台机器，所以 `sbx` 和经过过滤的 `docker` 可以（[步骤能连到什么](#步骤能连到这台机器的什么)），`podman`、`seatbelt`、`bwrap` 和 `vercel` 不行。
+沙箱是这个条目的外层运行时，从不做内层：让 `sandbox` 经由另一个运行时运行的驱动定义会以 `driver_invalid` 失败。它必须把位置挂载在主机上的同一路径，并让工具连不到这台机器，所以 `sbx` 和经过过滤的 `docker` 可以（[步骤能连到什么](#步骤能连到这台机器的什么)），`podman`、`seatbelt`、`bwrap`、`vercel` 和 `e2b` 不行。
 
 ```yaml
 # drivers/t3-sandboxed.yaml
@@ -632,7 +671,7 @@ steps:
 | 提供方 | 步骤的进程 |
 | --- | --- |
 | `seatbelt`、`bwrap` | 随运行时立即结束，即使步骤还在启动中。例外：在 `seatbelt` 上，步骤在自己的会话里（`setsid`）启动的进程。 |
-| `docker`、`podman`、`sbx`、`vercel` | 在沙箱里继续运行；恢复的运行像上面那样停止它们，关闭尝试时删除沙箱。 |
+| `docker`、`podman`、`sbx`、`vercel`、`e2b` | 在沙箱里继续运行；恢复的运行像上面那样停止它们，关闭尝试时删除沙箱。 |
 
 ```sh
 teamai workflow resume r7c41d09e2b6a5f13 --driver containers
@@ -653,7 +692,7 @@ sbx ls -q
 
 | 错误 | 发生了什么 | 下一步 |
 | --- | --- | --- |
-| `sandbox_unavailable` | 没有安装 `sbx`、`docker` 或 `podman`，它的守护进程或虚拟机没有运行，sbx 还没有网络策略，拉取不到镜像，或者你的 sbx 策略不允许沙箱访问 base URL 指向的本机端口。`bwrap` 没有安装，或者 AppArmor 不让它创建命名空间（Ubuntu 24.04 及更高版本）；`seatbelt` 运行在低于 14 的 macOS 上，或者运行在另一个 macOS 沙箱里（macOS 不支持沙箱嵌套）；`vercel` 找不到 Vercel 登录。不会改为在主机上运行。 | 安装或启动它：`sbx daemon start`、Docker Desktop、`sudo systemctl start docker`，或 `podman machine start`。sbx 执行 `sbx policy init balanced`，或信息里给出的 `sbx policy allow network localhost:<port>`。镜像问题请检查名称，并执行 `docker login <registry>`。bwrap 执行信息里给出的、适用于你的发行版的安装命令，并按信息里给出的 AppArmor 配置处理；seatbelt 需要 macOS 14，或者从该沙箱所属的应用或工具之外的终端启动 teamai；vercel 需要 `VERCEL_TOKEN` 加 `VERCEL_TEAM_ID` 和 `VERCEL_PROJECT_ID`，或 `VERCEL_OIDC_TOKEN`（先 `vercel link`，再 `vercel env pull`）。 |
+| `sandbox_unavailable` | 没有安装 `sbx`、`docker` 或 `podman`，它的守护进程或虚拟机没有运行，sbx 还没有网络策略，拉取不到镜像，或者你的 sbx 策略不允许沙箱访问 base URL 指向的本机端口。`bwrap` 没有安装，或者 AppArmor 不让它创建命名空间（Ubuntu 24.04 及更高版本）；`seatbelt` 运行在低于 14 的 macOS 上，或者运行在另一个 macOS 沙箱里（macOS 不支持沙箱嵌套）；`vercel` 找不到 Vercel 登录，或 `e2b` 读不到 API 密钥。不会改为在主机上运行。 | 安装或启动它：`sbx daemon start`、Docker Desktop、`sudo systemctl start docker`，或 `podman machine start`。sbx 执行 `sbx policy init balanced`，或信息里给出的 `sbx policy allow network localhost:<port>`。镜像问题请检查名称，并执行 `docker login <registry>`。bwrap 执行信息里给出的、适用于你的发行版的安装命令，并按信息里给出的 AppArmor 配置处理；seatbelt 需要 macOS 14，或者从该沙箱所属的应用或工具之外的终端启动 teamai；vercel 需要 `VERCEL_TOKEN` 加 `VERCEL_TEAM_ID` 和 `VERCEL_PROJECT_ID`，或 `VERCEL_OIDC_TOKEN`（先 `vercel link`，再 `vercel env pull`）。E2B 请检查主机上的 `E2B_API_KEY` 或 `provider_auth` 指定的文件。 |
 | `tool_unavailable` | 步骤的工具在 sandbox 里登录不了 | 执行信息里点名的命令：sbx 上执行 `sbx run claude <任意目录>` 再 `/login`，或 `sbx secret set openai --oauth`；容器里执行 `claude setup-token`，再导出 `CLAUDE_CODE_OAUTH_TOKEN` 并写进 `credentials` |
 | `credential_missing` | 凭据对应的变量在 teamai 运行的地方没有设置，或者评判没有拿到它的工具会读取的环境变量凭据 | 设置信息里点名的变量，或者把它点名的密钥加到 `credentials` |
 | `confined_pending` | 驱动定义里没有运行时提供评判用的工具：镜像缺少 `node` 或那个工具，驱动定义没给它密钥，Docker 早于 26.0.0（25.0.5、23.0.11），或者 provider 是 `podman` 或 `sbx` | 把 `node` 和工具装进镜像、在 `credentials` 里加上工具的密钥、升级 Docker，或者在驱动定义里列上 `tools` |

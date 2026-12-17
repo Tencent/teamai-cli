@@ -212,7 +212,7 @@ One runtime entry that runs a **step runtime** through another, such as `use: t3
 _Avoid_: "nested runtime", "wrapper runtime"
 
 **Sandbox provider**:
-What runs the `sandbox` runtime's places, as a **sandbox profile**'s `provider` names it: `docker`, `podman`, `sbx`, `seatbelt`, `bwrap` or `vercel`.
+What runs the `sandbox` runtime's places, as a **sandbox profile**'s `provider` names it: `docker`, `podman`, `sbx`, `seatbelt`, `bwrap`, `vercel` or `e2b`.
 _Avoid_: bare provider where a **model provider** or a **repo provider** could be meant
 
 **Sandbox profile**:

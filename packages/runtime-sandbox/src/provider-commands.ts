@@ -14,4 +14,5 @@ export const PROVIDER_COMMANDS = {
   seatbelt: path.join(SYSTEM_BIN, 'sandbox-exec'),
   bwrap: 'bwrap',
   vercel: undefined,
+  e2b: undefined,
 } as const satisfies Record<SandboxProviderName, string | undefined>;

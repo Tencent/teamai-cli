@@ -1,10 +1,9 @@
-import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Command, Sandbox } from '@vercel/sandbox';
 import { z } from 'zod';
-import { PlaceViewSchema, type Can, type PlaceView, type RuntimeFailure } from '@teamai/runtime-protocol';
+import type { Can, RuntimeFailure } from '@teamai/runtime-protocol';
 import { mayBeRunning } from '@teamai/shared/process-group';
 import { readRegularFileSync, writeRegularFile } from '@teamai/shared/regular-file';
 import { boundedTail, STDERR_CHARS } from '../bounded-tail.js';
@@ -14,7 +13,7 @@ import { COMMAND_MS, journalPrefixOf, journalSandboxName, placeOfJournalSandbox,
 import { offerSignedIn } from '../sign-in.js';
 import { oneBuildPerKey, planWarm, warmFailed, type WarmPlan } from '../warm.js';
 import { WORKSPACES } from './cli.js';
-import { applyTar, fingerprintsOf, readTar } from './vercel-copy.js';
+import { collectPlace, keptOf, preparePlace, type HostedFiles } from './hosted-copy.js';
 
 // ─── vercel: a hosted sandbox per attempt (Vercel Sandbox), the copy family ───
 //
@@ -122,9 +121,6 @@ function authOf(providerAuth: VercelOptions['provider_auth'], env: NodeJS.Proces
   return { ok: false, message: NO_SIGN_IN };
 }
 
-/** A path as tar names it under `-C /`. */
-const relative = (at: string): string => path.relative('/', at);
-
 /**
  * The sandbox's lifetime for an attempt: `timeout`, else the deadline plus a margin, else DEFAULT_MS; or why it would end
  * before the attempt's work is copied back: teamai cancels at the deadline and collects after, so a lifetime reaches
@@ -196,42 +192,17 @@ export function vercelProvider({ options, owner, state, env, home }: { options: 
     return ran.code === 0 ? undefined : `${what} failed in Vercel sandbox ${sandbox.name} (exit ${ran.code}): ${ran.stderr.trim().split('\n').at(-1) || 'it printed nothing'}`;
   };
 
-  /** A tar archive of `paths` on this machine, as `tar -C /` names them, or why it could not be made. */
-  const archive = (paths: string[]): Promise<{ ok: true; data: Buffer } | { ok: false; message: string }> => new Promise((resolve) => {
-    const child = spawn('tar', ['-cf', '-', '--no-xattrs', '-C', '/', ...paths.map(relative)], { env: { ...env, COPYFILE_DISABLE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    const chunks: Buffer[] = [];
-    const stderr = boundedTail(STDERR_CHARS);
-    child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-    child.stderr.setEncoding('utf8').on('data', (data: string) => { stderr.push(data); });
-    child.on('error', (error) => resolve({ ok: false, message: error.message }));
-    child.on('close', (code) => resolve(code === 0 ? { ok: true, data: Buffer.concat(chunks) } : { ok: false, message: stderr.text().trim().split('\n').at(-1) || `tar exited ${code}` }));
+  const filesOf = (sandbox: Sandbox): HostedFiles => ({
+    async run(cmd, args, root) {
+      const ran = await run(sandbox, cmd, args, root);
+
+      if (ran.code !== 0) throw new Error(`${cmd} failed (exit ${ran.code}): ${ran.stderr.trim().split('\n').at(-1) || 'it printed nothing'}`);
+
+      return ran.stdout;
+    },
+    async write(file, data) { await sandbox.writeFiles([{ path: file, content: data }]); },
+    read: (file) => sandbox.readFileToBuffer({ path: file }),
   });
-
-  /** Puts the archive of `paths` in `sandbox` at their own paths: as its user, or as root (`asRoot`). */
-  const copyIn = async (sandbox: Sandbox, paths: string[], asRoot: boolean): Promise<string | undefined> => {
-    const existing = paths.filter((at) => fs.existsSync(at));
-
-    if (existing.length === 0) return undefined;
-    const made = await archive(existing);
-
-    if (!made.ok) return `teamai could not pack ${existing.join(', ')} for Vercel sandbox ${sandbox.name}: ${made.message}`;
-    const file = `/tmp/teamai-in-${asRoot ? 'root' : 'user'}.tar`;
-    await sandbox.writeFiles([{ path: file, content: made.data }]);
-
-    return await must(sandbox, 'Unpacking the place', 'tar', ['-xf', file, '-C', '/', '--no-same-owner', '--no-xattrs'], asRoot) ?? await must(sandbox, 'Removing the packed place', 'rm', ['-f', file], asRoot);
-  };
-
-  /**
-   * What `create` kept of a place whose copy-in ended: its view, and the run directory's files as they went in, so
-   * collect brings back only those the step changed there and never an old copy over another step's write.
-   */
-  const keptOf = (id: string): { view: PlaceView; runFiles: Record<string, string> } | undefined => {
-    const file = path.join(dirOf(id), 'view.json');
-
-    return fs.existsSync(file) ? z.object({ view: PlaceViewSchema, runFiles: z.record(z.string(), z.string()).default({}) }).parse(JSON.parse(readRegularFileSync(file, 'utf8'))) : undefined;
-  };
-
-  const viewOf = (id: string): PlaceView | undefined => keptOf(id)?.view;
 
   /** Deletes `sandbox` and its place on this machine: undefined once gone, else why it stays. */
   const discard = async (sandbox: Sandbox): Promise<string | undefined> => {
@@ -404,7 +375,7 @@ export function vercelProvider({ options, owner, state, env, home }: { options: 
 
       // A sandbox whose place was never fully copied in (its runtime stopped, or a copy failed) is not this attempt's
       // place: collect would delete from the host every file it lacks. It goes, and the open creates a new one.
-      if (found.ok && found.sandbox !== undefined && viewOf(nameOf(key)) === undefined) {
+      if (found.ok && found.sandbox !== undefined && keptOf(dirOf(nameOf(key))) === undefined) {
         const why = await discard(found.sandbox);
 
         return why === undefined ? { ok: true, id: undefined } : failed(`Vercel sandbox ${nameOf(key)} was left half prepared, and ${why}. ${removeBy(nameOf(key))}.`);
@@ -448,33 +419,16 @@ export function vercelProvider({ options, owner, state, env, home }: { options: 
         // Another open of the same attempt created it first: that sandbox is this attempt's.
         const raced = await sandboxOf(id);
 
-        if (!raced.ok || raced.sandbox === undefined || viewOf(id) === undefined) return failed(`Vercel could not create a sandbox for attempt ${key.attempt}: ${(error instanceof Error ? error.message : String(error))}`);
+        if (!raced.ok || raced.sandbox === undefined || keptOf(dirOf(id)) === undefined) return failed(`Vercel could not create a sandbox for attempt ${key.attempt}: ${(error instanceof Error ? error.message : String(error))}`);
 
         return { ok: true, id };
       }
 
-      fs.mkdirSync(commandsOf(id), { recursive: true, mode: 0o700 });
-      const writable = [view.worktree, view.result, view.runDir, ...Object.values(view.toolHome)];
-      // Taken before the copy-in: a file another step changes meanwhile goes in changed, and comes back as it went.
-      const runFiles = fingerprintsOf(view.runDir);
-
       try {
-        const ids = await run(sandbox, 'sh', ['-c', 'id -u; id -g']);
-        const [uid, gid] = ids.stdout.trim().split('\n');
-
-        const why = await must(sandbox, 'Making the place', 'mkdir', ['-p', ...writable, ...view.readonly.map((at) => path.dirname(at))], true)
-          ?? await must(sandbox, 'Handing the place to the sandbox\'s user', 'chown', [`${uid}:${gid}`, ...writable], true)
-          ?? await copyIn(sandbox, [view.worktree, view.runDir, ...Object.values(view.toolHome)], false)
-          ?? await copyIn(sandbox, view.readonly, true)
-          ?? (view.readonly.length > 0 ? await must(sandbox, 'Making the git paths read-only', 'chmod', ['-R', 'a-w', ...view.readonly], true) : undefined);
-
-        if (why !== undefined) return failed(`${why}. ${await discarded(sandbox)}`);
+        await preparePlace(filesOf(sandbox), view, dirOf(id), env);
       } catch (error) {
         return failed(`Vercel could not prepare sandbox ${id}: ${(error instanceof Error ? error.message : String(error))}. ${await discarded(sandbox)}`);
       }
-
-      // Written last: a place with a view is one whose copy-in ended.
-      await writeRegularFile(path.join(dirOf(id), 'view.json'), JSON.stringify({ view, runFiles }), { mode: 0o600 });
 
       return { ok: true, id };
     },
@@ -549,27 +503,15 @@ export function vercelProvider({ options, owner, state, env, home }: { options: 
     },
 
     async collect(id) {
-      const kept = keptOf(id);
+      const kept = keptOf(dirOf(id));
       const found = await sandboxOf(id);
 
       if (kept === undefined || !found.ok || found.sandbox === undefined) {
         return failed(`The work of Vercel sandbox ${id} cannot be copied back: ${!found.ok ? found.message : 'the sandbox or its place on this machine is gone'}.`);
       }
 
-      const { sandbox } = found;
-      const { view, runFiles } = kept;
-      const roots = [view.worktree, view.result, ...Object.values(view.toolHome)];
-      const file = '/tmp/teamai-work.tar';
-
       try {
-        const why = await must(sandbox, 'Packing the work', 'tar', ['-cf', file, '--no-xattrs', '-C', '/', ...[...roots, view.runDir].map(relative)]);
-
-        if (why !== undefined) return failed(`${why}. Nothing was copied back.`);
-        const data = await sandbox.readFileToBuffer({ path: file });
-        await run(sandbox, 'rm', ['-f', file]);
-
-        if (data === null) return failed(`Vercel sandbox ${id} lost the packed work before it was read. Nothing was copied back.`);
-        applyTar(readTar(data), { roots, added: { roots: [view.runDir], wentIn: runFiles }, kept: view.readonly });
+        await collectPlace(filesOf(found.sandbox), kept);
 
         return { ok: true };
       } catch (error) {

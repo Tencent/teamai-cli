@@ -97,7 +97,7 @@ describe('init', () => {
   });
 
   it('fails sandbox_unavailable on Windows for every provider, naming WSL2 and the local driver, and runs no engine', async () => {
-    const everyProvider: Message[] = [{ provider: 'docker', image: IMAGE }, { provider: 'podman', image: IMAGE }, { provider: 'sbx' }, { provider: 'seatbelt' }, { provider: 'bwrap' }, { provider: 'vercel' }];
+    const everyProvider: Message[] = [{ provider: 'docker', image: IMAGE }, { provider: 'podman', image: IMAGE }, { provider: 'sbx' }, { provider: 'seatbelt' }, { provider: 'bwrap' }, { provider: 'vercel' }, { provider: 'e2b' }];
 
     for (const options of everyProvider) {
       const reply = await init(start({ SANDBOX_TEST_PLATFORM: 'win32' }), options);

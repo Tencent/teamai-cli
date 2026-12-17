@@ -14,6 +14,7 @@ import { containerProvider, removeWarmImages, warmImagesSaved } from './provider
 import { nativeProvider } from './providers/native.js';
 import { removeWarmTemplates, sbxProvider, warmTemplatesSaved } from './providers/sbx.js';
 import { seatbelt } from './providers/seatbelt.js';
+import { e2bProvider } from './providers/e2b.js';
 import { vercelProvider } from './providers/vercel.js';
 import { serve } from './runtime.js';
 import { PLATFORM } from './this-machine.js';
@@ -102,7 +103,7 @@ if (wrapper === undefined && mode === 'remove-warm' && wrapped === '--dry-run') 
 
 function providerOf(options: ParsedOptions): Provider {
   if (PLATFORM === 'win32') {
-    return unreachable({ code: 'sandbox_unavailable', message: `The sandbox runtime does not run on Windows. ${NOT_ON_WINDOWS} Run teamai inside WSL2 (\`wsl --install\`, then install teamai there), or run the steps with --driver local` }, options.provider === 'vercel' ? 'copy' : 'bind');
+    return unreachable({ code: 'sandbox_unavailable', message: `The sandbox runtime does not run on Windows. ${NOT_ON_WINDOWS} Run teamai inside WSL2 (\`wsl --install\`, then install teamai there), or run the steps with --driver local` }, options.provider === 'vercel' || options.provider === 'e2b' ? 'copy' : 'bind');
   }
 
   switch (options.provider) {
@@ -123,6 +124,8 @@ function providerOf(options: ParsedOptions): Provider {
       return nativeProvider({ sandbox: seatbelt, state: path.join(journalRoot, 'seatbelt'), env: process.env, home: getUserHome() });
     case 'bwrap':
       return nativeProvider({ sandbox: bwrap, state: path.join(journalRoot, 'bwrap'), env: process.env, home: getUserHome() });
+    case 'e2b':
+      return e2bProvider({ options, owner: sandboxJournal.owner, state: path.join(journalRoot, 'e2b'), env: process.env, home: getUserHome() });
     case 'vercel':
       return vercelProvider({ options, owner: sandboxJournal.owner, state: path.join(journalRoot, 'vercel'), env: process.env, home: getUserHome() });
     default: {
