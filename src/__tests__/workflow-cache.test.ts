@@ -1881,6 +1881,132 @@ steps:
     expect(result.cached).toEqual(['build']);
   });
 
+  it('runs a workflow a step names by its unique alias', async () => {
+    const config = testConfig();
+    writeWorkflow(config, 'check', `schemaVersion: v1alpha1
+name: check
+alias: lint
+description: Check the project.
+steps:
+  - id: check
+    command: echo checked
+`);
+    writeWorkflow(config, 'build', `schemaVersion: v1alpha1
+name: build
+description: Build the project.
+steps:
+  - id: lint
+    workflow: lint
+`);
+
+    const result = await syncAndStart(config);
+
+    expect(result.invalid).toEqual([]);
+    expect(result.cached).toEqual(['build', 'check']);
+    expect((await loadCachedWorkflow(config, 'lint'))?.definition.name).toBe('check');
+  });
+
+  it('resolves an alias through a chain of aliases, as loadCachedWorkflow does', async () => {
+    const config = testConfig();
+    writeWorkflow(config, 'check', `schemaVersion: v1alpha1
+name: check
+alias: lint
+description: Check the project.
+steps:
+  - id: check
+    command: echo checked
+`);
+    writeWorkflow(config, 'mid', `schemaVersion: v1alpha1
+name: mid
+alias: middle
+description: Run the check.
+steps:
+  - id: lint
+    workflow: lint
+`);
+    writeWorkflow(config, 'build', `schemaVersion: v1alpha1
+name: build
+description: Build the project.
+steps:
+  - id: middle
+    workflow: middle
+`);
+
+    const result = await syncAndStart(config);
+
+    expect(result.invalid).toEqual([]);
+    expect(result.cached).toEqual(['build', 'check', 'mid']);
+    expect((await loadCachedWorkflow(config, 'middle'))?.definition.name).toBe('mid');
+  });
+
+  it('runs no workflow an alias two of them share', async () => {
+    const config = testConfig();
+    writeWorkflow(config, 'check', `schemaVersion: v1alpha1
+name: check
+alias: lint
+description: Check the project.
+steps:
+  - id: check
+    command: echo checked
+`);
+    writeWorkflow(config, 'other', `schemaVersion: v1alpha1
+name: other
+alias: lint
+description: Also called lint.
+steps:
+  - id: other
+    command: echo other
+`);
+    writeWorkflow(config, 'build', `schemaVersion: v1alpha1
+name: build
+description: Build the project.
+steps:
+  - id: lint
+    workflow: lint
+`);
+
+    const result = await syncScorersThenWorkflows(config);
+
+    expect(result.invalid).toHaveLength(1);
+    expect(result.invalid.map(formatDiagnostic)[0]).toContain('runs workflow "lint", which has no runnable version');
+    expect(result.unrunnable).toEqual(['workflows/build.yaml']);
+    expect(await loadCachedWorkflow(config, 'lint')).toBeNull();
+  });
+
+  it('still rejects a cycle that goes through an alias', async () => {
+    const config = testConfig();
+    writeWorkflow(config, 'ship', `schemaVersion: v1alpha1
+name: ship
+alias: ship-it
+description: Ship the issue.
+steps:
+  - id: lint
+    workflow: lint
+`);
+    writeWorkflow(config, 'check', `schemaVersion: v1alpha1
+name: check
+alias: lint
+description: Check the project.
+steps:
+  - id: ship
+    workflow: build
+`);
+    writeWorkflow(config, 'build', `schemaVersion: v1alpha1
+name: build
+description: Build the project.
+steps:
+  - id: check
+    workflow: check
+`);
+
+    const result = await syncScorersThenWorkflows(config);
+
+    // Every file of the cycle is reported, including the one that reaches it by an alias.
+    expect(result.invalid).toHaveLength(3);
+    expect(result.invalid.map(formatDiagnostic).some((message) => message.includes('in a cycle'))).toBe(true);
+    expect(result.cached).toEqual([]);
+  });
+
   it('keeps a parent while its child keeps a runnable version, and drops it when the child has none', async () => {
     const config = testConfig();
     const runs = (name: string, child: string): string => `schemaVersion: v1alpha1
