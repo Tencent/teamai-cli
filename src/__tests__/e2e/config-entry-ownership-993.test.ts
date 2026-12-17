@@ -408,7 +408,11 @@ describe('ownership of unrecorded MCP servers and hook entries (#993 bug 12)', (
     const dir = business('hook-uninstall-biz');
     init(t, dir, tools.join(','));
     const files = hookFiles(dir);
-    for (const tool of tools) expect(entriesMentioning(files[tool], 'echo leaving-stop'), tool).toHaveLength(1);
+    // Cursor's hooks.json holds teamai's dispatcher, which runs the team hook from the bridge file.
+    const bridge = path.join(home, '.teamai', 'team-hooks', 'cursor.json');
+    const teamEntry = (tool: string): string => (tool === 'cursor' ? 'hook-dispatch Stop --tool cursor --team-hooks' : 'echo leaving-stop');
+    for (const tool of tools) expect(entriesMentioning(files[tool], teamEntry(tool)), tool).toHaveLength(1);
+    expect(entriesMentioning(bridge, 'echo leaving-stop')).toHaveLength(1);
 
     // The member adds hooks of their own to the same files.
     const own: Record<string, [string[], unknown]> = {
@@ -428,9 +432,10 @@ describe('ownership of unrecorded MCP servers and hook entries (#993 bug 12)', (
     const r = teamai(['uninstall', '--force'], dir);
     expect(r.code, r.output).toBe(0);
     for (const tool of tools) {
-      expect(entriesMentioning(files[tool], 'echo leaving-stop'), tool).toEqual([]);
+      expect(entriesMentioning(files[tool], teamEntry(tool)), tool).toEqual([]);
       expect(entriesMentioning(files[tool], `echo my-own-${tool}`), tool).toHaveLength(1);
     }
+    expect(fs.existsSync(bridge)).toBe(false);
   });
 });
 
