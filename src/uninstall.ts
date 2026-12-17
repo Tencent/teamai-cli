@@ -3378,6 +3378,11 @@ async function executeRemoval(
     }
   }
 
+  if (plan.scope === 'project' && plan.projectRoot && !docsKept
+    && plan.docsDir === path.join(getTeamaiHome('project', plan.projectRoot), 'docs')) {
+    await removeIfEmpty(path.dirname(plan.docsDir));
+  }
+
   // (f2) The folders the team hooks, rules, agents and MCP servers of each worktree read (#1787), now that the files naming
   // them went: one a file uninstall leaves still names stays with it.
   let left: CheckoutText[] | null = null;

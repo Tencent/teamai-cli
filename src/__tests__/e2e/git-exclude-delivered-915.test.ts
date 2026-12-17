@@ -1484,7 +1484,7 @@ describe('the docs mirror stays out of git (#915)', () => {
       m.ok(['uninstall', '--force']);
     }
 
-    expect(fs.existsSync(path.join(created.dir, '.teamai', '.ignore'))).toBe(false);
+    expect(fs.existsSync(path.join(created.dir, '.teamai'))).toBe(false);
     expect(read(path.join(own.dir, '.teamai', '.ignore'))).toBe('!/notes/\n');
   });
 });
