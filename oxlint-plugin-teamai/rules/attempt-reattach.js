@@ -1,7 +1,7 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource, isOneOf, lintedPath } from '../utils.js';
+import { inProductionSource, isOneOf, repositoryPath } from '../utils.js';
 
 /** The attempt, whose `reattached` reads every reattach of its runtime. */
 const OWNER = 'src/workflow/runtimes/attempt.ts';
@@ -35,7 +35,7 @@ export default defineRule({
     docs: { description: 'Read a step runtime\'s reattach under src/workflow only through the attempt\'s reattached, which decides what a part that answered gone proves.' },
   },
   create(context) {
-    if (!inProductionSource(context) || !lintedPath(context).includes('/src/workflow/') || isOneOf(context, [COMPOSER])) return {};
+    if (!inProductionSource(context) || !repositoryPath(context).relative.startsWith('src/workflow/') || isOneOf(context, [COMPOSER])) return {};
     const isOwner = isOneOf(context, [OWNER]);
 
     return {

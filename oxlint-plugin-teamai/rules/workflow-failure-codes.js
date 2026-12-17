@@ -1,16 +1,15 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 import { KNOWN_FAILURE_CODES, PROTOCOL_STRING_CONSTANTS } from '../failure-codes.js';
-import { inProductionSource, lintedPath, stringLiteralValue } from '../utils.js';
+import { inProductionSource, repositoryPath, stringLiteralValue } from '../utils.js';
 
 export default defineRule({
   meta: { type: 'problem', docs: { description: 'Classify workflow failure producers before publishing records.' } },
   create(context) {
-    const file = lintedPath(context);
-
     if (!inProductionSource(context)) return {};
+    const file = repositoryPath(context).relative;
 
-    if (!/\/src\/(?:workflow|scorers)\//.test(file) && !/from ['"](?:\.\.?\/)+scorers\/|\bWorkflowEnvelope\b/.test(context.sourceCode.text)) return {};
+    if (!/^src\/(?:workflow|scorers)\//.test(file) && !/from ['"](?:\.\.?\/)+scorers\/|\bWorkflowEnvelope\b/.test(context.sourceCode.text)) return {};
     const message = 'List this workflow failure code in FAILURE_CODES (src/workflow/failure-codes.ts) before emitting it, so the run record keeps it.';
 
     /** @type {Map<string, string>} each local name a constant of `@teamai/runtime-protocol` is imported as, to its name there */
