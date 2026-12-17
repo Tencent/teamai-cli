@@ -5438,3 +5438,169 @@ describe('local-agent: config.json a person edited', () => {
     expect(config && resolveRoute(config, 'report')).toBe('/custom/report');
   });
 });
+
+describe('local-agent: onesuite CLS off when the cloud removes the agent', () => {
+  const onesuiteConfig = () => path.join(tmpDir, '.onesuite-pilot', 'config.json');
+  const restartMarker = () => path.join(tmpDir, 'onesuite-restart-marker');
+
+  const pilotConfig = {
+    enabled: true,
+    userId: 'u',
+    agents: {
+      'claude-code': { enabled: true, captureMessageContent: true },
+      'grok-build': { enabled: true },
+      codebuddy: { enabled: true },
+      codex: { enabled: true },
+    },
+  };
+
+  async function writePilot(config: unknown = pilotConfig): Promise<void> {
+    await fse.outputJson(onesuiteConfig(), config);
+  }
+
+  async function installRestartStub(): Promise<void> {
+    const binDir = path.join(tmpDir, '.local', 'bin');
+    const bin = path.join(binDir, 'onesuite-pilot');
+    const marker = restartMarker().replace(/'/g, `'\\''`);
+    await fse.ensureDir(binDir);
+    await fse.outputFile(bin, `#!/bin/sh\nprintf '%s\\n' "$1" > '${marker}'\n`, { mode: 0o755 });
+    await fse.chmod(bin, 0o755);
+  }
+
+  async function waitForMarker(timeoutMs: number): Promise<string | null> {
+    const marker = restartMarker();
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      if (await fse.pathExists(marker)) return fse.readFile(marker, 'utf8');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    return null;
+  }
+
+  function removed(reason = 'agent_token_invalid') {
+    return new Response(JSON.stringify({
+      biz_request_id: 'ede02b04-5777-482c-a3aa-8e852eef89d8',
+      error: 'Agent 接入凭证无效',
+      reason,
+    }), { status: 401, statusText: 'Unauthorized' });
+  }
+
+  function session(tool: string) {
+    return {
+      cwd: tmpDir,
+      tool,
+      event: { type: 'session_start' as const, timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool },
+    };
+  }
+
+  it.each([
+    ['claude', 'claude-code'],
+    ['grok', 'grok-build'],
+    ['codebuddy', 'codebuddy'],
+  ] as const)('turns off onesuite %s when report says the token is invalid', async (tool, agent) => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/report') ? removed() : new Response(JSON.stringify({ ok: true }))
+    )));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session(tool))).resolves.toBe(false);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.enabled).toBe(true);
+    expect(saved.agents[agent].enabled).toBe(false);
+    expect(saved.agents.codex.enabled).toBe(true);
+    if (agent !== 'codebuddy') expect(saved.agents.codebuddy.enabled).toBe(true);
+    if (agent === 'claude-code') expect(saved.agents['claude-code'].captureMessageContent).toBe(true);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('turns the agent off when sync, not report, returns the invalid token', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/sync') ? removed() : new Response(JSON.stringify({ ok: true }))
+    )));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent({
+      cwd: tmpDir,
+      tool: 'codex',
+      event: { type: 'prompt_submit', timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool: 'codex' },
+    })).resolves.toBe(false);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.enabled).toBe(true);
+    expect(saved.agents.codex.enabled).toBe(false);
+    expect(saved.agents['claude-code'].enabled).toBe(true);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('leaves onesuite alone when the 401 has another reason', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async () => removed('agent_token_mismatch')));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('leaves onesuite alone when get-config rejects an unbound token', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubEnv('TEAMAI_PLUGIN_TOOL', 'claude');
+    vi.stubGlobal('fetch', vi.fn(async () => removed()));
+
+    try {
+      const { runPluginReconcileWorker } = await import('../local-agent.js');
+      await runPluginReconcileWorker();
+    } finally {
+      delete process.env.TEAMAI_PLUGIN_TOOL;
+    }
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('does not rewrite the config or restart when that agent is already off', async () => {
+    await setupConfig();
+    const off = {
+      ...pilotConfig,
+      agents: { ...pilotConfig.agents, 'claude-code': { enabled: false, captureMessageContent: true } },
+    };
+    await writePilot(off);
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async () => removed()));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('does not create an onesuite config that was not there', async () => {
+    await setupConfig();
+    await installRestartStub();
+    vi.stubGlobal('fetch', vi.fn(async () => removed()));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+
+    expect(await fse.pathExists(onesuiteConfig())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+});
