@@ -75,11 +75,13 @@ function homeRefLength(line: string, at: number): number {
  * of the line. Outside quotes a backslash escapes whitespace or a character
  * the shell gives a meaning (`my\ doc.md`), and joins a line to the next;
  * before any other character it is kept, so an unquoted Windows path
- * (`C:\kb\x.md`) stays whole. Inside double quotes it escapes only `"`,
- * `\` or `$`, and inside single quotes nothing. Given `home`, `$HOME/` and
+ * (`C:\kb\x.md`) stays whole. In PowerShell, a backtick outside single quotes
+ * escapes the next character (`my` doc.md`). Inside POSIX double quotes a
+ * backslash escapes only `"`, `\` or `$`, and inside single quotes nothing.
+ * Given `home`, `$HOME/` and
  * `${HOME}/` expand outside single quotes; `~/` expands only unquoted.
  */
-export function simpleCommands(command: string, home?: string): SimpleCommand[] {
+export function simpleCommands(command: string, home?: string, powershell = false): SimpleCommand[] {
   const commands: SimpleCommand[] = [];
   let current: SimpleCommand = { words: [], redirects: [], op: null };
   let word: string | null = null;
@@ -116,6 +118,7 @@ export function simpleCommands(command: string, home?: string): SimpleCommand[] 
 
     if (quote) {
       if (c === quote) quote = null;
+      else if (powershell && quote === '"' && c === '`' && next !== undefined) word += line[++i];
       else if (c === '\\' && quote === '"' && (next === '"' || next === '\\' || next === '$')) word += line[++i];
       else if (quote === '"' && c === '$' && home !== undefined && homeRefLength(line, i) > 0) {
         i += homeRefLength(line, i) - 1;
@@ -124,6 +127,9 @@ export function simpleCommands(command: string, home?: string): SimpleCommand[] 
     } else if (c === '"' || c === "'") {
       quote = c;
       word ??= '';
+    } else if (powershell && c === '`' && next !== undefined) {
+      word = (word ?? '') + next;
+      i++;
     } else if (c === '\\' && next === '\n') {
       i++;
     } else if (c === '\\' && next !== undefined && ESCAPABLE.test(next)) {
@@ -516,7 +522,7 @@ function classifySimple(command: SimpleCommand, simple: boolean, flavor: ShellFl
  * `succeeded`: the call exited 0.
  */
 export function classifyShellCommand(command: string, flavor: ShellFlavor = {}, succeeded = false): ShellClassification {
-  const commands = simpleCommands(command, flavor.home);
+  const commands = simpleCommands(command, flavor.home, flavor.powershell);
   const pipeline = commands.every((c, i) => c.op === (i === commands.length - 1 ? null : '|'));
 
   if (commands.length === 0) return SHELL;
@@ -530,7 +536,7 @@ export function classifyShellCommand(command: string, flavor: ShellFlavor = {}, 
  * None when a heredoc feeds a command, since its body is no command, and none relative after a `cd`.
  */
 export function namedReads(command: string, flavor: ShellFlavor = {}): string[] {
-  const commands = simpleCommands(command, flavor.home);
+  const commands = simpleCommands(command, flavor.home, flavor.powershell);
 
   if (commands.some((c) => c.redirects.some((r) => r.op.startsWith('<<') && r.op !== '<<<'))) return [];
   const files: string[] = [];
