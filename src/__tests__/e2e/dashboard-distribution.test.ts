@@ -37,6 +37,34 @@ const post = (url: string, body: unknown) =>
   fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 describe('dashboard distribution routes (offline)', () => {
+  it('saves a skill exclusion when an HTTP chunk ends inside its UTF-8 name', async () => {
+    sandbox = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-exclusion-')));
+    const home = path.join(sandbox, 'home');
+    const repo = path.join(sandbox, 'team-repo');
+    const name = '审查';
+    const config = path.join(home, '.teamai', 'config.yaml');
+    await fs.mkdir(path.join(home, '.teamai', 'dashboard'), { recursive: true });
+    await fs.mkdir(path.join(repo, 'skills', name), { recursive: true });
+    await fs.writeFile(path.join(repo, 'teamai.yaml'), 'team: test\nrepo: owner/repo\n');
+    await fs.writeFile(path.join(repo, 'skills', name, 'SKILL.md'), '# Review\n');
+    await fs.writeFile(config, YAML.stringify({ repo: { localPath: repo, remote: 'owner/repo' }, username: 'tester', scope: 'user' }));
+
+    const base = await startDashboard(home);
+    const body = Buffer.from(JSON.stringify({ name, excluded: true }));
+    const split = body.indexOf(name) + 1;
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = http.request(`${base}/api/resources/skills/exclusions?workspace=user`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+      }, (res) => { res.resume(); resolve(res.statusCode); });
+      req.on('error', reject);
+      req.write(body.subarray(0, split));
+      req.end(body.subarray(split));
+    });
+
+    expect(status).toBe(200);
+    expect(YAML.parse(await fs.readFile(config, 'utf8')).excludedSkills).toEqual([name]);
+  });
+
   it('answers an unconfigured workspace, serializes saves, and never quotes an invalid manifest', async () => {
     sandbox = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-distribution-e2e-')));
     const home = path.join(sandbox, 'home'), teamHome = path.join(home, '.teamai');
