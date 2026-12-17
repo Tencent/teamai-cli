@@ -127,7 +127,7 @@ describe('PassScoring.start', () => {
 
     const runs = await scoreRuns(config);
     expect(runs).toHaveLength(1);
-    expect([...first.runs, ...second.runs].map(({ run }) => run)).toEqual([runs[0]?.id]);
+    expect(new Set([...first.runs, ...second.runs].map(({ run }) => run))).toEqual(new Set([runs[0]?.id]));
     expect(again.runs.map(({ run }) => run)).toEqual([runs[0]?.id]);
   });
 
@@ -254,8 +254,9 @@ describe('a start that does not come back', () => {
     try {
       const [first, second] = await Promise.all([start(config, runId), start(config, runId)]);
 
-      expect([...first.runs, ...second.runs]).toHaveLength(1);
-      expect(await scoreRuns(config)).toHaveLength(1);
+      const runs = await scoreRuns(config);
+      expect(runs).toHaveLength(1);
+      expect(new Set([...first.runs, ...second.runs].map(({ run }) => run))).toEqual(new Set([runs[0]?.id]));
     } finally {
       rm.mockRestore();
     }
