@@ -90,6 +90,20 @@ describe('withKnowledgeWorktree in self mode', () => {
     expect(configGet(project, 'branch.teamai/push/test/1.merge')).toBe('');
   });
 
+  it('retains an unrelated branch and upstream created during the run', async () => {
+    await withKnowledgeWorktree(config, async () => {
+      // A concurrent member action can create a branch while the knowledge run
+      // is active. It is unrelated even when it points at an origin commit.
+      git(project, 'branch', 'personal-checkpoint', 'origin/main');
+      git(project, 'config', 'branch.personal-checkpoint.remote', 'origin');
+      git(project, 'config', 'branch.personal-checkpoint.merge', 'refs/heads/main');
+    });
+
+    expect(git(project, 'rev-parse', 'personal-checkpoint')).toBe(git(project, 'rev-parse', 'origin/main'));
+    expect(configGet(project, 'branch.personal-checkpoint.remote')).toBe('origin');
+    expect(configGet(project, 'branch.personal-checkpoint.merge')).toBe('refs/heads/main');
+  });
+
   it('keeps a branch the run made when origin does not hold its commits', async () => {
     await withKnowledgeWorktree(config, async () => {
       const wt = path.join(project, '.teamai', KNOWLEDGE_WORKTREE_DIRNAME);

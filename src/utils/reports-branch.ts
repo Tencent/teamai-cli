@@ -291,6 +291,11 @@ interface MemberBranches {
   tracking: Map<string, string>;
 }
 
+interface MemberBranchChanges {
+  tips: Map<string, { before: string | null; written: string | null }>;
+  tracking: Map<string, { before: string | null; written: string | null }>;
+}
+
 /**
  * The member's local branches and the `branch.<name>.remote`/`.merge` config, or null when they cannot be read: a
  * knowledge run then leaves them alone rather than guess.
@@ -326,13 +331,73 @@ async function readMemberBranches(git: ReturnType<typeof createGit>): Promise<Me
   }
 }
 
+async function readTrackingValue(git: ReturnType<typeof createGit>, key: string): Promise<string | null> {
+  const result = await git.raw(['config', '--get', key]).catch(() => '');
+
+  return result.trim() === '' ? null : result.trim();
+}
+
+/** Record only mutations that completed successfully during this run. */
+async function recordBranchChanges(
+  git: ReturnType<typeof createGit>,
+  changes: MemberBranchChanges,
+  before: MemberBranches | null,
+  runBranches: Set<string>,
+): Promise<void> {
+  if (!before) return;
+
+  const after = await readMemberBranches(git);
+
+  if (!after) return;
+
+  for (const name of runBranches) {
+    const old = before.tips.get(name) ?? null;
+    const written = after.tips.get(name) ?? null;
+
+    if (old !== written) changes.tips.set(name, { before: old, written });
+  }
+
+  const trackingKeys = new Set([...before.tracking.keys(), ...after.tracking.keys()]);
+
+  for (const key of trackingKeys) {
+    const belongsToRunBranch = [...runBranches].some((name) => key === `branch.${name}.remote` || key === `branch.${name}.merge`);
+
+    if (!belongsToRunBranch) continue;
+
+    const old = before.tracking.get(key) ?? null;
+    const written = after.tracking.get(key) ?? null;
+
+    if (old !== written) changes.tracking.set(key, { before: old, written });
+  }
+}
+
+/** Branches checked out by the knowledge worktree are the refs its Git commands can mutate. */
+async function readRunBranches(worktreePath: string): Promise<Set<string>> {
+  const branches = new Set<string>();
+
+  try {
+    const worktreeGit = createGit(worktreePath);
+    const reflog = await worktreeGit.raw(['reflog', 'show', '--format=%gs', 'HEAD']);
+
+    for (const entry of reflog.split('\n')) {
+      const match = entry.match(/^checkout: moving from .+ to (.+)$/);
+
+      if (match && match[1] !== 'HEAD') branches.add(match[1]);
+    }
+  } catch (error) {
+    log.debug(`Could not read the knowledge worktree's branch history: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  return branches;
+}
+
 /**
  * Put the member's repository back as a knowledge run found it (#1880): a branch the run made goes when origin holds
  * every commit on it, a branch the run moved goes back to its commit, and the tracking config is restored. Nothing is
  * deleted, moved or restored when the branches cannot be read, when a branch is checked out in a worktree, or when
  * origin lacks a commit the move would discard.
  */
-async function restoreMemberBranches(git: ReturnType<typeof createGit>, before: MemberBranches): Promise<void> {
+async function restoreMemberBranches(git: ReturnType<typeof createGit>, changes: MemberBranchChanges): Promise<void> {
   try {
     const after = await readMemberBranches(git);
 
@@ -344,30 +409,27 @@ async function restoreMemberBranches(git: ReturnType<typeof createGit>, before: 
       if (line.startsWith('branch ')) checkedOut.add(line.slice('branch '.length).replace(/^refs\/heads\//, ''));
     }
 
-    for (const [name, tip] of after.tips) {
-      const was = before.tips.get(name);
+    for (const [name, change] of changes.tips) {
+      const current = after.tips.get(name) ?? null;
 
-      if (was === tip || checkedOut.has(name)) continue;
+      if (current !== change.written || current === null || checkedOut.has(name)) continue;
 
-      const unpushed = Number((await git.raw(['rev-list', '--count', tip, '--not', '--remotes=origin'])).trim());
+      const unpushed = Number((await git.raw(['rev-list', '--count', current, '--not', '--remotes=origin'])).trim());
 
       if (unpushed > 0) continue;
 
-      if (was === undefined) {
-        // A branch this run made: origin holds it, so the local one is only a leftover.
-        await git.raw(['branch', '-D', name]).catch(() => undefined);
+      if (change.before !== null) {
+        await git.raw(['update-ref', `refs/heads/${name}`, change.before, current]).catch(() => undefined);
       } else {
-        await git.raw(['update-ref', `refs/heads/${name}`, was, tip]).catch(() => undefined);
+        await git.raw(['update-ref', '-d', `refs/heads/${name}`, current]).catch(() => undefined);
       }
     }
 
-    // The tracking config: restore what was there, drop what the run added.
-    for (const [key, value] of before.tracking) {
-      if (after.tracking.get(key) !== value) await git.raw(['config', key, value]).catch(() => undefined);
-    }
+    for (const [key, change] of changes.tracking) {
+      if (await readTrackingValue(git, key) !== change.written) continue;
 
-    for (const key of after.tracking.keys()) {
-      if (!before.tracking.has(key)) await git.raw(['config', '--unset-all', key]).catch(() => undefined);
+      if (change.before === null) await git.raw(['config', '--unset-all', key]).catch(() => undefined);
+      else await git.raw(['config', key, change.before]).catch(() => undefined);
     }
   } catch (error) {
     log.debug(`Leaving the member's branches as they are: ${error instanceof Error ? error.message : String(error)}`);
@@ -398,6 +460,7 @@ export async function withKnowledgeWorktree<T>(
   const git = createGit(repoRoot);
   // Self mode shares the member's refs and config, so a knowledge run takes a snapshot to put them back (#1880).
   const memberBranches = selfMode ? await readMemberBranches(git) : null;
+  const memberBranchChanges: MemberBranchChanges = { tips: new Map(), tracking: new Map() };
 
   // A knowledge worktree must branch off a base commit. A freshly `git init`'d
   // business repo (unborn HEAD) has none — `worktree add` would fail with an
@@ -460,9 +523,9 @@ export async function withKnowledgeWorktree<T>(
       if (options.requireFreshBase) throw error;
       // offline / no remote — fall back to local default branch state
     }
-
     // Detached worktree at origin/<default>; pushRepoBranch will create the feature
     // branch inside the worktree, so the active repo never switches branches.
+
     let base = `origin/${defaultBranch}`;
 
     try {
@@ -482,6 +545,12 @@ export async function withKnowledgeWorktree<T>(
     try {
       return await fn(worktreeConfig);
     } finally {
+      if (selfMode && memberBranches !== null) {
+        const runBranches = await readRunBranches(wt);
+
+        await recordBranchChanges(git, memberBranchChanges, memberBranches, runBranches);
+      }
+
       try {
         await git.raw(['worktree', 'remove', '--force', wt]);
       } catch {
@@ -490,7 +559,9 @@ export async function withKnowledgeWorktree<T>(
         try { await git.raw(['worktree', 'prune']); } catch { /* best effort */ }
       }
 
-      if (selfMode && memberBranches !== null) await restoreMemberBranches(git, memberBranches);
+      if (selfMode && memberBranches !== null) {
+        await restoreMemberBranches(git, memberBranchChanges);
+      }
     }
   } finally {
     await releaseLock(lockPath);
