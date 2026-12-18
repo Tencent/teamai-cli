@@ -73,7 +73,11 @@ function fixture(): { adapter: HermesAdapter; home: string; cwd: string; id: str
     { id: 1, role: 'user', content: 'Inspect it', tool_call_id: null, tool_calls: null, tool_name: null,
       timestamp: 1_793_761_201, finish_reason: null, reasoning: null, reasoning_content: null },
     { id: 2, role: 'assistant', content: null, tool_call_id: null, tool_name: null,
-      tool_calls: JSON.stringify([{ id: 'call-1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } }]),
+      tool_calls: JSON.stringify([
+        { id: 'call-1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+        { id: 'incomplete', function: { arguments: '{}' } },
+        { call_id: 'call-2', name: 'list_files', args: { dir: 'src' } },
+      ]),
       timestamp: 1_793_761_202, finish_reason: null, reasoning: 'Need the source', reasoning_content: null },
     { id: 3, role: 'tool', content: 'source', tool_call_id: 'call-1', tool_calls: null, tool_name: 'read_file',
       timestamp: 1_793_761_203, finish_reason: null, reasoning: null, reasoning_content: null },
@@ -108,6 +112,7 @@ describe('HermesAdapter', () => {
     expect(session.messages[1]!.content).toEqual([
       { type: 'thinking', text: 'Need the source' },
       { type: 'tool_call', callId: 'call-1', toolName: 'read_file', arguments: { path: 'a.ts' } },
+      { type: 'tool_call', callId: 'call-2', toolName: 'list_files', arguments: { dir: 'src' } },
     ]);
     expect(session.messages[2]!.content).toEqual([
       { type: 'tool_result', callId: 'call-1', content: 'source', isError: false },
