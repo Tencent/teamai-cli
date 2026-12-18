@@ -93,6 +93,27 @@ describe('teamai import write-learnings', () => {
     expect(fs.readFileSync(path.join(repo, 'rules', `${TODAY}-deploy-rule.md`), 'utf8')).toBe('imported earlier today');
   });
 
+  it('keeps both documents when concurrent imports choose the same filename', async () => {
+    const summaries = ['First distinct body', 'Second distinct body'];
+    const results = await Promise.all(summaries.map(async (summary) => {
+      const entry = classified('/r/input.md', 'learning', 'Pod startup');
+      entry.outputs.summary = summary;
+
+      return ImportLearnings.writeLearnings({
+        classified: JSON.stringify([entry]),
+        reviewed: '',
+        target: repo,
+        byType: 'true',
+      });
+    }));
+    const paths = results.flatMap((result) => result.written);
+
+    expect(new Set(paths).size).toBe(2);
+    for (const [i, result] of results.entries()) {
+      expect(fs.readFileSync(result.written[0], 'utf8')).toContain(summaries[i]);
+    }
+  });
+
   it('numbers a second item whose title fills the whole name, rather than looking for a free name forever', async () => {
     const title = 'Always pin the base image digest in every production Dockerfile build';
     const slug = 'always-pin-the-base-image-digest-in-every-production-dockerf';
