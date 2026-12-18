@@ -25,24 +25,35 @@ function matchSegment(glob: string, segment: string): boolean {
 export function matchGlob(glob: string, path: string): boolean {
   const globSegments = glob.replace(/^\.?\//, '').split('/').filter((s) => s !== '');
   const pathSegments = path.replace(/^\.?\//, '').split('/').filter((s) => s !== '');
+  const memo = new Map<string, boolean>();
 
   const match = (gi: number, pi: number): boolean => {
-    if (gi === globSegments.length) return pi === pathSegments.length;
+    const key = `${gi}:${pi}`;
+    const known = memo.get(key);
 
-    if (globSegments[gi] === '**') {
+    if (known !== undefined) return known;
+    let matched = false;
+
+    if (gi === globSegments.length) {
+      matched = pi === pathSegments.length;
+    } else if (globSegments[gi] === '**') {
       // `**` crosses any number of segments, including zero; try every split
       // so backtracking finds a match however deep the rest of the pattern
       // needs to go.
       for (let skip = pi; skip <= pathSegments.length; skip++) {
-        if (match(gi + 1, skip)) return true;
+        if (match(gi + 1, skip)) {
+          matched = true;
+          break;
+        }
       }
-
-      return false;
+    } else if (pi < pathSegments.length) {
+      matched = matchSegment(globSegments[gi], pathSegments[pi])
+        && match(gi + 1, pi + 1);
     }
 
-    if (pi === pathSegments.length) return false;
+    memo.set(key, matched);
 
-    return matchSegment(globSegments[gi], pathSegments[pi]) && match(gi + 1, pi + 1);
+    return matched;
   };
 
   return match(0, 0);
