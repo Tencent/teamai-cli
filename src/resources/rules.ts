@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { ResourceHandler, type PlacementRecords } from './base.js';
 import type { CopyOrigin, ResourceItem, ResourceItemStatus, DeliveryTarget, TeamaiConfig, LocalConfig } from '../types.js';
-import { isDraft, listFilesRecursive, pathExists, copyFile, ensureDir, remove, fileContentEqual, getFileMtime, listDirs, readFileSafe, writeFile, pruneEmptyDirs, fileHash } from '../utils/fs.js';
+import { isDraft, listFilesRecursive, pathExists, copyFile, remove, fileContentEqual, getFileMtime, listDirs, readFileSafe, writeFile, pruneEmptyDirs, fileHash } from '../utils/fs.js';
 import { log } from '@teamai/shared/log';
 import { RESOURCE_LAYOUTS, Resources, type ResourceDiagnostic } from './resolver.js';
 import { RuleFolders } from './rule-folders.js';
@@ -23,7 +23,7 @@ import { gitUntracked } from '../git-exclude.js';
 import { historicalVersions } from '../utils/team-history.js';
 import {
   adoptRecord, contentHash, describeMembersDirLeft, describeMembersLink, forgetDelivered, removeDelivered, holdsNonRegular, isLink, isTeamaiCopy, keepsEditedCopy, recordDelivered, recordedUnchanged,
-  judgeRemoval, keepsTrackedCopy, reportKept,
+  judgeRemoval, keepsTrackedCopy, reportKept, ensureRuleDir, madeRuleDir, forgetRuleDir,
   type DeliveredHashes, type DeliveryLedger,
 } from './delivered-copies.js';
 import {
@@ -488,7 +488,7 @@ export class RulesHandler extends ResourceHandler {
           throw new Error(`Cannot read rule source ${item.sourcePath}`);
         }
 
-        await ensureDir(destDir);
+        await ensureRuleDir(ledger, destDir);
 
         if (target.movedFrom !== undefined && await isMembersOwnFile(dest, content, ledger)) {
           ledger?.toolsMissingRules.add(tool);
@@ -598,7 +598,7 @@ export class RulesHandler extends ResourceHandler {
           // old path says the rule was delivered here, so the new path is
           // written, and the old copy goes unless the member changed it.
           if (content !== undefined && disk === null && movedFrom !== undefined && await pathExists(movedFrom)) {
-            await ensureDir(path.dirname(dest));
+            await ensureRuleDir(ledger, path.dirname(dest));
             await writeFile(dest, content);
             await recordDelivered(ledger.hashes, dest);
             ledger.recorder?.report('rules', dest);
@@ -1122,8 +1122,10 @@ export class RulesHandler extends ResourceHandler {
         }
       }
 
-      // Clean up empty subdirectories
-      await this.removeEmptyDirs(destDir);
+      // The directory itself goes too once teamai's last copy has left it, when pull made it: one the member made stays.
+      await this.removeEmptyDirs(destDir, ledger !== undefined && madeRuleDir(ledger, destDir) && !await isLink(destDir));
+
+      if (ledger && !await pathExists(destDir)) forgetRuleDir(ledger, destDir);
     }
 
     // A folder stays while a tool still holds a copy of its rule: one the member edited, or one in a directory they
@@ -1314,7 +1316,7 @@ export class RulesHandler extends ResourceHandler {
     let changed = 0;
 
     const write = async (dest: string, content: string): Promise<void> => {
-      await ensureDir(path.dirname(dest));
+      await ensureRuleDir(ledger, path.dirname(dest));
       await writeFile(dest, content);
 
       if (ledger) await recordDelivered(ledger.hashes, dest);
@@ -1660,22 +1662,15 @@ export class RulesHandler extends ResourceHandler {
     for (const dir of touchedDirs) await this.removeEmptyDirs(dir);
   }
 
-  private async removeEmptyDirs(dir: string): Promise<void> {
+  private async removeEmptyDirs(dir: string, andItself = false): Promise<void> {
     if (!await pathExists(dir)) return;
-    const subdirs = await listDirs(dir);
 
-    for (const sub of subdirs) {
-      const subPath = path.join(dir, sub);
-      await this.removeEmptyDirs(subPath);
-      // After cleaning children, check if this dir is now empty
-      const remaining = await listFilesRecursive(subPath);
-      const remainingDirs = await listDirs(subPath);
+    for (const sub of await listDirs(dir)) await this.removeEmptyDirs(path.join(dir, sub), true);
 
-      // A link the member put there is not listed, and keeps the directory (#993).
-      if (remaining.length === 0 && remainingDirs.length === 0 && !await holdsNonRegular(subPath)) {
-        // oxlint-disable-next-line teamai/remove-delivered -- an empty directory, which the record never names
-        await remove(subPath);
-      }
+    // A link the member put there is not listed, and keeps the directory (#993).
+    if (andItself && (await listFilesRecursive(dir)).length === 0 && (await listDirs(dir)).length === 0 && !await holdsNonRegular(dir)) {
+      // oxlint-disable-next-line teamai/remove-delivered -- an empty directory, which the record never names
+      await remove(dir);
     }
   }
 }
