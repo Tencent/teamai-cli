@@ -45,6 +45,9 @@ import { getVotesDir } from '../types.js';
 const external: DriverIdentity = { kind: 'external', machine: 'm1', workspace: '/w' };
 const NOW = '2026-11-03T10:00:00.000Z';
 
+/** A time past the 14-day mark window of a run or mark made now, so these tests do not expire as the calendar date passes. */
+const pastWindow = (offsetMs = 0): string => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000 + offsetMs).toISOString();
+
 const scorer = ({ rate = 100, extra = '' }: { rate?: number; extra?: string } = {}) => `---
 labels:
   - { value: good, score: 1, description: Did the work }
@@ -1262,7 +1265,7 @@ steps:
 
     expect(await lapsed(NOW)).toEqual({ ok: true, output: { list: [] } });
     expect(fs.existsSync(copy ?? '')).toBe(true);
-    expect(await lapsed('2027-01-01T00:00:00.000Z')).toEqual({ ok: true, output: { list: [] } });
+    expect(await lapsed(pastWindow())).toEqual({ ok: true, output: { list: [] } });
     expect(fs.existsSync(copy ?? '')).toBe(false);
   });
 
@@ -1276,7 +1279,7 @@ steps:
 
     await lapsed(NOW);
     expect(fs.existsSync(copy ?? '')).toBe(true);
-    await lapsed('2027-01-01T00:00:00.000Z');
+    await lapsed(pastWindow());
     expect(fs.existsSync(copy ?? '')).toBe(false);
   });
 
@@ -1288,8 +1291,10 @@ steps:
     const copy = await stageEvidence(config, run, { runId, step: 'change', pass: 1 }, { checkout: config.projectRoot ?? '', untrustedEnv: process.env });
     const asked = { scorer: 'coverage', subject: { kind: 'run' as const, subject: { runId, step: 'change', pass: 1 } } };
 
-    expect(await Marks.open(config, { run: 'r00000000000000c1', demand: 'named', groups: [{ group: 'coverage', keys: [asked] }] }, markFacts(config, '2026-12-31T23:00:00.000Z'))).toMatchObject({ status: 'done' });
-    await ScoreVerbs.subjects({ lapsed: true }, { env: {}, current: config, now: '2027-01-01T00:00:00.000Z' });
+    const at = pastWindow();
+    const openedAt = new Date(Date.parse(at) - 60 * 60 * 1000).toISOString();
+    expect(await Marks.open(config, { run: 'r00000000000000c1', demand: 'named', groups: [{ group: 'coverage', keys: [asked] }] }, markFacts(config, openedAt))).toMatchObject({ status: 'done' });
+    await ScoreVerbs.subjects({ lapsed: true }, { env: {}, current: config, now: at });
     expect(fs.existsSync(copy ?? '')).toBe(true);
   });
 
