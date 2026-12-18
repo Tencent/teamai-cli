@@ -371,6 +371,64 @@ servers:
     expect(after.mcpServers.temp).toBeUndefined();
   });
 
+  // #2595: pull took a server the member changed out with the team's removal; uninstall kept it.
+  it('keeps and names a server the member changed once the team drops it, and lets its record go', async () => {
+    await writeMcpYaml(`
+servers:
+  - name: temp
+    transport: http
+    url: https://example.com/mcp
+    tools: [claude]
+`);
+    await reconcileMcpForConfig(teamConfig, localConfig);
+    const file = path.join(homeDir, '.claude.json');
+    const installed = await fse.readJson(file);
+    installed.mcpServers.temp.headers = { Authorization: 'Bearer mine' };
+    await fse.writeJson(file, installed);
+
+    await writeMcpYaml('servers: []\n');
+    vi.mocked(log.warn).mockClear();
+    await reconcileMcpForConfig(teamConfig, localConfig);
+
+    expect((await fse.readJson(file)).mcpServers.temp).toEqual({ type: 'http', url: 'https://example.com/mcp', headers: { Authorization: 'Bearer mine' } });
+    expect(vi.mocked(log.warn).mock.calls.flat().join('\n'))
+      .toContain(`Kept MCP server temp in ${file}: you changed it since teamai wrote it. Remove it there when you no longer need it.`);
+
+    // Its record went with the warning: the next pull leaves the server to the member and says nothing more.
+    vi.mocked(log.warn).mockClear();
+    await reconcileMcpForConfig(teamConfig, localConfig);
+    expect((await fse.readJson(file)).mcpServers.temp.headers).toEqual({ Authorization: 'Bearer mine' });
+    expect(vi.mocked(log.warn).mock.calls.flat().join('\n')).not.toContain('Kept MCP server temp');
+    await reconcileMcpForConfig(teamConfig, localConfig, { removeAll: true });
+    expect((await fse.readJson(file)).mcpServers.temp.headers).toEqual({ Authorization: 'Bearer mine' });
+  });
+
+  it('still takes out an unchanged server the team drops beside one the member changed', async () => {
+    await writeMcpYaml(`
+servers:
+  - name: edited
+    transport: http
+    url: https://example.com/edited
+    tools: [claude]
+  - name: plain
+    transport: http
+    url: https://example.com/plain
+    tools: [claude]
+`);
+    await reconcileMcpForConfig(teamConfig, localConfig);
+    const file = path.join(homeDir, '.claude.json');
+    const installed = await fse.readJson(file);
+    installed.mcpServers.edited.url = 'https://example.com/mine';
+    await fse.writeJson(file, installed);
+
+    await writeMcpYaml('servers: []\n');
+    await reconcileMcpForConfig(teamConfig, localConfig);
+
+    const after = await fse.readJson(file);
+    expect(after.mcpServers.edited.url).toBe('https://example.com/mine');
+    expect(after.mcpServers.plain).toBeUndefined();
+  });
+
   // #822: `server:` for `servers:` parsed as "no servers" and uninstalled every
   // team server for every member, with no warning.
   it('keeps every installed server when mcp.yaml has no top-level servers: key, and names the file and key', async () => {
@@ -941,6 +999,29 @@ servers:
     await reconcileMcpForConfig(defaults, projectConfig);
     expect(codexServerNames(await fse.readFile(projectFile, 'utf-8'))).toEqual([]);
     expect(await fse.readFile(projectFile, 'utf-8')).toContain(own.trimEnd());
+  });
+
+  // #2595
+  it('keeps a Codex block the member changed once the team drops its server, and names it', async () => {
+    const projectRoot = path.join(tmpDir, 'codex-edited');
+    await fse.ensureDir(path.join(projectRoot, '.codex', 'skills'));
+    const projectFile = path.join(projectRoot, '.codex', 'config.toml');
+    const defaults = TeamaiConfigSchema.parse({ team: 't', repo: 'r', provider: 'git' });
+    const projectConfig: LocalConfig = { ...localConfig, scope: 'project', projectRoot };
+    await writeMcpYaml('servers:\n  - name: team-docs\n    transport: stdio\n    command: docs-server\n');
+    await reconcileMcpForConfig(defaults, projectConfig);
+    const written = await fse.readFile(projectFile, 'utf-8');
+    expect(written).toContain('"docs-server"');
+    await fse.writeFile(projectFile, written.replace('"docs-server"', '"my-docs-server"'));
+
+    await writeMcpYaml('servers: []\n');
+    vi.mocked(log.warn).mockClear();
+    await reconcileMcpForConfig(defaults, projectConfig);
+
+    const after = await fse.readFile(projectFile, 'utf-8');
+    expect(codexServerNames(after)).toEqual(['team-docs']);
+    expect(after).toContain('"my-docs-server"');
+    expect(vi.mocked(log.warn).mock.calls.flat().join('\n')).toContain('Kept MCP server team-docs in');
   });
 
   it('deletes a project config the team\'s last server leaves empty, unless git tracks it', async () => {
