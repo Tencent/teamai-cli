@@ -968,6 +968,7 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     const { runsDrivenIn } = store;
     let checks = 0;
     let driving: ReturnType<typeof takeRunLock<boolean>> | undefined;
+    let driverSettled: Promise<unknown> | undefined;
     let uninstalled = (): void => undefined;
     const ended = new Promise<void>((resolve) => { uninstalled = resolve; });
     // A driver of the run starts right after the check uninstall makes once it is confirmed, and writes the run's
@@ -982,6 +983,8 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
 
           return true;
         }, { waitMs: 0 });
+        // The driver can reject before releaseLock resumes. Assert the original rejection below.
+        driverSettled = driving.catch(() => undefined);
       }
 
       return driven;
@@ -1005,7 +1008,7 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     vi.spyOn(update, 'releaseLock').mockImplementation(async (lock) => {
       await releaseLock(lock);
 
-      if (lock === removal) await Promise.race([triedRemoval, driving?.catch(() => undefined)]);
+      if (lock === removal) await Promise.race([triedRemoval, driverSettled]);
     });
 
     await uninstall({ force: true });
@@ -2141,13 +2144,21 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     expect([await fse.pathExists(path.join(projectRoot, '.codex', 'agents')), await fse.pathExists(path.join(projectRoot, '.claude', 'agents', 'mine.md'))]).toEqual([false, true]);
   });
 
-  // Self mode's init makes each tool's rules folder before a rule is in it (known-agents.ts), so a team with no rule leaves it empty.
-  it('removes the empty rules folder self mode seeds, and keeps one holding the member\'s rule', async () => {
+  // Self mode's init makes each tool's rules folder before a rule is in it (known-agents.ts), so a team with no rule leaves
+  // it empty; so does an earlier pull that made it and removed the team's last rule. One the member made stays, also once
+  // uninstall takes teamai's rule out of it.
+  it.each([
+    ['removes the empty rules folder self mode seeds', true, undefined, false, null],
+    ['removes the empty rules folder a pull made, emptied of the team\'s last rule', false, ['.claude/rules'], false, null],
+    ['keeps the empty rules folder the member made', false, undefined, false, []],
+    ['keeps the rules folder the member made, emptied of teamai\'s rule', false, [], true, []],
+  ])('%s, and keeps one holding the member\'s rule', async (_name, self, made, ruleOnRecord, left) => {
     const { homeDir, repoPath } = await setupFixture(tmpDir);
     const projectRoot = path.join(tmpDir, 'business-repo');
+    const rulesDir = path.join(projectRoot, '.claude', 'rules');
     vi.stubEnv('HOME', homeDir);
     vi.stubEnv('SHELL', '/bin/zsh');
-    await fse.ensureDir(path.join(projectRoot, '.claude', 'rules'));
+    await fse.ensureDir(rulesDir);
     await fse.outputFile(path.join(projectRoot, '.cursor', 'rules', 'mine.mdc'), '# mine\n');
     const dataHome = path.join(homeDir, '.teamai', 'projects', 'business-repo-0123456789abcdef');
     await fse.ensureDir(dataHome);
@@ -2156,13 +2167,28 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
       scope: 'project',
       projectRoot,
       dataHome,
-      repo: { localPath: projectRoot, remote: '', kind: 'self', businessRepoRoot: projectRoot },
+      ...(self ? { repo: { localPath: projectRoot, remote: '', kind: 'self' as const, businessRepoRoot: projectRoot } } : {}),
     });
+    const delivered: Record<string, string> = {};
+
+    if (ruleOnRecord) {
+      await fse.outputFile(path.join(repoPath, 'rules', 'nice.md'), '# Nice\n');
+      await fse.writeFile(path.join(rulesDir, 'nice.md'), '# Nice\n');
+      const { recordDelivered } = await import('../resources/delivered-copies.js');
+      await recordDelivered(delivered, path.join(rulesDir, 'nice.md'));
+    }
+
+    if (made) {
+      await saveStateForScope({
+        ...await loadStateForScope(localConfig),
+        lastPullByWorkspace: { [await checkoutKey(projectRoot)]: { rev: 'r1', targets: [], delivered, createdRuleDirs: made.map((dir) => path.join(projectRoot, dir)) } },
+      }, localConfig);
+    }
     mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig: makeTeamConfig({ toolPaths: { claude: { skills: '.claude/skills', rules: '.claude/rules' }, cursor: { skills: '.cursor/skills', rules: '.cursor/rules' } } }) });
 
     await uninstall({ force: true });
 
-    expect([await fse.pathExists(path.join(projectRoot, '.claude', 'rules')), await fse.pathExists(path.join(projectRoot, '.cursor', 'rules', 'mine.mdc'))]).toEqual([false, true]);
+    expect([await fse.pathExists(rulesDir) ? await fse.readdir(rulesDir) : null, await fse.pathExists(path.join(projectRoot, '.cursor', 'rules', 'mine.mdc'))]).toEqual([left, true]);
   });
 
   it.each([
