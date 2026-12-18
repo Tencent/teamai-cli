@@ -363,8 +363,15 @@ async function placementAt(git: ReturnType<typeof createGit>, { base, prefix, de
     return { kind: 'refused', message: `${teamPath} is not a regular file in the team repo, so it is not pushed. Give the path of a file.`, code: 2 };
   }
 
-  if (suiteDir !== undefined && !(await Promise.all(SUITE_MARKERS.map(async (marker) => (await entryAt(`${suiteDir}/${marker}`))?.type === 'blob'))).some(Boolean)) {
-    return { kind: 'refused', message: `${suiteDir} holds no suite marker (${SUITE_MARKERS.join(' or ')}), so ${teamPath} belongs to no suite. Pick a suite the team repo has under benchmarks/.`, code: 1 };
+  if (suiteDir !== undefined) {
+    const markers = await Promise.all(SUITE_MARKERS.map(async (marker) => (await entryAt(`${suiteDir}/${marker}`))?.type === 'blob' ? marker : null));
+    const present = markers.filter((marker) => marker !== null);
+
+    if (present.length !== 1) {
+      const reason = present.length === 0 ? 'holds no suite marker' : `holds both suite markers (${present.join(' and ')})`;
+
+      return { kind: 'refused', message: `${suiteDir} ${reason}, so ${teamPath} belongs to no uniquely marked suite. Pick a suite the team repo has under benchmarks/.`, code: 1 };
+    }
   }
 
   return existing !== undefined ? { kind: 'placeable', existing } : { kind: 'placeable' };

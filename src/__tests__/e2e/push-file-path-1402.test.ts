@@ -211,7 +211,7 @@ describe('teamai push --file --path', () => {
     expect(Object.values(proposed(member))).toEqual([['benchmarks/frontend/tasks/pod-startup.yaml']]);
   });
 
-  it('accepts a suite that holds both spellings of the marker', async () => {
+  it('refuses a suite that holds both spellings of the marker', async () => {
     const member = teamMember({}, 'SUITE.yaml');
     const seed = path.join(member.root, 'seed-team');
     fs.writeFileSync(path.join(seed, 'benchmarks', 'frontend', 'suite.yaml'), SUITE);
@@ -222,8 +222,9 @@ describe('teamai push --file --path', () => {
 
     const pushed = teamai(member, ['push', '--file', file, '--path', 'benchmarks/frontend/tasks/pod-startup.yaml']);
 
-    expect(pushed.code, pushed.output).toBe(0);
-    expect(Object.values(proposed(member))).toEqual([['benchmarks/frontend/tasks/pod-startup.yaml']]);
+    expect(pushed.code, pushed.output).toBe(1);
+    expect(pushed.output).toContain('holds both suite markers (SUITE.yaml and suite.yaml)');
+    expect(proposed(member)).toEqual({});
   });
 
   it('pushes a skill file without rewriting it or any other skill file', async () => {
