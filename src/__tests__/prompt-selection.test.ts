@@ -2,6 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { parseSelection } from '../utils/prompt.js';
 
 describe('parseSelection', () => {
+  it.each(['1,,3', '1,', ',2', '1,   ,3'])('rejects an empty item in %s', (input) => {
+    expect(parseSelection(input, 5)).toBeNull();
+  });
+
   it('parses single number', () => {
     expect(parseSelection('1', 5)).toEqual([0]);
     expect(parseSelection('3', 5)).toEqual([2]);

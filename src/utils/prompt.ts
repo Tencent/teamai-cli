@@ -203,9 +203,9 @@ export function askConfirmation(
  */
 export function parseSelection(input: string, maxItems: number): number[] | null {
   const indices = new Set<number>();
-  const parts = input.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+  const parts = input.split(',').map((s) => s.trim());
 
-  if (parts.length === 0) return null;
+  if (parts.some((part) => part === '')) return null;
 
   for (const part of parts) {
     const rangeMatch = part.match(/^(\d+)\s*-\s*(\d+)$/);
