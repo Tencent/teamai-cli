@@ -157,7 +157,20 @@ describe('judgeRemoval', () => {
     fs.writeFileSync(target, 'team v1');
     fs.symlinkSync(target, copy);
     expect(await judgeRemoval({}, copy, origin())).toBe('notTeamais');
-    expect(await judgeRemoval({ [copy]: sha('team v1') }, copy, origin())).toBe('edited');
+    expect(await judgeRemoval({ [copy]: sha('team v1') }, copy, origin())).toBe('notTeamais');
+    expect(await judgeRemoval({}, copy, origin(), { [copy]: sha('team v1') })).toBe('notTeamais');
+  });
+
+  it('judges a link that replaced a recorded skill directory not teamai\'s, keeping another manager\'s copy (#2565)', async () => {
+    const skill = path.join(root, 'skills', 'greet');
+    const library = path.join(root, 'other-manager', 'library', 'skills', 'greet');
+    fs.mkdirSync(library, { recursive: true });
+    fs.writeFileSync(path.join(library, 'SKILL.md'), 'other manager');
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.symlinkSync(library, skill, process.platform === 'win32' ? 'junction' : 'dir');
+    const record = { [path.join(skill, 'SKILL.md')]: sha('team v1') };
+
+    expect(await judgeRemoval(record, skill, origin())).toBe('notTeamais');
   });
 
   it('keeps a recorded skill directory as an edit when the member replaced a file in it with a link to the same bytes', async () => {

@@ -46,7 +46,7 @@ import { placesOf, placesRecordOf, placesUnmoved, recordPlaces, type PlacesRecor
 import { flatStemsOfRemoved, ruleFileExtensionForTool, ruleFormatForTool, ruleStemsForTool } from './resources/rule-format.js';
 import { AGENT_FILE_EXTENSIONS } from './resources/agent-format.js';
 import {
-  blockingEntries, deliveredSkillFiles, describeMembersDirLeft, removeDelivered, holdsNonRegular, judgeCopy, judgeRemoval, keepsTrackedCopy, notTeamaisReason, openLedger, recordedUnder, reportKept,
+  blockingEntries, deliveredSkillFiles, describeKeptDir, removeDelivered, holdsNonRegular, judgeCopy, judgeRemoval, keepsTrackedCopy, notTeamaisReason, openLedger, recordedUnder, reportKept,
   type DeliveredHashes, type DeliveryLedger,
 } from './resources/delivered-copies.js';
 import { BUILTIN_SKILL_NAMES } from './cli-skill-names.js';
@@ -552,7 +552,7 @@ async function removeUndeliveredSkillCopy(
   }
 
   if (removal === 'notTeamais') {
-    warnOnce(`[${scopeLabel}] ${describeMembersDirLeft(dir, `skills/${name}`, 'pull')}`);
+    warnOnce(`[${scopeLabel}] ${await describeKeptDir(dir, `skills/${name}`, 'pull')}`);
 
     return false;
   }
@@ -835,7 +835,14 @@ async function cleanupTombstonedResources(
 
         if (ledger.previous?.[localPath] === undefined || !await pathExists(localPath)) continue;
 
-        if (await judgeRemoval(ledger.previous, localPath) !== 'remove') {
+        const removal = await judgeRemoval(ledger.previous, localPath);
+
+        if (removal === 'notTeamais') {
+          log.warn(`[${scopeLabel}] ${await describeKeptDir(localPath, `rules/${stem}`, 'pull')}`);
+          continue;
+        }
+
+        if (removal !== 'remove') {
           log.warn(`[${scopeLabel}] Kept ${localPath}: the team removed the rule it is a copy of, but you changed this copy. Delete it when you no longer need it.`);
           sayUnpinnedCopy(localPath);
           continue;
@@ -888,7 +895,7 @@ async function cleanupTombstonedResources(
           }
 
           if (removal === 'notTeamais') {
-            log.warn(`[${scopeLabel}] ${describeMembersDirLeft(localPath, type === 'rules' ? `rules/${name}.md` : `${type}/${name}`, 'pull')}`);
+            log.warn(`[${scopeLabel}] ${await describeKeptDir(localPath, type === 'rules' ? `rules/${name}.md` : `${type}/${name}`, 'pull')}`);
             continue;
           }
 
