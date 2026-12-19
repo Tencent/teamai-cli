@@ -189,6 +189,19 @@ describe('runStepLaunch', () => {
     expect(ran.failure).toEqual({ code: 'usage_limited', message: 'claude hit its usage limit: You\'ve hit your limit · resets 3pm (Europe/Madrid)' });
   });
 
+  it.each([
+    ['You have reached your quota for gemini-3-pro. Try again later.', 'usage_limited'],
+    ['agent executor error: generating and executing: Error 429, Message: You have reached your quota for gemini-3-pro. Try again later., Status: RESOURCE_EXHAUSTED, Details: []', 'usage_limited'],
+    ['agent executor error: generating and executing: Error 400, Message: Model selection is not available for this project., Status: INVALID_ARGUMENT, Details: []', 'tool_failed'],
+  ])('reports the agy error "%s" as %s', async (error, code) => {
+    const agy = { name: 'agy', family: 'agy', step: BUILT_IN_TOOLS.agy.launch.agy.step, executable: '/usr/bin/agy' } as const;
+    const { start } = fakeLauncher([JSON.stringify({ event: 'result', result: { status: 'ERROR', error } })], { exitCode: 3 });
+
+    const ran = await runStepLaunch({ tool: agy, input: { prompt: 'Review.', cwd: os.tmpdir(), resultPath: await resultPathIn(), secrets: {}, expected: undefined }, start, interactive: false, host });
+
+    expect(ran.failure).toEqual({ code, message: expect.stringContaining(error) });
+  });
+
   it('takes the result of a Grok step that writes no result file from its JSON reply', async () => {
     const grok = { name: 'grok', family: 'grok', step: BUILT_IN_TOOLS.grok.launch.grok.step, executable: '/usr/bin/grok' } as const;
     const { start } = fakeLauncher([JSON.stringify({ text: '{"output":{"answer":"yes"}}', stopReason: 'end_turn', sessionId: 's1', usage: { inputTokens: 5, outputTokens: 2 } })]);
