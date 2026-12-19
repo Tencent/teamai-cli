@@ -331,11 +331,29 @@ describe('removeDelivered', () => {
       fs.writeFileSync(copy, '# reviewer');
       for (const other of others) fs.writeFileSync(path.join(agents, other), '# mine');
 
-      await removeDelivered(ledger, copy);
+      await removeDelivered(ledger, copy, { agent: true });
 
       expect(fs.existsSync(agents) ? fs.readdirSync(agents) : null).toEqual(left);
       expect(fs.existsSync(path.join(root, '.claude'))).toBe(true);
       expect([...ledger.createdAgentDirs]).toEqual(left === null ? [] : [agents]);
+    });
+
+    // A custom `toolPaths` can put rules or skills under the agents directory (`agents: .claude`, `rules: .claude/rules`):
+    // a copy of theirs leaving must not take that directory, nor the agents directory above it (#2571).
+    it('stays when a rule copy under it is removed', async () => {
+      const agents = path.join(root, '.claude');
+      const rule = path.join(agents, 'rules', 'style.md');
+      const ledger = openLedger({});
+      await ensureAgentDir(ledger, agents);
+      fs.mkdirSync(path.dirname(rule), { recursive: true });
+      fs.writeFileSync(rule, 'rule');
+
+      await removeDelivered(ledger, rule);
+
+      expect(fs.existsSync(rule)).toBe(false);
+      expect(fs.existsSync(path.dirname(rule))).toBe(true);
+      expect(fs.existsSync(agents)).toBe(true);
+      expect([...ledger.createdAgentDirs]).toEqual([agents]);
     });
   });
 });

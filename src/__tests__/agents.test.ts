@@ -31,6 +31,7 @@ vi.mock('../utils/git.js', async () => ({
 }));
 
 import { AgentsHandler, ownedAgentDirectories, resolveAgentsForDirectory } from '../resources/agents.js';
+import { loadStateForScope } from '../config.js';
 import { recordDelivery } from './helpers/delivered-checkout.js';
 import { shippedAgentRender } from '../builtin-agents.js';
 import { commitTeamRepo } from './helpers/team-repo-history.js';
@@ -1195,6 +1196,24 @@ projects:
     // copy reappears.
     const tombstone = await fse.readFile(path.join(repoPath, 'agents', '.removed'), 'utf8');
     expect(tombstone.split('\n').map((l) => l.trim())).toContain('old');
+  });
+
+  it.each([
+    ['removes the agents directory pull made', ['.claude/agents'], false],
+    ['keeps the agents directory the member made', [], true],
+  ])('removeItem %s once the team\'s last agent copy in it goes', async (_case, made, stays) => {
+    await fse.writeFile(path.join(repoPath, 'agents', 'old.md'), 'old');
+    const copy = path.join(homeDir, '.claude/agents', 'old.md');
+    const agentsDir = path.dirname(copy);
+    await fse.writeFile(copy, 'old');
+    await recordDelivery(localConfig, { rev: 'abc123', targets: ['claude'], files: [copy], createdAgentDirs: made.map((rel) => path.join(homeDir, rel)) });
+
+    await handler.removeItem('old', teamConfig, localConfig);
+
+    expect(await fse.pathExists(copy)).toBe(false);
+    expect(await fse.pathExists(agentsDir)).toBe(stays);
+    const record = Object.values((await loadStateForScope(localConfig)).lastPullByWorkspace ?? {})[0];
+    expect(record?.createdAgentDirs).toEqual([]);
   });
 
   it('removeItem leaves agents of an excluded tool alone', async () => {

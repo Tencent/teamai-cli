@@ -834,15 +834,17 @@ export function forgetDelivered(hashes: DeliveredHashes, dest: string): void {
 /**
  * Delete teamai's copy at `dest` and take it off the record this pull writes,
  * so the record never names a file that is gone (#1577). Without a ledger
- * there is no record to update.
+ * there is no record to update. With `options.agent` (`dest` is an agent's
+ * copy), the agents directory pull made that it leaves goes too (#2571).
  */
-export async function removeDelivered(ledger: DeliveryLedger | undefined, dest: string): Promise<void> {
+export async function removeDelivered(ledger: DeliveryLedger | undefined, dest: string, options: { agent?: boolean } = {}): Promise<void> {
   // oxlint-disable-next-line teamai/remove-delivered -- the one deletion the rule points to; the record follows below
   await remove(dest);
 
   if (ledger) {
     forgetDelivered(ledger.hashes, dest);
-    await removeEmptiedAgentDirs(ledger, path.dirname(dest));
+
+    if (options.agent) await removeEmptiedAgentDirs(ledger, path.dirname(dest));
   }
 }
 
@@ -862,9 +864,11 @@ function madeDir(made: ReadonlySet<string>, dir: string): boolean {
 }
 
 /**
- * After a copy left `dir`, remove it and each directory above it that is now empty, up to the agents directory pull
- * made: one the member made, a link, and one holding anything else stay. Whatever deletes a delivered copy
- * (`removeDelivered`) goes through here, so a pull, `teamai remove` and the fast path's cleanups all leave none (#2571).
+ * After an agent's copy left `dir`, remove it and each directory above it that is now empty, up to the agents
+ * directory pull made: one the member made, a link, and one holding anything else stay. Only an agent's own removal
+ * (`removeDelivered` with `agent`) comes here, so a pull, `teamai remove` and the fast path's cleanups all leave no
+ * agents directory behind (#2571). A rule's or skill's copy does not: a custom `toolPaths` can put those under the
+ * agents directory (e.g. `agents: .claude`, `rules: .claude/rules`), and removing one there must leave its directory.
  */
 async function removeEmptiedAgentDirs(ledger: DeliveryLedger, dir: string): Promise<void> {
   for (let at = path.resolve(dir); madeDir(ledger.createdAgentDirs, at); at = path.dirname(at)) {
