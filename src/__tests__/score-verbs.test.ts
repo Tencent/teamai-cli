@@ -25,7 +25,7 @@ import { ScoreVerbs, scoreVerbCommand, type EvidenceOptions, type PlanOptions, t
 import { labelVersion } from '../scorers/label.js';
 import { LabelStore } from '../scorers/label-store.js';
 import { log, setStderrOnly } from '@teamai/shared/log';
-import { Marks, type MarkKey } from '../scorers/marks.js';
+import { MARK_WINDOW_MS, Marks, type MarkKey } from '../scorers/marks.js';
 import { markFacts } from '../scorers/score-plan.js';
 import { PassScoring } from '../scorers/pass-scoring.js';
 import { RunScorers } from '../scorers/run-scorers.js';
@@ -1151,6 +1151,7 @@ interface Walk {
   tip?: string;
   /** The ci step's `--wait`; 2h, as shipped, by default. */
   wait?: string;
+  now?: string;
   /** What happens on this machine once a step reported, by step path. */
   after?: Record<string, (answers: ReadonlyMap<string, ScoreVerbAnswer>) => Promise<void>>;
 }
@@ -1159,7 +1160,7 @@ interface Walk {
  * Drives a teamai-score run of `subject` to its end, each step by its verb, and returns what each verb answered by step
  * path, and what the engine answered when the run ended.
  */
-async function walk(config: LocalConfig, subject: string, { judge, confinedRecorded = true, inputs = {}, startedBy = 'cli', fake = {}, tip, wait = '2h', after = {} }: Walk = {}): Promise<{ runId: string; answers: Map<string, ScoreVerbAnswer>; ended: WorkflowEnvelope }> {
+async function walk(config: LocalConfig, subject: string, { judge, confinedRecorded = true, inputs = {}, startedBy = 'cli', fake = {}, tip, wait = '2h', now = NOW, after = {} }: Walk = {}): Promise<{ runId: string; answers: Map<string, ScoreVerbAnswer>; ended: WorkflowEnvelope }> {
   const run = await scoreRun(config, { subject, ...inputs }, startedBy);
   const answers = new Map<string, ScoreVerbAnswer>();
   const items = (index: string) => {
@@ -1173,7 +1174,7 @@ async function walk(config: LocalConfig, subject: string, { judge, confinedRecor
     const next = data(leased);
     if (next.done) return { runId: run.runId, answers, ended: leased };
     const lease = LeaseSchema.parse(next.lease);
-    const taken = { ctx: { env: attemptEnv(config, run.runId, lease.attempt, 'unattended'), current: config, now: NOW }, attempt: lease.attempt, revision: lease.revision };
+    const taken = { ctx: { env: attemptEnv(config, run.runId, lease.attempt, 'unattended'), current: config, now }, attempt: lease.attempt, revision: lease.revision };
     const [, index = '0', id = lease.step] = /^score\[(\d+)\]\.(.+)$/u.exec(lease.step) ?? [];
     const { item, dir } = items(index);
     const judged = answers.get(`score[${index}].judge`);
@@ -1257,12 +1258,13 @@ steps:
     if (run === 'missing' || run === 'corrupt') throw new Error(run);
     const copy = await stageEvidence(config, run, { runId, step: 'change', pass: 1 }, { checkout: config.projectRoot ?? '', untrustedEnv: process.env });
     mocks.ci.mockResolvedValue({ kind: 'read', status: 'pending' });
-    await walk(config, `run:${runId}:change:1`);
+    await walk(config, `run:${runId}:change:1`, { now: run.updatedAt });
     const lapsed = (now: string) => ScoreVerbs.subjects({ lapsed: true }, { env: {}, current: config, now });
+    const expiresAt = new Date(Date.parse(run.updatedAt) + MARK_WINDOW_MS).toISOString();
 
-    expect(await lapsed(NOW)).toEqual({ ok: true, output: { list: [] } });
+    expect(await lapsed(run.updatedAt)).toEqual({ ok: true, output: { list: [] } });
     expect(fs.existsSync(copy ?? '')).toBe(true);
-    expect(await lapsed('2027-01-01T00:00:00.000Z')).toEqual({ ok: true, output: { list: [] } });
+    expect(await lapsed(expiresAt)).toEqual({ ok: true, output: { list: [] } });
     expect(fs.existsSync(copy ?? '')).toBe(false);
   });
 
@@ -1273,10 +1275,11 @@ steps:
     if (run === 'missing' || run === 'corrupt') throw new Error(run);
     const copy = await stageEvidence(config, run, { runId, step: 'change', pass: 1 }, { checkout: config.projectRoot ?? '', untrustedEnv: process.env });
     const lapsed = (now: string) => ScoreVerbs.subjects({ lapsed: true }, { env: {}, current: config, now });
+    const expiresAt = new Date(Date.parse(run.updatedAt) + MARK_WINDOW_MS).toISOString();
 
-    await lapsed(NOW);
+    await lapsed(run.updatedAt);
     expect(fs.existsSync(copy ?? '')).toBe(true);
-    await lapsed('2027-01-01T00:00:00.000Z');
+    await lapsed(expiresAt);
     expect(fs.existsSync(copy ?? '')).toBe(false);
   });
 
