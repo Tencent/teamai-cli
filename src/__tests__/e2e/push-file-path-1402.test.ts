@@ -101,12 +101,12 @@ function base(): { root: string; env: NodeJS.ProcessEnv; gh: FakeGh } {
 }
 
 /** A member of a team whose repo has the suite benchmarks/frontend and `team`, in a project workspace, after pull. */
-function teamMember(team: Record<string, string> = {}): Member {
+function teamMember(team: Record<string, string> = {}, suiteMarker = 'suite.yaml'): Member {
   const { root, env, gh } = base();
   const origin = path.join(root, 'team.git');
   seeded(root, 'team', {
     'teamai.yaml': `team: acme\nrepo: ${TEAM_URL}\nprovider: github\nusageReport: false\n`,
-    'benchmarks/frontend/suite.yaml': SUITE,
+    [`benchmarks/frontend/${suiteMarker}`]: SUITE,
     'benchmarks/frontend/tasks/old-bug.yaml': TASK,
     'skills/deploy/SKILL.md': '---\nname: deploy\ndescription: Deploy the app.\n---\nRun the deploy.\n',
     ...team,
@@ -181,8 +181,8 @@ function proposed(member: Member, named: string[] = []): Record<string, string[]
 }
 
 describe('teamai push --file --path', () => {
-  it('proposes only that file at that path, while the team clone holds other edits', async () => {
-    const member = teamMember();
+  it.each(['suite.yaml', 'SUITE.yaml'])('proposes only that file under %s, while the team clone holds other edits', async (suiteMarker) => {
+    const member = teamMember({}, suiteMarker);
     fs.appendFileSync(path.join(member.teamClone, 'teamai.yaml'), 'reviewers: [lead]\n');
     fs.appendFileSync(path.join(member.teamClone, 'skills', 'deploy', 'SKILL.md'), 'Then tell the channel.\n');
     const file = localFile(member, 'pod-startup.yaml', TASK);
