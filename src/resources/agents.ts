@@ -614,7 +614,7 @@ export class AgentsHandler extends ResourceHandler {
 
         // Validation normalizes known fields, but unrelated canonical fields
         // must survive edits from a tool that cannot represent them.
-        canonicalSpec = { ...ParsedFieldsSchema.parse(parseYaml(raw!)), ...parsed.spec };
+        canonicalSpec = canonicalAgentSpec(raw!, parsed.spec);
         // Compare like with like: native files against the rendering pull
         // writes, aliases resolved. Unchanged/untargeted copies must not join a merge.
         let unresolved: string | undefined;
@@ -1020,11 +1020,14 @@ export class AgentsHandler extends ResourceHandler {
       }
     }
 
-    for (const { tool, dest, render, origin, sidecar } of renders) {
+    const recordedModels = ledger?.agentModels[item.name];
+    const judge = ledger ? await this.teamVersionJudge(item, teamConfig, localConfig, aliases, recordedModels && { ...recordedModels }) : undefined;
+
+    for (const { tool, format, dest, render, origin, sidecar } of renders) {
       const destDir = path.dirname(dest);
 
       try {
-        if (ledger && await keepsEditedCopy(ledger, item, { tool, dest, content: render.content, origin })) {
+        if (ledger && await keepsEditedCopy(ledger, item, { tool, dest, content: render.content, origin, holdsTeamVersion: judge?.({ tool, format }, dest) })) {
           ledger.toolsMissingAgents.add(tool);
           continue;
         }
@@ -1290,10 +1293,11 @@ export class AgentsHandler extends ResourceHandler {
     for (const item of items) {
       if (isLegacyAgent(item)) continue;
       const copies: RedeployedCopy[] = [];
+      const judge = await this.teamVersionJudge(item, teamConfig, localConfig, aliases, ledger.agentModels[item.name]);
 
-      for (const { tool, dest, render, origin } of await this.resolveRenders(teamConfig, localConfig, item, aliases)) {
+      for (const { tool, format, dest, render, origin } of await this.resolveRenders(teamConfig, localConfig, item, aliases)) {
         if (!render.model) continue;
-        const target = { tool, dest, content: render.content, origin };
+        const target = { tool, dest, content: render.content, origin, holdsTeamVersion: judge?.({ tool, format }, dest) };
         const recorded = ledger.agentModels[item.name]?.[tool];
 
         const reason = !await pathExists(dest) ? 'missing'
@@ -1631,8 +1635,12 @@ export class AgentsHandler extends ResourceHandler {
     localConfig: LocalConfig,
     item: ResourceItem,
   ): Promise<DeliveryTarget[]> {
-    return (await this.resolveRenders(teamConfig, localConfig, item))
-      .map(({ tool, dest, render, origin }) => ({ tool, dest, content: render.content, origin }));
+    const { recordedAgentModels } = await import('../pull.js');
+    const aliases = await loadModelAliases(localConfig);
+    const judge = await this.teamVersionJudge(item, teamConfig, localConfig, aliases, (await recordedAgentModels(localConfig))[item.name]);
+
+    return (await this.resolveRenders(teamConfig, localConfig, item, aliases))
+      .map(({ tool, format, dest, render, origin }) => ({ tool, dest, content: render.content, origin, holdsTeamVersion: judge?.({ tool, format }, dest) }));
   }
 
   /**
@@ -1647,9 +1655,40 @@ export class AgentsHandler extends ResourceHandler {
   ): Promise<DeliveryTarget[]> {
     const { recordedAgentModels } = await import('../pull.js');
     const records = await recordedAgentModels(localConfig);
+    const aliases = await loadModelAliases(localConfig);
+    const judge = await this.teamVersionJudge(item, teamConfig, localConfig, aliases, records[item.name]);
 
-    return (await this.resolveRenders(teamConfig, localConfig, item, undefined, records[item.name]))
-      .map(({ tool, dest, render, origin }) => ({ tool, dest, content: render.content, origin }));
+    return (await this.resolveRenders(teamConfig, localConfig, item, aliases, records[item.name]))
+      .map(({ tool, format, dest, render, origin }) => ({ tool, dest, content: render.content, origin, holdsTeamVersion: judge?.({ tool, format }, dest) }));
+  }
+
+  /**
+   * How each rendered copy of `item` is asked whether it holds the team
+   * version (#2538), read as `scanLocalForPush` reads it: against the same
+   * canonical spec, aliases, delivery place and models the last pull
+   * recorded. Undefined for a legacy or folder agent, or a spec that does
+   * not parse: their copies are judged by their bytes alone.
+   */
+  private async teamVersionJudge(
+    item: ResourceItem,
+    teamConfig: TeamaiConfig,
+    localConfig: LocalConfig,
+    aliases: ModelAliases,
+    recorded: Readonly<Record<string, RecordedAgentModel>> | undefined,
+  ): Promise<((target: AgentTool, dest: string) => (copy: string) => boolean) | undefined> {
+    if (isLegacyAgent(item) || AgentFolders.isFolder(item)) return undefined;
+    const raw = await readFileSafe(item.sourcePath);
+
+    if (raw === null) return undefined;
+    const parsed = parseAgentYaml(raw, `${item.name}.yaml`);
+
+    if (!parsed.ok) return undefined;
+    const canonical = canonicalAgentSpec(raw, parsed.spec);
+    const place = deliveryPlaceOf(teamConfig, localConfig);
+
+    return (target, dest) => (copy) => copyHoldsSpec(canonical, target, dest, copy, {
+      aliases, place, recorded, files: new Map([[target.tool, dest]]), relPath: item.relativePath,
+    });
   }
 
   /**
@@ -2208,7 +2247,7 @@ function copyRootField(target: AgentSpec, source: AgentSpec, field: (typeof ROOT
 }
 
 /** What push needs to tell a deployed alias model from a member's edit. */
-interface PushModelContext {
+export interface PushModelContext {
   aliases: ModelAliases;
   /** Where the copies were pulled to: the scope, which Trae's render depends on, and the team's tool paths. */
   place: DeliveryPlace;
@@ -2396,6 +2435,29 @@ function mergeCanonicalEdits(
   }
 
   return { merge: { ok: true, spec: merged }, drift };
+}
+
+/** A canonical agent YAML as push compares it: validated fields, and every other field it carries. */
+function canonicalAgentSpec(raw: string, spec: AgentSpec): AgentSpec {
+  return { ...ParsedFieldsSchema.parse(parseYaml(raw)), ...spec };
+}
+
+/**
+ * Whether `content`, a copy of the agent at `file` in `target`'s format, says
+ * what `canonical` says (#2538): its edits, merged onto `canonical` exactly as
+ * `scanLocalForPush` merges them, change nothing. Stricter than push's
+ * "unchanged", which compares the spec alone: model drift counts as a
+ * difference too, because pull acts on this by writing over the copy, which
+ * cannot be undone, while push only reports drift. A copy that does not parse
+ * as an agent never holds the team version.
+ */
+export function copyHoldsSpec(canonical: AgentSpec, target: AgentTool, file: string, content: string, context: PushModelContext): boolean {
+  const edited = reverseByTool(target.format, file, content);
+
+  if (!edited.ok) return false;
+  const { merge, drift } = mergeCanonicalEdits(canonical, [{ ...target, spec: edited.spec }], context);
+
+  return merge.ok && drift.length === 0 && isDeepStrictEqual(canonical, merge.spec);
 }
 
 /**

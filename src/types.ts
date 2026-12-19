@@ -1641,6 +1641,13 @@ export interface DeliveryTarget {
    * offers no proof, and such a file is written over as before.
    */
   origin?: CopyOrigin;
+  /**
+   * For a rendered agent: whether a copy the member changed since teamai
+   * delivered it already says what the team version says, as push reads it
+   * (#2538). Pull then writes over it rather than keeping it. Asked only of
+   * a recorded copy that is neither what teamai wrote nor what it writes now.
+   */
+  holdsTeamVersion?: (copy: string) => boolean;
 }
 
 /**
