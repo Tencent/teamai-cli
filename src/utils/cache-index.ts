@@ -7,6 +7,7 @@ import { errnoCode } from './fs.js';
 import { getUserHome } from '@teamai/shared/home';
 import { log } from '@teamai/shared/log';
 import { readRegularFile } from '@teamai/shared/regular-file';
+import { assertSafeRepoCachePath } from './repo-cache.js';
 
 // ─── Constants ───────────────────────────────────────────
 
@@ -341,17 +342,16 @@ export async function gcCache(opts?: GcOptions): Promise<GcResult> {
         if (isStale) {
             const absPath = keyToAbsPath(entry.key);
 
-            if (!dryRun) {
-                try {
-                    await fs.remove(absPath);
-                    removed.push({ key: entry.key, size_bytes: entry.size_bytes, reason: 'stale' });
-                } catch (err) {
-                    log.debug(`[gc] Failed to delete ${entry.key}, skipping: ${String(err)}`);
-                    skipped.push({ key: entry.key, reason: `failed to delete: ${String(err)}` });
-                    remaining.push(entry);
-                }
-            } else {
+            try {
+                assertSafeRepoCachePath(absPath);
+
+                if (!dryRun) await fs.remove(absPath);
+
                 removed.push({ key: entry.key, size_bytes: entry.size_bytes, reason: 'stale' });
+            } catch (err) {
+                log.debug(`[gc] Failed to delete ${entry.key}, skipping: ${String(err)}`);
+                skipped.push({ key: entry.key, reason: `failed to delete: ${String(err)}` });
+                remaining.push(entry);
             }
         } else {
             remaining.push(entry);
@@ -376,19 +376,17 @@ export async function gcCache(opts?: GcOptions): Promise<GcResult> {
 
             const absPath = keyToAbsPath(entry.key);
 
-            if (!dryRun) {
-                try {
-                    await fs.remove(absPath);
-                    removed.push({ key: entry.key, size_bytes: entry.size_bytes, reason: 'over-cap' });
-                    currentTotal -= entry.size_bytes;
-                } catch (err) {
-                    log.debug(`[gc] Failed to delete ${entry.key}, skipping: ${String(err)}`);
-                    skipped.push({ key: entry.key, reason: `failed to delete: ${String(err)}` });
-                    toKeep.push(entry);
-                }
-            } else {
+            try {
+                assertSafeRepoCachePath(absPath);
+
+                if (!dryRun) await fs.remove(absPath);
+
                 removed.push({ key: entry.key, size_bytes: entry.size_bytes, reason: 'over-cap' });
                 currentTotal -= entry.size_bytes;
+            } catch (err) {
+                log.debug(`[gc] Failed to delete ${entry.key}, skipping: ${String(err)}`);
+                skipped.push({ key: entry.key, reason: `failed to delete: ${String(err)}` });
+                toKeep.push(entry);
             }
         }
 

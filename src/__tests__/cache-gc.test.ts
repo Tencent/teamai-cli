@@ -200,6 +200,65 @@ describe('cache-gc', () => {
         }
     });
 
+    it.each([false, true].flatMap((dryRun) => ['stale', 'over-cap'].flatMap((reason) =>
+        ['.', '..', '../outside'].map((key) => ({ dryRun, reason, key })),
+    )))('keeps an unsafe $key path during $reason cleanup (dry run: $dryRun)', async ({ dryRun, reason, key }) => {
+        const cacheRoot = path.join(tmpDir, 'cache');
+        process.env.TEAMAI_CACHE_DIR = cacheRoot;
+        const target = path.resolve(cacheRoot, key);
+        expect([tmpDir, cacheRoot, path.join(tmpDir, 'outside')]).toContain(target);
+        await fs.ensureDir(target);
+        const marker = path.join(target, 'keep.txt');
+        await fs.writeFile(marker, 'keep this data');
+        const entry = { key, size_bytes: 64, last_used: daysAgo(reason === 'stale' ? 60 : 0) };
+        await saveCacheIndex({ version: 1, updated_at: new Date().toISOString(), entries: [entry] });
+
+        const result = await gcCache({ dryRun, maxBytes: reason === 'stale' ? 1000 : 1 });
+
+        expect(result.removed).toEqual([]);
+        expect(result.skipped).toEqual([expect.objectContaining({ key })]);
+        expect(await fs.readFile(marker, 'utf8')).toBe('keep this data');
+        expect((await loadCacheIndex()).entries).toEqual([entry]);
+    });
+
+    it.each([false, true].flatMap((dryRun) => ['stale', 'over-cap'].map((reason) => ({ dryRun, reason }))))(
+        'keeps a repository reached through an escaping link during $reason cleanup (dry run: $dryRun)',
+        async ({ dryRun, reason }) => {
+            const cacheRoot = path.join(tmpDir, 'cache');
+            const outside = path.join(tmpDir, 'outside');
+            await fs.ensureDir(cacheRoot);
+            await fs.ensureDir(path.join(outside, 'repo'));
+            await fs.symlink(outside, path.join(cacheRoot, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+            process.env.TEAMAI_CACHE_DIR = cacheRoot;
+            const marker = path.join(outside, 'repo', 'keep.txt');
+            await fs.writeFile(marker, 'keep this data');
+            const key = 'linked/repo';
+            await saveCacheIndex({ version: 1, updated_at: new Date().toISOString(), entries: [
+                { key, size_bytes: 64, last_used: daysAgo(reason === 'stale' ? 60 : 0) },
+            ] });
+
+            const result = await gcCache({ dryRun, maxBytes: reason === 'stale' ? 1000 : 1 });
+
+            expect(result.removed).toEqual([]);
+            expect(result.skipped).toEqual([expect.objectContaining({ key })]);
+            expect(await fs.readFile(marker, 'utf8')).toBe('keep this data');
+        },
+    );
+
+    it.each([false, true])('cleans a valid nested-group cache entry (dry run: %s)', async (dryRun) => {
+        const key = 'gitlab/team/subgroup/repo';
+        const directory = await makeRepoDir(tmpDir, key, 64);
+        await saveCacheIndex({ version: 1, updated_at: new Date().toISOString(), entries: [
+            { key, size_bytes: 64, last_used: daysAgo(60) },
+        ] });
+
+        const result = await gcCache({ dryRun });
+
+        expect(result.removed).toEqual([{ key, size_bytes: 64, reason: 'stale' }]);
+        expect(result.skipped).toEqual([]);
+        expect(await fs.pathExists(directory)).toBe(dryRun);
+    });
+
     describe('verbose output', () => {
         const CJK = /[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]/;
         let lines: string[];
