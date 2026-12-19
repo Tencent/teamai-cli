@@ -956,6 +956,28 @@ scope: 'user',
     expect(await fse.pathExists(path.join(localRulesDir, 'python'))).toBe(false);
   });
 
+  // The record says teamai wrote a rule there, not that it made the directory: one the member made before the first pull stays.
+  it.each([
+    ['removes the rules directory teamai made', false, false, null],
+    ['keeps an empty one the member made before the first pull', true, false, []],
+    ['keeps one teamai made that holds the member\'s rule', false, true, ['mine.md']],
+  ])('%s once the team deletes the last rule delivered there', async (_name, memberMade, membersRule, left) => {
+    const localRulesDir = path.join(homeDir, '.claude/rules');
+    const teamRule = path.join(localConfig.repo.localPath, 'rules', 'nice.md');
+
+    if (!memberMade) await fse.remove(localRulesDir);
+    await fse.writeFile(teamRule, 'nice');
+    const first = openLedger({});
+    await handler.pullAllRules(teamConfig, localConfig, [{ name: 'nice', type: 'rules', sourcePath: teamRule, relativePath: 'rules/nice.md', status: 'new' }], [], first);
+    await fse.remove(teamRule);
+
+    if (membersRule) await fse.writeFile(path.join(localRulesDir, 'mine.md'), '# Mine\n');
+
+    await handler.pullAllRules(teamConfig, localConfig, [], [], openLedger(first.hashes, undefined, {}, first.createdRuleDirs));
+
+    expect(await fse.pathExists(localRulesDir) ? await fse.readdir(localRulesDir) : null).toEqual(left);
+  });
+
   it('should clean stale files across multiple tool directories', async () => {
     // Add a second tool
     await fse.ensureDir(path.join(homeDir, '.claude-internal', 'rules'));
