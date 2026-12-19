@@ -115,6 +115,15 @@ function detectProviderForHost(host: string): string {
     return detectProvider(`https://${host}/`);
 }
 
+/** The regex a `--include-pattern` or `--exclude-pattern` holds, or the error that names the flag. */
+function compilePattern(flag: string, pattern: string): RegExp {
+    try {
+        return new RegExp(pattern);
+    } catch (e) {
+        throw new Error(`${flag} is not a valid regular expression: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+    }
+}
+
 /**
  * 过滤仓库列表。
  */
@@ -133,12 +142,12 @@ function filterRepos(
     }
 
     if (opts.includePattern) {
-        const re = new RegExp(opts.includePattern);
+        const re = compilePattern('--include-pattern', opts.includePattern);
         result = result.filter((r) => re.test(r.fullName));
     }
 
     if (opts.excludePattern) {
-        const re = new RegExp(opts.excludePattern);
+        const re = compilePattern('--exclude-pattern', opts.excludePattern);
         result = result.filter((r) => !re.test(r.fullName));
     }
 
@@ -158,6 +167,12 @@ export async function importFromOrg(opts: ImportFromOrgOptions): Promise<void> {
     const cwd = process.cwd();
     const maxRepos = opts.maxRepos ?? 200;
     const excludeArchived = opts.excludeArchived ?? true;
+
+    // Compile before the org list is fetched: a typo would otherwise cost the
+    // round trip and fail with an error that does not name the flag.
+    if (opts.includePattern !== undefined) compilePattern('--include-pattern', opts.includePattern);
+
+    if (opts.excludePattern !== undefined) compilePattern('--exclude-pattern', opts.excludePattern);
 
     // 1. 解析 org → provider + orgPath
     const { providerName, orgPath } = parseOrgInput(opts.org);
