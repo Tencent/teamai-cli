@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Evidence } from './definition.js';
-import { JsonValueSchema, type JsonValue } from '@teamai/shared/json';
+import { JsonValueSchema, parseJson, type JsonValue } from '@teamai/shared/json';
 import type { TokenUsage } from './stdout.js';
 
 /** What a tool run confined can do beyond answering: nothing, read its directory, or whatever its tool allows. */
@@ -231,9 +231,24 @@ const ClaudeResult = z.object({
   usage: z.object({ input_tokens: z.number().optional(), output_tokens: z.number().optional(), cache_read_input_tokens: z.number().optional() }).partial().optional(),
 });
 
+/** CodeBuddy 2.191.3 prints a multiline event array for `--output-format json`. */
+function resultRecords(stdout: string): JsonValue[] {
+  if (stdout.trimStart().startsWith('[')) {
+    try {
+      const records = parseJson(stdout);
+
+      if (Array.isArray(records)) return records;
+    } catch {
+      // A diagnostic such as [warn] can also precede line-delimited records.
+    }
+  }
+
+  return jsonLines(stdout);
+}
+
 /** Claude's `--output-format json` result record, which CodeBuddy prints too. */
 export function readClaudeResult({ stdout }: CallOutput): CallReading {
-  const record = jsonLines(stdout).flatMap((line) => {
+  const record = resultRecords(stdout).flatMap((line) => {
     const parsed = ClaudeResult.safeParse(line);
 
     return parsed.success ? [parsed.data] : [];

@@ -4,6 +4,7 @@ import { BUILT_IN_TOOLS } from '@teamai/tool-definitions';
 import { callLaunch, runHeadless, type HeadlessStarter } from './call-launch.js';
 
 const claude = { name: 'claude', family: 'claude', call: BUILT_IN_TOOLS.claude.launch.claude.call, executable: '/usr/bin/claude' } as const;
+const codebuddy = { name: 'codebuddy', family: 'codebuddy', call: BUILT_IN_TOOLS.codebuddy.launch.codebuddy.call, executable: '/usr/bin/codebuddy' } as const;
 const codex = { name: 'codex', family: 'codex', call: BUILT_IN_TOOLS.codex.launch.codex.call, executable: '/usr/bin/codex' } as const;
 const opencode = { name: 'opencode', family: 'opencode', call: BUILT_IN_TOOLS.opencode.launch.opencode.call, executable: '/usr/bin/opencode' } as const;
 
@@ -89,6 +90,20 @@ describe('callLaunch', () => {
     expect(argv).toEqual(['-p', '--output-format', 'json']);
     expect(given).toBe('Review it.');
     expect(end).toEqual({ kind: 'answered', text: 'Looks good.', session: 's-1', tokens: { input: 12, output: 3 } });
+  });
+
+  it.each([
+    { code: 0, result: 'Looks good.', expected: { kind: 'answered', text: 'Looks good.', session: 's-1', tokens: { input: 36, output: 8, cachedInput: 16 } } },
+    { code: 1, result: 'Authentication failed.', expected: { kind: 'failed', code: 'call_failed', message: 'AI call failed (tool: codebuddy): Authentication failed.' } },
+  ])('reads the result from CodeBuddy\'s multiline event array on exit $code', async ({ code, result, expected }) => {
+    const stdout = JSON.stringify([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Review it.' }] },
+      { type: 'result', subtype: 'success', is_error: code !== 0, result, session_id: 's-1', usage: { input_tokens: 36, output_tokens: 8, cache_read_input_tokens: 16 } },
+    ], null, 2);
+
+    const end = await callLaunch({ tool: codebuddy, prompt: 'Review it.', timeoutMs: 10_000, host, start: () => fakeProcess(stdout, code) });
+
+    expect(end).toEqual(expected);
   });
 
   it('reads Codex\'s answer from the last-message file its argv names', async () => {
