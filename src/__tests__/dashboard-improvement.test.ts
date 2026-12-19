@@ -56,6 +56,33 @@ describe('the Improvement Center payload', () => {
     expect(data.daily.find((d) => d.date === '2026-10-20')).toMatchObject({ ended: 3, prompts: 6, costMicros: 500_000, members: 2 });
   });
 
+  it('keeps each run mode\'s daily series apart (#2356)', async () => {
+    writeStats('ana', {
+      daily: { '2026-10-22': { sessionsEnded: 3, sessionsSucceeded: 2, sessionsCorrected: 1, promptTurns: 9, costMicros: 1_500_000 } },
+      attended: { daily: { '2026-10-22': { sessionsEnded: 3, sessionsSucceeded: 2, sessionsCorrected: 1, promptTurns: 9, costMicros: 1_500_000 } } },
+    });
+    writeStats('bo', {
+      attended: { daily: { '2026-10-20': { sessionsEnded: 1, sessionsSucceeded: 1, promptTurns: 2 } } },
+      unattended: { daily: { '2026-10-22': { sessionsEnded: 4, sessionsSucceeded: 1, sessionsCorrected: 3, promptTurns: 6 } } },
+    });
+
+    const data = await buildImprovement(paths(), noMaintenance, 0);
+
+    expect(data.dailyByMode.attended.find((d) => d.date === '2026-10-22')).toMatchObject({ ended: 3, succeeded: 2, corrected: 1, prompts: 9, costMicros: 1_500_000 });
+    expect(data.dailyByMode.attended.find((d) => d.date === '2026-10-20')).toMatchObject({ ended: 1, succeeded: 1, prompts: 2 });
+    expect(data.dailyByMode.unattended.find((d) => d.date === '2026-10-22')).toMatchObject({ ended: 4, succeeded: 1, corrected: 3, prompts: 6, costMicros: 0 });
+    expect(data.dailyByMode.unattended.find((d) => d.date === '2026-10-20')).toMatchObject({ ended: 0, succeeded: 0 });
+  });
+
+  it('reads a run-mode daily of the wrong type as absent, never as a crash', async () => {
+    writeStats('ana', { attended: { daily: 'nope' }, unattended: { daily: { sessionsEnded: 9 } } });
+
+    const data = await buildImprovement(paths(), noMaintenance, 0);
+
+    expect(data.dailyByMode.attended.every((d) => d.ended === 0)).toBe(true);
+    expect(data.dailyByMode.unattended.every((d) => d.ended === 0)).toBe(true);
+  });
+
   it('adds up friction across members without naming anyone', async () => {
     writeStats('ana', { interventions: { sessions: 10, interrupt: 2, toolReject: 1, correction: 3 } });
     writeStats('bo', { interventions: { sessions: 5, interrupt: 1, toolReject: 0, correction: 0 } });

@@ -7,11 +7,12 @@ import { requireInit, detectProjectConfig } from './config.js';
 import { calculateTeamHealth } from './skill-health.js';
 import { createGit } from './utils/git.js';
 import type { RunModeSplit, UserStats, UserModeStats, UserOutcomeStats } from './types.js';
+import { RUN_MODES, type RunMode } from './launch-context.js';
 import type { TokenUsage } from '@teamai/tool-core/tokens';
 import { OUTCOME_MODES, OUTCOME_ROWS, addOutcomeStats } from './outcomes.js';
 import { parseUserStats } from './types.js';
 import { totalTokens } from '@teamai/tool-core/tokens';
-import { mergeDailyStats, summarizeTrendWindow, type TrendPeriod } from './session-trends.js';
+import { mergeDailyStats, summarizeTrendWindow, type TrendWindow } from './session-trends.js';
 
 interface SkillChange {
   name: string;
@@ -448,12 +449,38 @@ export function summarizeConversation(teamStats: UserStats[]): ConversationSumma
   return { totalPrompts, tokens, totalTokens: totalTokens(tokens), ranked };
 }
 
-export function summarizeTeamTrends(teamStats: UserStats[], now = new Date()): ReturnType<typeof summarizeTrendWindow> | null {
+/** The team's trends over every published day, and each run mode's own where it published one (#2356). */
+export interface TeamTrends extends TrendWindow {
+  modes: Partial<Record<RunMode, TrendWindow>>;
+}
+
+const TREND_MODE_LABELS: Record<RunMode, string> = { attended: 'Attended', unattended: 'Unattended' };
+
+export function summarizeTeamTrends(teamStats: UserStats[], now = new Date()): TeamTrends | null {
   let daily: NonNullable<UserStats['daily']> = {};
+  const modeDaily: Partial<Record<RunMode, NonNullable<UserStats['daily']>>> = {};
 
-  for (const user of teamStats) daily = mergeDailyStats(daily, user.daily ?? {});
+  for (const user of teamStats) {
+    daily = mergeDailyStats(daily, user.daily ?? {});
 
-  return Object.keys(daily).length > 0 ? summarizeTrendWindow(daily, now) : null;
+    for (const mode of RUN_MODES) {
+      const own = user[mode]?.daily;
+
+      if (own) modeDaily[mode] = mergeDailyStats(modeDaily[mode] ?? {}, own);
+    }
+  }
+
+  if (Object.keys(daily).length === 0) return null;
+
+  const modes: Partial<Record<RunMode, TrendWindow>> = {};
+
+  for (const mode of RUN_MODES) {
+    const own = modeDaily[mode];
+
+    if (own && Object.keys(own).length > 0) modes[mode] = summarizeTrendWindow(own, now);
+  }
+
+  return { ...summarizeTrendWindow(daily, now), modes };
 }
 
 function formatPercent(value: number | null): string {
@@ -476,10 +503,10 @@ function comparison(current: string, previous: string): string {
   return `${previous} → ${current}`;
 }
 
-export function formatTrendLines(periods: { current: TrendPeriod; previous: TrendPeriod }): string[] {
-  const { current, previous } = periods;
+export function formatTrendLines(trends: TeamTrends): string[] {
+  const { current, previous } = trends;
 
-  return [
+  const lines = [
     `  Session success: ${comparison(formatPercent(current.successRate), formatPercent(previous.successRate))} · ${current.sessionsEnded} ended`,
     `  Avg prompts/session: ${comparison(formatAverage(current.avgPrompts), formatAverage(previous.avgPrompts))}`,
     `  Avg active duration: ${comparison(formatDuration(current.avgDurationMs), formatDuration(previous.avgDurationMs))}`,
@@ -487,6 +514,15 @@ export function formatTrendLines(periods: { current: TrendPeriod; previous: Tren
     `  Cache read share: ${comparison(formatPercent(current.cacheReadShare), formatPercent(previous.cacheReadShare))}`,
     `  Correction rate: ${comparison(formatPercent(current.correctionRate), formatPercent(previous.correctionRate))}`,
   ];
+
+  for (const mode of RUN_MODES) {
+    const own = trends.modes[mode];
+
+    if (!own || own.current.sessionsEnded + own.previous.sessionsEnded === 0) continue;
+    lines.push(`  ${TREND_MODE_LABELS[mode]}: ended ${comparison(String(own.current.sessionsEnded), String(own.previous.sessionsEnded))} · success ${comparison(formatPercent(own.current.successRate), formatPercent(own.previous.successRate))} · correction ${comparison(formatPercent(own.current.correctionRate), formatPercent(own.previous.correctionRate))}`);
+  }
+
+  return lines;
 }
 
 /**
