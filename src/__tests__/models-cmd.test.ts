@@ -129,6 +129,18 @@ describe('models commands', () => {
     expect((await loadLocalProfiles()).profiles[0]).toEqual({ ...profile, name: 'Renamed' });
     await modelsConfigure('local:mine', { baseUrl: 'https://other.example.test' });
     expect((await loadLocalProfiles()).profiles[0]).toEqual({ ...profile, name: 'Renamed', base_url: 'https://other.example.test' });
+
+    await modelsAdd('mixed', {
+      name: 'Mixed', protocol: 'anthropic', baseUrl: 'https://gateway.example.test',
+      model: 'first,second', fromEnv: 'MY_MODEL_KEY',
+    });
+    await modelsConfigure('local:mixed', { protocol: 'anthropic,openai-responses', model: 'third' });
+    await modelsConfigure('local:mixed', { protocol: 'openai-responses', model: 'first' });
+    const mixed = (await loadLocalProfiles()).profiles.find((item) => item.id === 'mixed')!;
+    expect(mixed.model_groups.filter((group) => group.protocols.includes('anthropic')).flatMap((group) => group.models)[0])
+      .toBe('first');
+    expect(mixed.model_groups.filter((group) => group.protocols.includes('openai-responses')).flatMap((group) => group.models))
+      .toContain('first');
   });
 
   it('leaves models.yaml unchanged when an edit is invalid or no key is configured', async () => {
