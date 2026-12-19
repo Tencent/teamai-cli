@@ -64,6 +64,8 @@ const PiRecordSchema = z.object({
   provider: OptionalString,
   modelId: OptionalString,
   message: PiMessageSchema.optional().catch(undefined),
+  targetId: OptionalString,
+  replacement: z.object({ content: z.union([z.string(), z.array(JsonValueSchema)]) }).nullish().catch(undefined),
 });
 
 type PiRecord = z.infer<typeof PiRecordSchema>;
@@ -137,8 +139,28 @@ function activeEntries(entries: PiRecord[]): PiRecord[] {
   };
 
   const active = follow(leaf);
+  const branch = active.length > 0 ? active : follow(last.id);
+  const edits = new Map<string, PiRecord['replacement']>();
 
-  return active.length > 0 ? active : follow(last.id);
+  // Context edits belong to the selected branch and do not change the parent chain.
+  for (const entry of branch) {
+    if (entry.type === 'context_edit' && entry.targetId && entry.replacement !== undefined) {
+      edits.set(entry.targetId, entry.replacement);
+    }
+  }
+
+  if (edits.size === 0) return branch;
+
+  return branch.flatMap((entry) => {
+    if (entry.type !== 'message' || !entry.id || !entry.message) return [entry];
+    const replacement = edits.get(entry.id);
+
+    if (replacement === undefined) return [entry];
+
+    if (replacement === null) return [];
+
+    return [{ ...entry, message: { ...entry.message, content: replacement.content } }];
+  });
 }
 
 function modelOf(entries: PiRecord[]): string | undefined {
