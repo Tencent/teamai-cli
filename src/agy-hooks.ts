@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { getDispatchCommand } from './builtin-hooks.js';
+import type { JsonObject } from '@teamai/shared/json';
+import { getDispatchCommand, POST_TOOL_USE_WILDCARD_KEY, type BuiltinHookOverride } from './builtin-hooks.js';
 import { hookAdapterDir } from './locate.js';
 import { bridgedTeamHookEvents } from './bridged-team-hooks.js';
 import { readJsonObject, writeJsonAtomic } from './utils/fs.js';
@@ -22,44 +23,50 @@ function dispatchCommand(event: string): string {
 /** The time the built-in pass gets, and every event at least. */
 const BUILTIN_TIMEOUT = 60;
 
-/**
- * teamai's named hook: the built-in events, and PreToolUse only when a team
- * or agent hook needs it, since it runs before every tool call. Each event
- * waits as long as the slowest team hook on it (`team`: Claude event to
- * seconds), as each entry also runs the team's hooks.
- */
-function teamaiHook(team: ReadonlyMap<string, number>): AgyNamedHook {
-  const command = (event: string, claudeEvent: string): AgyHookCommand => ({
-    type: 'command', command: dispatchCommand(event), timeout: Math.max(BUILTIN_TIMEOUT, team.get(claudeEvent) ?? 0),
-  });
+/** The built-in hook key whose dispatch each agy event runs. */
+const BUILTIN_EVENT_KEYS = {
+  SessionStart: 'Hook dispatch session-start',
+  PreInvocation: 'Hook dispatch prompt-submit',
+  PostToolUse: POST_TOOL_USE_WILDCARD_KEY,
+  Stop: 'Hook dispatch stop',
+} as const;
 
-  return {
-    SessionStart: [command('session-start', 'SessionStart')],
-    PreInvocation: [command('prompt-submit', 'UserPromptSubmit')],
-    // Left out of the file when undefined: JSON has no undefined.
-    PreToolUse: team.has('PreToolUse') ? [{ matcher: '*', hooks: [command('pre-tool-use', 'PreToolUse')] }] : undefined,
-    PostToolUse: [{ matcher: '*', hooks: [command('post-tool-use', 'PostToolUse')] }],
-    Stop: [command('stop', 'Stop')],
+/**
+ * teamai's named hook: the built-in events the team's `builtin.disabled` keeps, and
+ * PreToolUse only when a team or agent hook needs it, since it runs before every tool
+ * call. Each event waits as long as the slowest team hook on it (`team`: Claude event
+ * to seconds), as each entry also runs the team's hooks.
+ */
+function teamaiHook(team: ReadonlyMap<string, number>, override?: BuiltinHookOverride): JsonObject {
+  const disabled = new Set(override?.disabled ?? []);
+
+  const command = (event: string, claudeEvent: string, builtinKey?: string): AgyHookCommand => {
+    const builtin = builtinKey === undefined ? BUILTIN_TIMEOUT : override?.overrides?.[builtinKey]?.timeout ?? BUILTIN_TIMEOUT;
+
+    return { type: 'command', command: dispatchCommand(event), timeout: Math.max(builtin, team.get(claudeEvent) ?? 0) };
   };
+
+  const hook: JsonObject = {};
+
+  if (!disabled.has(BUILTIN_EVENT_KEYS.SessionStart)) hook.SessionStart = [command('session-start', 'SessionStart', BUILTIN_EVENT_KEYS.SessionStart)];
+
+  if (!disabled.has(BUILTIN_EVENT_KEYS.PreInvocation)) hook.PreInvocation = [command('prompt-submit', 'UserPromptSubmit', BUILTIN_EVENT_KEYS.PreInvocation)];
+
+  if (!disabled.has(BUILTIN_EVENT_KEYS.PostToolUse)) hook.PostToolUse = [{ matcher: '*', hooks: [command('post-tool-use', 'PostToolUse', BUILTIN_EVENT_KEYS.PostToolUse)] }];
+
+  if (!disabled.has(BUILTIN_EVENT_KEYS.Stop)) hook.Stop = [command('stop', 'Stop', BUILTIN_EVENT_KEYS.Stop)];
+
+  // PreToolUse has no built-in entry: it runs only while a team or agent hook needs it.
+  if (team.has('PreToolUse')) hook.PreToolUse = [{ matcher: '*', hooks: [command('pre-tool-use', 'PreToolUse')] }];
+
+  return hook;
 }
 
 /** One command agy runs for an event. */
 type AgyHookCommand = { type: 'command'; command: string; timeout: number };
 
-/** A tool event's commands and the tools they run for. */
-type AgyToolHook = { matcher: string; hooks: AgyHookCommand[] };
-
-/** teamai's named hook in hooks.json: its commands by agy event. */
-type AgyNamedHook = {
-  SessionStart: AgyHookCommand[];
-  PreInvocation: AgyHookCommand[];
-  PreToolUse: AgyToolHook[] | undefined;
-  PostToolUse: AgyToolHook[];
-  Stop: AgyHookCommand[];
-};
-
 /** Write teamai's named hook, or remove it with `removeAll`. A hooks.json that is not a JSON object is left as it is. */
-export async function reconcileAgyHooks(options: { removeAll?: boolean } = {}): Promise<void> {
+export async function reconcileAgyHooks(options: { removeAll?: boolean; builtinOverride?: BuiltinHookOverride } = {}): Promise<void> {
   const file = agyHookFile();
   const read = await readJsonObject(file);
 
@@ -70,7 +77,11 @@ export async function reconcileAgyHooks(options: { removeAll?: boolean } = {}): 
     if (!(HOOK_NAME in hooks)) return;
     delete hooks[HOOK_NAME];
   } else {
-    hooks[HOOK_NAME] = teamaiHook(await bridgedTeamHookEvents('agy'));
+    const hook = teamaiHook(await bridgedTeamHookEvents('agy'), options.builtinOverride);
+
+    // A team that disables every built-in event leaves nothing for agy to run.
+    if (Object.keys(hook).length === 0) delete hooks[HOOK_NAME];
+    else hooks[HOOK_NAME] = hook;
   }
 
   await writeJsonAtomic(file, hooks);

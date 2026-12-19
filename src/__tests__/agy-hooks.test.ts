@@ -136,6 +136,30 @@ describe('agy hooks.json', () => {
     expect(teamai.SessionStart[0].timeout).toBe(60);
   });
 
+  it('honors the team builtin.disabled list and timeout overrides (#2185)', async () => {
+    const manifest = path.join(home, '.teamai', 'managed-hooks.json');
+    vi.resetModules();
+    const { reconcileHooksToAllTools } = await import('../hooks.js');
+    await reconcileHooksToAllTools({ agy: {} }, home, [], manifest, {
+      builtinOverride: {
+        disabled: ['Hook dispatch post-tool-use wildcard', 'Hook dispatch prompt-submit'],
+        overrides: { 'Hook dispatch stop': { timeout: 20 } },
+      },
+    });
+    const teamai = JSON.parse(fs.readFileSync(file, 'utf8')).teamai;
+    expect(Object.keys(teamai).sort()).toEqual(['SessionStart', 'Stop']);
+    expect(teamai.Stop[0].timeout).toBe(20);
+  });
+
+  it('removes teamai\'s named hook when the team disables every built-in event it installs', async () => {
+    vi.resetModules();
+    const { reconcileHooksToAllTools } = await import('../hooks.js');
+    await reconcileHooksToAllTools({ agy: {} }, home, [], path.join(home, '.teamai', 'managed-hooks.json'), {
+      builtinOverride: { disabled: ['Hook dispatch session-start', 'Hook dispatch stop', 'Hook dispatch post-tool-use wildcard', 'Hook dispatch prompt-submit'] },
+    });
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).not.toHaveProperty('teamai');
+  });
+
   // A team's own `toolPaths.agy`, from before agy was built in, took Claude-format hooks in its `settings` file, and
   // agy runs a top-level "hooks" key there as one more named hook.
   it("clears the Claude-format hooks a custom toolPaths.agy left in its settings file, and keeps the member's", async () => {
