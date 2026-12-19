@@ -137,13 +137,15 @@ const codex = {
 
 describe('readTokenUsage: codex-rollout', () => {
   it('reads one request per response, on the model of its turn', async () => {
+    const first = codex.record('resp_1', codexUsage(26_858, 0, 132), codexUsage(26_858, 0, 132));
     const file = transcript([
       codex.meta(),
       codex.turn('gpt-6.1-sol'),
-      codex.record('resp_1', codexUsage(26_858, 0, 132), codexUsage(26_858, 0, 132)),
+      first,
       codex.count(codexUsage(26_858, 0, 132), codexUsage(26_858, 0, 132)),
       codex.turn('gpt-6.1-terra'),
       codex.record('resp_2', codexUsage(30_000, 26_000, 400), codexUsage(56_858, 26_000, 532)),
+      first,
     ], 'rollout.jsonl');
 
     const reading = await readTokenUsage('codex-rollout', { transcriptPath: file, sessionId: THREAD, settled: true });
