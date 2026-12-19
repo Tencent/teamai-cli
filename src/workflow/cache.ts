@@ -1177,8 +1177,19 @@ function checkReferences(
     return version === 'kept' ? kept.get(workflow)?.definition ?? null : null;
   };
 
-  // A name no team version is chosen for runs teamai's default of that name, as `loadCachedWorkflow` resolves it.
-  const runs = (workflow: string): WorkflowDefinition | null => own(workflow) ?? shipped.get(workflow)?.definition ?? null;
+  const runs = (workflow: string): WorkflowDefinition | null => {
+    const named = own(workflow);
+
+    if (named) return named;
+
+    const aliases = [...chosen.keys()].flatMap((stem) => {
+      const definition = own(stem);
+
+      return definition?.alias === workflow ? [definition] : [];
+    });
+
+    return aliases.length === 1 ? aliases[0] : aliases.length === 0 ? shipped.get(workflow)?.definition ?? null : null;
+  };
 
   // Every workflow a file runs at its version, directly or not; the file itself when it runs in a cycle.
   const reach = (stem: string): Set<string> => {
@@ -1186,9 +1197,23 @@ function checkReferences(
 
     const visit = (definition: WorkflowDefinition | null): void => {
       for (const { workflow } of definition ? workflowsRunBy(definition) : []) {
-        if (found.has(workflow)) continue;
-        found.add(workflow);
-        visit(runs(workflow));
+        const child = runs(workflow);
+
+        // Alias ownership can change when a failing version falls back.
+        const providers = own(workflow) ? [] : [...chosen.keys()].flatMap((name) => {
+          const current = own(name);
+          const previous = chosen.get(name) === 'revision' ? kept.get(name)?.definition : undefined;
+
+          return current && (current.alias === workflow || previous?.alias === workflow) ? [current] : [];
+        });
+
+        for (const target of [child, ...providers]) {
+          const name = target?.name ?? workflow;
+
+          if (found.has(name)) continue;
+          found.add(name);
+          visit(target);
+        }
       }
     };
 
@@ -1201,14 +1226,16 @@ function checkReferences(
     const seen = new Set<string>();
 
     const walk = (workflow: string, through: string[]): string[] | undefined => {
-      if (workflow === to) return [...through, workflow];
-
-      if (seen.has(workflow)) return undefined;
-      seen.add(workflow);
       const definition = runs(workflow);
+      const name = definition?.name ?? workflow;
+
+      if (name === to) return [...through, name];
+
+      if (seen.has(name)) return undefined;
+      seen.add(name);
 
       for (const { workflow: next } of definition ? workflowsRunBy(definition) : []) {
-        const cycle = walk(next, [...through, workflow]);
+        const cycle = walk(next, [...through, name]);
 
         if (cycle) return cycle;
       }
@@ -1223,7 +1250,7 @@ function checkReferences(
     const files: WorkflowFiles = { runnable: runs, cycle: (workflow) => cycleBack(workflow, stem) };
 
     if (roles) files.roles = roles;
-    files.isRunByName = [...chosen.keys()].some((other) => other !== stem && workflowsRunBy(runs(other) ?? { steps: [] }).some(({ workflow }) => workflow === stem));
+    files.isRunByName = [...chosen.keys()].some((other) => other !== stem && workflowsRunBy(runs(other) ?? { steps: [] }).some(({ workflow }) => runs(workflow)?.name === stem));
     const parsed = parseWorkflow(version.relativePath, version.content, files);
     const diagnostics = parsed.ok ? [] : parsed.diagnostics;
 
