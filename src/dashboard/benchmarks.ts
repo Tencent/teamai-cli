@@ -177,10 +177,10 @@ function commitOf(clone: string, revision: string): Promise<TeamCommit | undefin
 function diffOf(clone: string, before: string, after: string): Promise<TeamDiff | undefined> {
   const key = `${clone}\0${before}\0${after}`;
 
-  const known = diffs.get(key) ?? git(clone, ['diff', '--numstat', '--no-renames', '--relative', before, after, '--', '.', ':(exclude)benchmarks'], { timeoutMs: GIT_TIMEOUT_MS }).then(({ code, stdout }) => {
+  const known = diffs.get(key) ?? git(clone, ['diff', '--numstat', '-z', '--no-renames', '--relative', before, after, '--', '.', ':(exclude)benchmarks'], { timeoutMs: GIT_TIMEOUT_MS }).then(({ code, stdout }) => {
     if (code !== 0) return undefined;
 
-    const files = stdout.split('\n').filter(Boolean).map((line) => {
+    const files = stdout.split('\0').filter(Boolean).map((line) => {
       const [added = '-', removed = '-', ...rest] = line.split('\t');
 
       return { path: rest.join('\t'), added: Number(added) || 0, removed: Number(removed) || 0 };
