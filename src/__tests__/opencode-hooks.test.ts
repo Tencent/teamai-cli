@@ -540,7 +540,7 @@ describe('OpenCode V2 plugin: team MCP servers', () => {
   it('adds the servers of the nearest project in the form V2 reads, and none outside it', async () => {
     const project = path.join(tmp, 'proj');
     await fse.outputJson(path.join(project, '.opencode', 'teamai-mcp.json'), { mcp: {
-      local: { type: 'local', command: ['srv', '--flag'], environment: { TOKEN: 'abc' }, enabled: true },
+      local: { type: 'local', command: ['srv', '--flag'], environment: { TOKEN: 'abc' }, enabled: true, timeout: 45000 },
       remote: { type: 'remote', url: 'https://api.example.com/mcp', enabled: false },
     } });
     const deep = path.join(project, 'src', 'deep');
@@ -549,7 +549,7 @@ describe('OpenCode V2 plugin: team MCP servers', () => {
     const host = await loadV2Plugin(buildPluginSource(path.join(tmp, 'user')), {}, deep);
     expect(host.mcpServers({ mine: MEMBER })).toEqual({
       mine: MEMBER,
-      local: { type: 'local', command: ['srv', '--flag'], environment: { TOKEN: 'abc' } },
+      local: { type: 'local', command: ['srv', '--flag'], environment: { TOKEN: 'abc' }, timeout: { catalog: 45000, execution: 45000 } },
       remote: { type: 'remote', url: 'https://api.example.com/mcp', disabled: true },
     });
     await host.cleanup?.();
