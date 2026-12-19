@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { JsonValueSchema, type JsonValue } from '@teamai/shared/json';
+import { reportedTokens } from './launch.js';
 import { isUsageLimitText } from './usage-limit.js';
 
 export interface TokenUsage {
@@ -498,18 +499,28 @@ const GrokReply = z.object({
     input_tokens: Count,
     outputTokens: Count,
     output_tokens: Count,
+    cacheReadTokens: Count,
     cachedReadTokens: Count,
     cache_read_input_tokens: Count,
-  }).optional().catch(undefined),
+  }).transform((usage) => reportedTokens({
+    input: usage.inputTokens ?? usage.input_tokens,
+    output: usage.outputTokens ?? usage.output_tokens,
+    cachedInput: usage.cacheReadTokens ?? usage.cachedReadTokens ?? usage.cache_read_input_tokens,
+  })).optional().catch(undefined),
 });
+
+/** Grok prints a single JSON object that can span multiple lines. */
+export function grokReply(stdout: string): z.infer<typeof GrokReply> | undefined {
+  try {
+    return GrokReply.safeParse(JSON.parse(stdout)).data;
+  } catch {
+    return undefined;
+  }
+}
 
 /** What Grok's headless reply reports: its text as the step's output when it is JSON, the session, tokens, and its error. */
 function grokStdout(stdout: string): ToolReport | null {
-  const reply = jsonRecords(stdout).flatMap((record) => {
-    const parsed = GrokReply.safeParse(record);
-
-    return parsed.success ? [parsed.data] : [];
-  }).at(-1);
+  const reply = grokReply(stdout) ?? GrokReply.safeParse(jsonRecords(stdout).at(-1)).data;
 
   if (!reply) return null;
   const report: ToolReport = {};
@@ -528,19 +539,7 @@ function grokStdout(stdout: string): ToolReport | null {
 
   if (stop !== '' && stop !== 'end_turn' && stop !== 'stop') report.error = reply.error || stop;
 
-  const usage = reply.usage;
-  const tokens: TokenUsage = {};
-  const input = usage?.inputTokens ?? usage?.input_tokens;
-  const output = usage?.outputTokens ?? usage?.output_tokens;
-  const cached = usage?.cachedReadTokens ?? usage?.cache_read_input_tokens;
-
-  if (input !== undefined) tokens.input = input;
-
-  if (output !== undefined) tokens.output = output;
-
-  if (cached !== undefined) tokens.cachedInput = cached;
-
-  if (Object.keys(tokens).length > 0) report.tokens = tokens;
+  if (reply.usage) report.tokens = reply.usage;
 
   return report;
 }
