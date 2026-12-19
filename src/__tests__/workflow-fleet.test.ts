@@ -2145,14 +2145,25 @@ describe('a cancel the owner cannot write into the attempt\'s record at once', (
     const op = newOpId();
     const ended = exec(op);
     await recordIn(bob, run, attempt, 'offered');
+    const ownerReads = vi.spyOn(await import('../workflow/fleet/record.js'), 'readAttemptRecord');
+    onTestFinished(() => { ownerReads.mockRestore(); });
     // Origin goes away before the cancel: no read shows the record, so no cancel write is tried.
     const away = `${origin}.away`;
     fs.renameSync(origin, away);
     releases.push(async () => fs.renameSync(away, origin));
-    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+
+    // A read started before the rename can still return the offer.
+    await vi.waitFor(() => expect(ownerReads.mock.settledResults).toContainEqual({
+      type: 'fulfilled',
+      value: expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'reports_unreachable' }) }),
+    }), { timeout: 15_000 });
+    const readsBeforeCancel = ownerReads.mock.calls.length;
     const cancelled = runtime.cancel(op);
 
-    expect(await within(ended, 3_000)).toBe('waiting');
+    // The next poll confirms the owner processed a read started after cancellation.
+    await vi.waitFor(() => expect(ownerReads.mock.calls.length).toBeGreaterThan(readsBeforeCancel + 1), { timeout: 15_000 });
+    expect(await within(ended, 0)).toBe('waiting');
+    vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
     vi.setSystemTime(Date.now() + 31_000);
     expect(await within(ended, 15_000)).toMatchObject({ kind: 'failed', failure: { code: 'cancel_failed', message: expect.stringMatching(/could not be read for 30 s, so no member was asked to stop it, and a member may still take its offer\. .* The attempt's place and records are kept\. Run teamai workflow cancel r[0-9a-f]+ again\.$/) } });
     await cancelled;
