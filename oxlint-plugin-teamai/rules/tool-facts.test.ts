@@ -30,6 +30,17 @@ function exclusionOnly(agentKey: string): boolean {
 const SHELLS: Record<string, () => string | null> = { workbuddy: resolveWorkbuddy, codebuddy: resolveCodebuddy };
 `, undefined, { files });
 
+  rule.invalid('reports an open string key on its own line', `
+const SHELLS: Record<
+  string,
+  string
+> = { workbuddy: 'bundled', codebuddy: 'bundled' };
+`, undefined, { files });
+
+  rule.invalid('reports an open key after a comment inside Readonly', `
+const SHELLS = { claude: 'system', codex: 'system' } satisfies Readonly<Record</* tool */ string, string>>;
+`, undefined, { files });
+
   rule.invalid('reports a Partial<Record<ToolId, ...>> table', `
 const ALIASES = { tclaude: 'claude', tcodex: 'codex' } satisfies Partial<Record<ToolId, ToolId>>;
 `, undefined, { files });
@@ -39,7 +50,10 @@ const DETECTORS = { claude: detectClaude, codex: null } satisfies Record<ToolId,
 `, { files });
 
   rule.valid('allows a table keyed by another closed union whose members share tool names', `
-const FORMATS: Record<McpFormat, string> = { claude: 'mcpServers', codex: 'mcp_servers' };
+const FORMATS: Record<
+  McpFormat,
+  string
+> = { claude: 'mcpServers', codex: 'mcp_servers' };
 `, { files });
 
   rule.valid('allows a table keyed by part of another closed union', `
