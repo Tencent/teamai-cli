@@ -1017,7 +1017,7 @@ export class ClaudeCodeAdapter extends AgentAdapter {
         entrypoint: 'cli',
       };
 
-      if (msg.metadata?.isMeta) record.isMeta = true;
+      if (msg.metadata?.isMeta || msg.metadata?.synthetic) record.isMeta = true;
 
       if (msg.metadata?.promptId) record.promptId = msg.metadata.promptId;
 
@@ -1036,8 +1036,7 @@ export class ClaudeCodeAdapter extends AgentAdapter {
         isSnapshotUpdate: false,
       });
 
-      // Remember the last user message
-      if (msg.role === 'user') {
+      if (msg.role === 'user' && !record.isMeta) {
         for (const block of msg.content) {
           if (block.type === 'text' && block.text) {
             lastUserText = block.text;
