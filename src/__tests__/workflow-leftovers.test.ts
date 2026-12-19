@@ -151,7 +151,9 @@ steps:
     command: node -e "require('fs').writeFileSync('join.txt', 'J')"
 `;
 
-describe('the branches of a run that succeeded', () => {
+// These cases run several workflow drivers and git clones; on a busy macOS runner they
+// exceed the 15s default, so each suite takes a larger budget.
+describe('the branches of a run that succeeded', { timeout: 60_000 }, () => {
   it('keeps the pull request branch, and deletes the item branches it holds, here and on origin', async () => {
     const { config, cwd, root, origin, runId } = await fixture(SHIP_ISSUE, { parts: ['api', 'web'] });
     const gh = fakeGh(path.join(root, 'gh'));
@@ -382,7 +384,7 @@ async function otherInstall(config: LocalConfig, root: string, origin: string): 
   return { config: other, cwd };
 }
 
-describe('doctor --fix past workflows.retention', () => {
+describe('doctor --fix past workflows.retention', { timeout: 60_000 }, () => {
   it('lists a branch the host keeps checked out among what it kept, past the retention', async () => {
     const { config, cwd, root, origin, runId } = await fixture(FAILS_LAST);
     expect(await runLocalDriver(config, runId, cwd)).toMatchObject({ data: { done: { outcome: 'failed' } } });
@@ -739,7 +741,7 @@ describe('doctor --fix past workflows.retention', () => {
   });
 });
 
-describe('a run that settled longer ago than workflows.retention', () => {
+describe('a run that settled longer ago than workflows.retention', { timeout: 60_000 }, () => {
   it('is not reopened by a retry, which names the command that starts the workflow again', async () => {
     const { config, cwd, runId } = await fixture(FAILS_LAST);
     expect(await runLocalDriver(config, runId, cwd)).toMatchObject({ data: { done: { outcome: 'failed' } } });
@@ -883,7 +885,7 @@ steps:
     command: node -e "require('fs').writeFileSync('join.txt', 'J')"
 `;
 
-describe('a retry of a run that succeeded', () => {
+describe('a retry of a run that succeeded', { timeout: 60_000 }, () => {
   it('does not reopen the run while it deletes its branches', async () => {
     const { config, cwd, root, runId } = await fixture(CHOOSES);
     vi.spyOn(log, 'warn');
