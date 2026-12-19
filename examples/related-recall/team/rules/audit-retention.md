@@ -1,6 +1,6 @@
 ---
 related:
-  REFERENCES: docs/audit-retention.md
+  REFERENCES: docs/op-17.md
 ---
 
 # Restore audit log retention
