@@ -137,6 +137,16 @@ describe('tokenize', () => {
     expect(tokens).toContain('䶿');
     expect(tokens).toContain('㐀䶿');
   });
+
+  it('mints bigrams for CJK Extension B ideographs', () => {
+    // 𠀀 (U+20000) and 𠀁 (U+20001) are astral Extension B ideographs: one code
+    // point, two UTF-16 units. The segmenter splits them, so the bigram is what
+    // makes 𠀀𠀁 searchable, as for Extension A above.
+    const tokens = tokenize('𠀀𠀁');
+    expect(tokens).toContain('𠀀');
+    expect(tokens).toContain('𠀁');
+    expect(tokens).toContain('𠀀𠀁');
+  });
 });
 
 describe('wordSegments', () => {
@@ -157,6 +167,10 @@ describe('wordSegments', () => {
 
   it('rejoins adjacent CJK Extension A ideographs', () => {
     expect(wordSegments('㐀䶿')).toEqual(['㐀䶿']);
+  });
+
+  it('rejoins adjacent CJK Extension B ideographs', () => {
+    expect(wordSegments('𠀀𠀁')).toEqual(['𠀀𠀁']);
   });
 
   it('reattaches suffix chars the segmenter peels off CJK words', () => {

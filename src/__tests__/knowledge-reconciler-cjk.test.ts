@@ -35,4 +35,17 @@ describe('reconcileKnowledge keyTerms', () => {
 
     expect(result.graphEdges).toContainEqual(expect.objectContaining({ relation: 'MAPS_TO', term: '㐀䶿' }));
   });
+
+  it('matches product and code pages on CJK Extension B ideographs', async () => {
+    const wikiRoot = makeWikiFixture();
+    const product = path.join(wikiRoot, 'product', 'rare.md');
+    const code = path.join(wikiRoot, 'evidence', 'code', 'rare-code.md');
+    // 𠀀 (U+20000) and 𠀁 (U+20001) are astral Extension B ideographs.
+    fs.writeFileSync(product, '# Rare\n\nThe 𠀀𠀁 term appears here.\n', 'utf8');
+    fs.writeFileSync(code, '# Rare code\n\nImplements the 𠀀𠀁 term.\n', 'utf8');
+
+    const result = await reconcileKnowledge({ wikiRoot, dryRun: true });
+
+    expect(result.graphEdges).toContainEqual(expect.objectContaining({ relation: 'MAPS_TO', term: '𠀀𠀁' }));
+  });
 });
