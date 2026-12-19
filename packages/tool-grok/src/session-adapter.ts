@@ -6,10 +6,10 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
-import { parseJson } from '@teamai/shared/json';
+import { JsonValueSchema, lenientList, parseJson } from '@teamai/shared/json';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { AgentAdapter, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
-import type { Message, Session } from '@teamai/tool-core/sessions/ir';
+import { toolArgumentsFrom, type Message, type Session, type ToolCallBlock } from '@teamai/tool-core/sessions/ir';
 import { isSafeSessionFileId } from '@teamai/tool-core/sessions/ids';
 import { fallbackTitle } from '@teamai/tool-core/sessions/title';
 
@@ -35,16 +35,27 @@ const SummaryFile = z.object({
   num_chat_messages: z.number().optional().catch(undefined),
 });
 
+const TextContent = z.object({ type: z.literal('text'), text: z.string() });
+const ToolText = z.object({ type: z.literal('content'), content: TextContent });
+
 const UpdateLine = z.object({
   timestamp: z.union([z.string(), z.number().transform((seconds) => new Date(seconds * 1_000))]).optional().catch(undefined),
   params: z.object({
-    update: z.object({
-      sessionUpdate: z.enum(['user_message_chunk', 'agent_message_chunk']),
-      content: z.object({
-        type: z.literal('text'),
-        text: z.string(),
+    update: z.discriminatedUnion('sessionUpdate', [
+      z.object({ sessionUpdate: z.enum(['user_message_chunk', 'agent_message_chunk']), content: TextContent }),
+      z.object({
+        sessionUpdate: z.literal('tool_call'),
+        toolCallId: z.string().min(1),
+        title: z.string().min(1),
+        rawInput: JsonValueSchema.optional(),
       }),
-    }),
+      z.object({
+        sessionUpdate: z.literal('tool_call_update'),
+        toolCallId: z.string().min(1),
+        status: z.enum(['completed', 'failed']),
+        content: lenientList(ToolText).optional(),
+      }),
+    ]),
   }),
 });
 
@@ -221,6 +232,7 @@ export class GrokAdapter extends AgentAdapter {
 
 function messagesOf(raw: string): Message[] {
   const messages: Message[] = [];
+  const pending = new Set<string>();
 
   for (const line of raw.split(/\r?\n/)) {
     if (line.trim() === '') continue;
@@ -235,13 +247,32 @@ function messagesOf(raw: string): Message[] {
     const parsed = UpdateLine.safeParse(stored);
 
     if (!parsed.success) continue;
-    const { timestamp, params } = parsed.data;
-    const text = params.update.content.text;
+    const { timestamp, params: { update } } = parsed.data;
+    const previous = messages.at(-1);
+
+    if (update.sessionUpdate === 'tool_call') {
+      const call: ToolCallBlock = { type: 'tool_call', callId: update.toolCallId, toolName: update.title, arguments: toolArgumentsFrom(update.rawInput) };
+
+      pending.add(call.callId);
+
+      if (previous?.role === 'assistant') previous.content.push(call);
+      else messages.push({ role: 'assistant', content: [call], timestamp: iso(timestamp) });
+      continue;
+    }
+
+    if (update.sessionUpdate === 'tool_call_update') {
+      if (!pending.delete(update.toolCallId)) continue;
+      const content = update.content?.map((part) => part.content.text).join('\n') ?? '';
+
+      messages.push({ role: 'user', content: [{ type: 'tool_result', callId: update.toolCallId, content, isError: update.status === 'failed' }], timestamp: iso(timestamp) });
+      continue;
+    }
+
+    const text = update.content.text;
 
     if (text === '') continue;
-    const role = params.update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant';
-    const previous = messages.at(-1);
-    const previousText = previous?.content[0];
+    const role = update.sessionUpdate === 'user_message_chunk' ? 'user' : 'assistant';
+    const previousText = previous?.content.at(-1);
 
     if (previous?.role === role && previousText?.type === 'text') previousText.text += text;
     else messages.push({ role, content: [{ type: 'text', text }], timestamp: iso(timestamp) });
