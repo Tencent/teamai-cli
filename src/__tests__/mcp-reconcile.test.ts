@@ -4652,6 +4652,11 @@ servers:
       environment: { FOO: 'bar' },
       enabled: true,
     });
+
+    await fse.appendFile(path.join(repoPath, 'mcp', 'mcp.yaml'), '    timeout: 45000\n');
+    expect((await reconcileMcpForConfig(teamConfig, localConfig)).wrote).toBe(true);
+    expect((await fse.readJson(ocConfig())).mcp['local-srv'].timeout).toBe(45000);
+    expect((await reconcileMcpForConfig(teamConfig, localConfig)).wrote).toBe(false);
   });
 
   it.each(['http', 'sse'])('renders a remote (%s) server with url + headers', async (transport) => {
@@ -4660,6 +4665,7 @@ servers:
   - name: remote-srv
     transport: ${transport}
     url: https://example.com/mcp
+    timeout: 1250
     headers:
       Authorization: Bearer tok
 `);
@@ -4670,6 +4676,7 @@ servers:
     expect(doc.mcp['remote-srv']).toEqual({
       type: 'remote',
       url: 'https://example.com/mcp',
+      timeout: 1250,
       headers: { Authorization: 'Bearer tok' },
       enabled: true,
     });

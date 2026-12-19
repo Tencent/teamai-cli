@@ -401,6 +401,8 @@ function renderOpencode(def: McpServerDef): McpJsonEntry {
 
   e.enabled = true;
 
+  if (def.timeout !== undefined) e.timeout = def.timeout;
+
   return e;
 }
 
