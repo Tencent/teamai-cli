@@ -3,7 +3,9 @@ import { autoDetectInit, loadStateForScope, markMemberSettingsWritten, saveLocal
 import { log } from '@teamai/shared/log';
 import { remove, pathExists } from './utils/fs.js';
 import { keepsTrackedCopy } from './resources/delivered-copies.js';
-import { applyInstructionPlan, planInstructionFiles, registerOpencodeContext, resolveInstructionTargets } from './instruction-targets.js';
+import {
+  applyInstructionPlan, planInstructionFiles, pruneEmptyInstructionRuleDirs, recordInstructionRuleDirs, registerOpencodeContext, resolveInstructionTargets,
+} from './instruction-targets.js';
 import { agentFileExtensionForTool } from './resources/agent-format.js';
 import { agentFormatOf } from './tool-registry.js';
 import { cleanupOf, installOf, locate, ownOf } from './locate.js';
@@ -107,13 +109,21 @@ async function writeRecallBlock(
   // their other blocks to the next pull's cleanup.
   const files = blocks === null ? [...targets, ...stale] : targets;
   const plan = await planInstructionFiles(files, blocks ?? { recall: null, directRecall: null });
+  const { editDeliveryRecord } = await import('./pull.js');
+  const record = await editDeliveryRecord(localConfig, { create: true });
 
   for (const warning of plan.warnings) log.warn(warning);
+
+  if (blocks !== null) await recordInstructionRuleDirs(teamConfig, localConfig, plan, record.ledger);
+
   const { report, failures, files: results } = await applyInstructionPlan(plan, { dryRun: false });
+
+  if (blocks === null) await pruneEmptyInstructionRuleDirs(teamConfig, localConfig, plan, record.ledger);
 
   for (const line of report) log.debug(line);
 
   for (const failure of failures) log.warn(failure);
+  await record.save();
   await registerOpencodeContext(teamConfig, localConfig, resolved, false, results);
 }
 

@@ -886,3 +886,87 @@ describe('OpenCode V2 delivery through the teamai plugin (#993 bug 6)', () => {
     expect(v1.has('opencode adds the team instructions to its prompt')).toBe(false);
   });
 });
+
+// A team with shared instructions or culture but no rules fills the tool's rules directory with its
+// teamai-context file. Pull records the directory it made and removes it once empty, as for a rule directory (#2447).
+describe('shared-instruction rules directory ownership', () => {
+  const sandboxes: string[] = [];
+
+  afterEach(() => {
+    for (const dir of sandboxes.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('uninstalls the rules directory a pull made for shared instructions alone', async () => {
+    const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-945-shared-rules-dir-')));
+    sandboxes.push(sandbox);
+    const member = makeProjectMember(sandbox, makeTeamAndProject(sandbox), 'dev', 'developer', ['.claude/skills']);
+    const pulled = await pullAs(member, [], { TEAMAI_RECALL_DISABLED: '1' });
+    expect(pulled.code, pulled.output).toBe(0);
+    const rulesDir = path.join(member.projectRoot, '.claude', 'rules');
+    expect(fs.existsSync(path.join(rulesDir, 'teamai-context.md'))).toBe(true);
+
+    const uninstalled = await runCLI(['uninstall', '--force'], { HOME: member.home }, member.projectRoot);
+    expect(uninstalled.code, uninstalled.output).toBe(0);
+    expect(fs.existsSync(rulesDir), uninstalled.output).toBe(false);
+  });
+
+  it('removes the rules directory it made when the team drops its last shared instruction', async () => {
+    const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-945-shared-rules-dir-pull-')));
+    sandboxes.push(sandbox);
+    const member = makeProjectMember(sandbox, makeTeamAndProject(sandbox), 'dev', 'developer', ['.claude/skills']);
+    const env = { TEAMAI_RECALL_DISABLED: '1' };
+    const pulled = await pullAs(member, [], env);
+    expect(pulled.code, pulled.output).toBe(0);
+    const rulesDir = path.join(member.projectRoot, '.claude', 'rules');
+    expect(fs.existsSync(path.join(rulesDir, 'teamai-context.md'))).toBe(true);
+
+    const { teamRepo } = memberData(member);
+    git(['rm', '-r', '-q', 'claudemd', 'culture.md'], teamRepo);
+    git(['commit', '-q', '-m', 'drop shared instructions'], teamRepo);
+    git(['push', '-q', 'origin', 'HEAD:main'], teamRepo);
+    const emptied = await pullAs(member, [], env);
+    expect(emptied.code, emptied.output).toBe(0);
+    expect(fs.existsSync(rulesDir), emptied.output).toBe(false);
+  });
+
+  it('keeps a pre-existing user-owned rules directory when the last managed instruction goes', async () => {
+    const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-945-shared-rules-dir-existing-')));
+    sandboxes.push(sandbox);
+    const member = makeProjectMember(sandbox, makeTeamAndProject(sandbox), 'dev', 'developer', ['.claude/skills']);
+    const env = { TEAMAI_RECALL_DISABLED: '1' };
+    const rulesDir = path.join(member.projectRoot, '.claude', 'rules');
+    fs.mkdirSync(rulesDir, { recursive: true });
+
+    const pulled = await pullAs(member, [], env);
+    expect(pulled.code, pulled.output).toBe(0);
+    expect(fs.existsSync(path.join(rulesDir, 'teamai-context.md'))).toBe(true);
+
+    const { teamRepo } = memberData(member);
+    git(['rm', '-r', '-q', 'claudemd', 'culture.md'], teamRepo);
+    git(['commit', '-q', '-m', 'drop shared instructions'], teamRepo);
+    git(['push', '-q', 'origin', 'HEAD:main'], teamRepo);
+    const emptied = await pullAs(member, [], env);
+    expect(emptied.code, emptied.output).toBe(0);
+    expect(fs.existsSync(path.join(rulesDir, 'teamai-context.md'))).toBe(false);
+    expect(fs.statSync(rulesDir).isDirectory()).toBe(true);
+  });
+
+  it('keeps a pre-existing member rule file and its rules directory on uninstall', async () => {
+    const sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-945-shared-rules-dir-member-')));
+    sandboxes.push(sandbox);
+    const member = makeProjectMember(sandbox, makeTeamAndProject(sandbox), 'dev', 'developer', ['.claude/skills']);
+    const rulesDir = path.join(member.projectRoot, '.claude', 'rules');
+    fs.mkdirSync(rulesDir, { recursive: true });
+    fs.writeFileSync(path.join(rulesDir, 'member-rule.md'), 'MEMBER-RULE\n');
+
+    const pulled = await pullAs(member, [], { TEAMAI_RECALL_DISABLED: '1' });
+    expect(pulled.code, pulled.output).toBe(0);
+    expect(fs.existsSync(path.join(rulesDir, 'teamai-context.md'))).toBe(true);
+
+    const uninstalled = await runCLI(['uninstall', '--force'], { HOME: member.home }, member.projectRoot);
+    expect(uninstalled.code, uninstalled.output).toBe(0);
+    expect(fs.existsSync(path.join(rulesDir, 'teamai-context.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(rulesDir, 'member-rule.md'), 'utf8')).toBe('MEMBER-RULE\n');
+  });
+
+});

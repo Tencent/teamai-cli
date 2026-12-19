@@ -91,7 +91,7 @@ export interface DeliveryLedger {
    * `everyTool` when no tool the agent targets received it.
    */
   readonly held: { name: string; reason: string; tools?: string[]; everyTool: boolean }[];
-  /** The directories pull made to deliver a rule into (`createdRuleDirs` on the checkout record): the record it started from, and those it made. */
+  /** The directories teamai made to deliver a rule or an instruction file into (`createdRuleDirs` on the checkout record): the record it started from, and those it made. */
   readonly createdRuleDirs: Set<string>;
   /** Copies that failed with an error, already reported: the pull is not synced, and the next one is full. */
   readonly failed: { name: string; tool: string }[];
@@ -836,7 +836,7 @@ export async function removeDelivered(ledger: DeliveryLedger | undefined, dest: 
   if (ledger) forgetDelivered(ledger.hashes, dest);
 }
 
-/** Make `dir` to deliver a rule into, recording the topmost directory that was missing as one pull made (#2447). */
+/** Make `dir` to deliver a rule or an instruction file into, recording the topmost directory that was missing as one teamai made (#2447). */
 export async function ensureRuleDir(ledger: DeliveryLedger | undefined, dir: string): Promise<void> {
   let made: string | undefined;
 
