@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { answered, failed, jsonLines, reportedTokens, type CallOutput, type CallReading, type LaunchAdapter } from '@teamai/tool-core/launch';
+import { addTokens, type TokenUsage } from '@teamai/tool-core/stdout';
 
 const PiReply = z.object({
   type: z.literal('message_end'),
@@ -12,13 +13,15 @@ const PiReply = z.object({
   }),
 });
 
-/** pi and omp print the turn's events; the assistant's `message_end` carries the reply, its usage and any error. */
+/** Each assistant `message_end` bills one request. Only the last carries the final answer or error. */
 function readPiJson({ stdout }: CallOutput): CallReading {
-  const reply = jsonLines(stdout).flatMap((line) => {
+  const messages = jsonLines(stdout).flatMap((line) => {
     const parsed = PiReply.safeParse(line);
 
     return parsed.success ? [parsed.data.message] : [];
-  }).at(-1);
+  });
+
+  const reply = messages.at(-1);
 
   if (!reply) return { ok: false };
 
@@ -27,9 +30,16 @@ function readPiJson({ stdout }: CallOutput): CallReading {
   const text = reply.content.flatMap((part) => part.type === 'text' && part.text !== undefined ? [part.text] : []).join('\n').trim();
 
   if (!text) return { ok: false };
-  const { usage } = reply;
+  let tokens: TokenUsage | undefined;
 
-  return answered(text, reportedTokens({ input: usage?.input, output: usage?.output, cachedInput: usage?.cacheRead }));
+  for (const { usage } of messages) {
+    if (!usage) continue;
+    const used = reportedTokens({ input: usage.input, output: usage.output, cachedInput: usage.cacheRead });
+
+    if (used) tokens = addTokens(tokens, used);
+  }
+
+  return answered(text, tokens);
 }
 
 /** How teamai launches pi and omp headless: the same call and events, with flags of their own elsewhere. */
