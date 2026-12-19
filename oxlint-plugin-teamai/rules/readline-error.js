@@ -18,7 +18,11 @@ function inputOf(first) {
   if (first === undefined || first.type === 'SpreadElement') return undefined;
 
   if (first.type !== 'ObjectExpression') return first;
-  const input = first.properties.find((candidate) => candidate.type === 'Property' && !candidate.computed && candidate.key.type === 'Identifier' && candidate.key.name === 'input');
+
+  const input = first.properties.find((candidate) => candidate.type === 'Property' && (
+    (!candidate.computed && candidate.key.type === 'Identifier' && candidate.key.name === 'input')
+    || stringLiteralValue(candidate.key) === 'input'
+  ));
 
   return input?.type === 'Property' ? input.value : undefined;
 }
