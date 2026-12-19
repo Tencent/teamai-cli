@@ -7,6 +7,7 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 - 路径是工具读取的位置，后面是依据：`v` 真实运行过该工具，或在 teamai 的输出上运行过工具自己的加载器；`s` 工具源码；`d` 工具文档；`t` 仅 teamai 自身代码。
 - `—` teamai 不写入：工具没有这个通道，或 teamai 不使用它。`?` 未知：teamai 不写入。`written; reads ?`：teamai 写入配置的路径，但工具从哪里读取未知。
 - 主目录会随其后列出的变量移动，`~/<主目录>` 下的路径也跟着移动。
+- 对于 CodeBuddy，`teamai hooks list` 显示 `installed` 表示已检测到 hook 配置。TeamAI 尚未验证 Windows 上的 IntelliJ IDEA 插件能否执行这些 hook。使用统计数据前，请在工作区完成一轮对话，检查 `~/.teamai/debug.log` 中是否新增了 `[hook-dispatch]` 记录。
 
 ## 用户范围
 
