@@ -519,7 +519,10 @@ export function formatTrendLines(trends: TeamTrends): string[] {
     const own = trends.modes[mode];
 
     if (!own || own.current.sessionsEnded + own.previous.sessionsEnded === 0) continue;
-    lines.push(`  ${TREND_MODE_LABELS[mode]}: ended ${comparison(String(own.current.sessionsEnded), String(own.previous.sessionsEnded))} · success ${comparison(formatPercent(own.current.successRate), formatPercent(own.previous.successRate))} · correction ${comparison(formatPercent(own.current.correctionRate), formatPercent(own.previous.correctionRate))}`);
+    const modeEnded = own.current.sessionsEnded + own.previous.sessionsEnded;
+    const totalEnded = current.sessionsEnded + previous.sessionsEnded;
+    const coverage = modeEnded < totalEnded ? ` · partial coverage: ${modeEnded} of ${totalEnded} ended` : '';
+    lines.push(`  ${TREND_MODE_LABELS[mode]}: ended ${comparison(String(own.current.sessionsEnded), String(own.previous.sessionsEnded))} · success ${comparison(formatPercent(own.current.successRate), formatPercent(own.previous.successRate))} · correction ${comparison(formatPercent(own.current.correctionRate), formatPercent(own.previous.correctionRate))}${coverage}`);
   }
 
   return lines;

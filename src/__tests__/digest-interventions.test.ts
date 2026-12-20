@@ -87,6 +87,34 @@ describe('summarizeTeamTrends (#2356)', () => {
     expect(summarizeTeamTrends([user('ana')], now)).toBeNull();
   });
 
+  it('keeps legacy daily in the overall trend and per-mode daily only in its own mode', () => {
+    const stats: UserStats[] = [
+      {
+        ...user('ana'),
+        daily: { '2026-10-22': day({ sessionsEnded: 3, sessionsSucceeded: 2, sessionsCorrected: 1 }) },
+      },
+      {
+        ...user('bo'),
+        daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 2 }) },
+        attended: { daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 2 }) } },
+      },
+      {
+        ...user('cy'),
+        daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) },
+        unattended: { daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) } },
+      },
+    ];
+    const trends = summarizeTeamTrends(stats, now)!;
+    const lines = formatTrendLines(trends);
+
+    expect(trends.current.sessionsEnded).toBe(9);
+    expect(trends.modes.attended?.current.sessionsEnded).toBe(2);
+    expect(trends.modes.unattended?.current.sessionsEnded).toBe(4);
+    expect(lines).toContain('  Session success: collecting… → 78% · 9 ended');
+    expect(lines).toContain('  Attended: ended 0 → 2 · success collecting… → 100% · correction collecting… → 0% · partial coverage: 2 of 9 ended');
+    expect(lines).toContain('  Unattended: ended 0 → 4 · success collecting… → 75% · correction collecting… → 25% · partial coverage: 4 of 9 ended');
+  });
+
   it('adds one line per mode with sessions in the 14-day window', () => {
     const stats: UserStats[] = [
       {
@@ -103,8 +131,8 @@ describe('summarizeTeamTrends (#2356)', () => {
     const lines = formatTrendLines(summarizeTeamTrends(stats, now)!);
 
     expect(lines).toHaveLength(8);
-    expect(lines.at(-2)).toBe('  Attended: ended 0 → 4 · success collecting… → 75% · correction collecting… → 25%');
-    expect(lines.at(-1)).toBe('  Unattended: ended 0 → 2 · success collecting… → 50% · correction collecting… → 50%');
+    expect(lines.at(-2)).toBe('  Attended: ended 0 → 4 · success collecting… → 75% · correction collecting… → 25% · partial coverage: 4 of 6 ended');
+    expect(lines.at(-1)).toBe('  Unattended: ended 0 → 2 · success collecting… → 50% · correction collecting… → 50% · partial coverage: 2 of 6 ended');
   });
 
   it('omits a mode with no sessions in the 14-day window', () => {
