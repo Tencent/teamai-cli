@@ -104,17 +104,6 @@ export function boundedEnds({ head, tail }: { head: number; tail: number }): Bou
         return;
       }
 
-      const room = head - start.length;
-
-      if (room > 0) {
-        const cut = takeHead(chunk, room);
-        start += cut.head;
-
-        if (cut.rest.length > 0) end.push(cut.rest);
-
-        return;
-      }
-
       end.push(chunk);
     },
     text() {

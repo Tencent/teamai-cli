@@ -78,6 +78,16 @@ describe('the start and the end of a stream', () => {
     expect(endsOf(['abc😀xy'])).toBe('abc😀xy');
   });
 
+  it('keeps the same head when more chunks arrive after truncation backs up over a character', () => {
+    const output = 'abc😀xxxxZ';
+
+    expect(endsOf([output])).toBe('abc\nxxZ');
+
+    for (let split = 1; split < output.length; split += 1) {
+      expect(endsOf([output.slice(0, split), output.slice(split)])).toBe('abc\nxxZ');
+    }
+  });
+
   it('does not leave half a character when a longer stream is cut (#2450)', () => {
     const ends = boundedEnds({ head: 4, tail: 3 });
     ends.push(`abc😀${'x'.repeat(20)}`);
