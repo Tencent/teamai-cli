@@ -200,6 +200,27 @@ describe('teamai push --file --path', () => {
     expect(fs.existsSync(file)).toBe(true);
   });
 
+  it('rejects an ordinary YAML file and conflicting suite markers in the remote tree', () => {
+    const member = teamMember({ 'benchmarks/ordinary/other.yaml': SUITE });
+    const seed = path.join(member.root, 'seed-team');
+    // Write the second spelling into the index so the test works on case-insensitive filesystems too.
+    const blob = git(seed, ['rev-parse', 'HEAD:benchmarks/frontend/suite.yaml']);
+    git(seed, ['-c', 'core.ignorecase=false', 'update-index', '--add', '--cacheinfo', `100644,${blob},benchmarks/frontend/SUITE.yaml`]);
+    git(seed, ['-c', 'user.name=Seed', '-c', 'user.email=seed@example.com', 'commit', '-qm', 'both markers']);
+    git(seed, ['push', '-q', member.origin, 'main']);
+    const file = localFile(member, 'pod-startup.yaml', TASK);
+
+    for (const [suite, message] of [
+      ['frontend', 'benchmarks/frontend/ holds SUITE.yaml and suite.yaml'],
+      ['ordinary', 'benchmarks/ordinary/ has no SUITE.yaml or suite.yaml'],
+    ] as const) {
+      const pushed = teamai(member, ['push', '--file', file, '--path', `benchmarks/${suite}/tasks/pod-startup.yaml`]);
+      expect(pushed.code, pushed.output).toBe(1);
+      expect(pushed.output).toContain(message);
+    }
+    expect(proposed(member)).toEqual({});
+  });
+
   it('pushes a skill file without rewriting it or any other skill file', async () => {
     const member = teamMember();
     const bytes = 'A note with no frontmatter.\n';
@@ -313,7 +334,7 @@ describe('teamai push --file --path', () => {
     [['--file', '{file}', '--path', 'benchmarks/frontend/tasks/pod-startup.yaml', '--role', 'web'], '--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all or --carried.'],
     [['--file', '{file}', '--path', 'benchmarks/frontend/tasks/pod-startup.yaml', '--carried', 'skills/deploy/SKILL.md@0123abc'], '--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all or --carried.'],
     [['--file', '{file}', '--path', 'benchmarks/frontend/pod-startup.yaml'], 'benchmarks/frontend/pod-startup.yaml is not a benchmark task path. A task goes in benchmarks/<suite>/tasks/<task>.yaml or benchmarks/<namespace>/<suite>/tasks/<task>.yaml.'],
-    [['--file', '{file}', '--path', 'benchmarks/missing/tasks/pod-startup.yaml'], 'benchmarks/missing/suite.yaml does not exist, so benchmarks/missing/tasks/pod-startup.yaml belongs to no suite. Pick a suite the team repo has under benchmarks/.'],
+    [['--file', '{file}', '--path', 'benchmarks/missing/tasks/pod-startup.yaml'], 'benchmarks/missing/ has no SUITE.yaml or suite.yaml, so benchmarks/missing/tasks/pod-startup.yaml belongs to no suite. Pick a suite the team repo has under benchmarks/.'],
     [['--file', '{file}', '--path', 'skills/../../escape.md'], 'skills/../../escape.md is not a path inside the team repo. Give a relative path with "/" between its parts, such as benchmarks/frontend/tasks/pod-startup.yaml.'],
     [['--file', '{file}', '--path', 'notes/pod-startup.yaml'], 'notes/pod-startup.yaml is not under a team resource directory. Give a path under skills/, rules/, scorers/, benchmarks/ or another directory teamai pulls.'],
     [['--file', '{file}', '--path', 'skills/deploy/SKILL.md/notes.md'], 'skills/deploy/SKILL.md/notes.md goes through the file skills/deploy/SKILL.md in the team repo, so it is not pushed. Give a path whose directories are real directories.'],
