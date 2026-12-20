@@ -89,6 +89,29 @@ describe('parseGitLabRepoInput', () => {
 
 // ─── other platforms' hosts ──────────────────────────────
 
+describe('parseGitLabRepoInput ssh:// URLs', () => {
+  it('parses a subgroup URL with a user', () => {
+    const info = parseGitLabRepoInput('ssh://git@gitlab.example.com/group/sub/repo.git');
+
+    expect(info.owner).toBe('group/sub');
+    expect(info.repo).toBe('repo');
+    expect(info.httpsUrl).toBe('https://gitlab.example.com/group/sub/repo.git');
+  });
+
+  it('does not carry the SSH port into httpsUrl', () => {
+    const info = parseGitLabRepoInput('ssh://git@gitlab.example.com:2222/group/repo.git');
+
+    expect(info.httpsUrl).toBe('https://gitlab.example.com/group/repo.git');
+    expect(info.projectId).toBe('group%2Frepo');
+  });
+
+  it('refuses another provider\'s host, with or without a port', () => {
+    expect(() => parseGitLabRepoInput('ssh://git@github.com:22/octocat/hello-world.git')).toThrow(
+      /Refusing to parse a repo URL on "github\.com" as GitLab/,
+    );
+  });
+});
+
 describe('parseGitLabRepoInput refuses another provider\'s host', () => {
   // Each of these parsed (and silently retargeted the clone and every API call
   // to the configured GitLab instance) before the guard.
