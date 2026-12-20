@@ -53,6 +53,22 @@ describe('GitCode repo-url parsing', () => {
   it('throws on a single-segment input', () => {
     expect(() => parseGitCodeRepoInput('justowner')).toThrow(/Unrecognized GitCode/);
   });
+
+  it('refuses a URL naming another host instead of silently retargeting it to gitcode.com', () => {
+    // `init --provider gitcode <foreign URL>` used to drop the host and clone
+    // gitcode.com/octocat/hello-world — a different real repo — without a word.
+    expect(() => parseGitCodeRepoInput('https://github.com/octocat/hello-world')).toThrow(
+      /Refusing to parse a repo URL on "github.com" as GitCode/,
+    );
+    expect(() => parseGitCodeRepoInput('git@gitlab.com:acme/repo.git')).toThrow(/Refusing to parse/);
+    expect(() => parseGitCodeRepoInput('https://cnb.cool/acme/harness')).toThrow(/Refusing to parse/);
+  });
+
+  it('parses an scp-style URL with a non-git username of its own host', () => {
+    const info = parseGitCodeRepoInput('dev@gitcode.com:owner/repo.git');
+    expect(info.owner).toBe('owner');
+    expect(info.repo).toBe('repo');
+  });
 });
 
 describe('GitCodeProvider', () => {

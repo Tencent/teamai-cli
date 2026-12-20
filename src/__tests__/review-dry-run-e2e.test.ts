@@ -23,7 +23,8 @@ it('previews apply, reject and all-apply without writing documents or the queue'
     const result = spawnSync(process.execPath, [CLI, ...args], {
       cwd, env: { ...process.env, HOME: cwd, FORCE_COLOR: '0' }, encoding: 'utf8',
     });
-    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const wouldFail = args.includes('--all-apply') || args.includes('missing') || (args.includes('manual') && args.includes('--apply'));
+    expect(result.status, result.stdout + result.stderr).toBe(wouldFail ? 1 : 0);
     return result.stdout;
   };
   try {

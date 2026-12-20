@@ -19,6 +19,7 @@ const FORMATS = {
   'pi-session': BUILT_IN_TOOLS.pi.tokens['pi-session'],
   // OpenCode keeps usage in its database, so the format reads the member's store.
   'opencode-db': (source, processes) => BUILT_IN_TOOLS.opencode.tokens['opencode-db']({ ...source, storeDir: sessionStoreDir('opencode', { kind: 'recorded', toolRoots: undefined }) }, processes),
+  'grok-usage': BUILT_IN_TOOLS.grok.tokens['grok-usage'],
 } satisfies Record<string, TokenFormat>;
 
 /** A transcript format teamai reads token usage from. */

@@ -41,6 +41,7 @@ export const TOOL_IDS = [
   'opencode',
   'muse',
   'agy',
+  'grok',
 ] as const;
 
 /** A built-in tool (`TOOL_IDS`). */
@@ -50,7 +51,7 @@ export type ToolId = (typeof TOOL_IDS)[number];
  * The launch adapters that build a workflow step's launch: a step runs a tool whose `launch` names one. tools.type-test.ts
  * holds it to the adapters, which load each family's behaviour.
  */
-export const STEP_LAUNCH_ADAPTERS = ['claude', 'codex', 'opencode', 'codebuddy', 'agy'] as const satisfies readonly LaunchAdapterId[];
+export const STEP_LAUNCH_ADAPTERS = ['claude', 'codex', 'opencode', 'codebuddy', 'agy', 'grok'] as const satisfies readonly LaunchAdapterId[];
 
 /**
  * What teamai knows about each built-in tool.
@@ -92,6 +93,7 @@ export const TOOLS = {
   opencode: BUILT_IN_FACTS.opencode.tools.opencode,
   muse: BUILT_IN_FACTS.muse.tools.muse,
   agy: BUILT_IN_FACTS.agy.tools.agy,
+  grok: BUILT_IN_FACTS.grok.tools.grok,
 } as const satisfies Record<ToolId, ShippedDescriptor>;
 
 type Entry<T extends ToolId> = (typeof TOOLS)[T];

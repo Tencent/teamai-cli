@@ -9,6 +9,7 @@
     "./entries-under": "./src/entries-under.ts",
     "./exec": "./src/exec.ts",
     "./fs-failure": "./src/fs-failure.ts",
+    "./git-long-path": "./src/git-long-path.ts",
     "./home": "./src/home.ts",
     "./json": "./src/json.ts",
     "./log": "./src/log.ts",

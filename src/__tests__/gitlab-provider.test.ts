@@ -87,6 +87,68 @@ describe('parseGitLabRepoInput', () => {
   });
 });
 
+// ─── other platforms' hosts ──────────────────────────────
+
+describe('parseGitLabRepoInput refuses another provider\'s host', () => {
+  // Each of these parsed (and silently retargeted the clone and every API call
+  // to the configured GitLab instance) before the guard.
+  it('refuses a github.com URL', () => {
+    expect(() => parseGitLabRepoInput('https://github.com/octocat/hello-world')).toThrow(
+      /Refusing to parse a repo URL on "github\.com" as GitLab/,
+    );
+  });
+
+  it('refuses a github.com scp URL', () => {
+    expect(() => parseGitLabRepoInput('git@github.com:octocat/hello-world.git')).toThrow(
+      /Refusing to parse a repo URL on "github\.com" as GitLab/,
+    );
+  });
+
+  it('refuses a github.com URL that carries a port', () => {
+    expect(() => parseGitLabRepoInput('https://github.com:443/octocat/hello-world')).toThrow(
+      /Refusing to parse a repo URL on "github\.com" as GitLab/,
+    );
+  });
+
+  it('refuses a cnb.cool URL', () => {
+    expect(() => parseGitLabRepoInput('https://cnb.cool/org/repo.git')).toThrow(
+      /Refusing to parse a repo URL on "cnb\.cool" as GitLab/,
+    );
+  });
+
+  it('refuses a gitcode.com URL', () => {
+    expect(() => parseGitLabRepoInput('https://gitcode.com/org/repo.git')).toThrow(
+      /Refusing to parse a repo URL on "gitcode\.com" as GitLab/,
+    );
+  });
+
+  it('refuses a git.woa.com scp URL', () => {
+    expect(() => parseGitLabRepoInput('git@git.woa.com:org/repo.git')).toThrow(
+      /Refusing to parse a repo URL on "git\.woa\.com" as GitLab/,
+    );
+  });
+
+  it('refuses a codeup.aliyun.com URL', () => {
+    expect(() => parseGitLabRepoInput('https://codeup.aliyun.com/org/group/repo.git')).toThrow(
+      /Refusing to parse a repo URL on "codeup\.aliyun\.com" as GitLab/,
+    );
+  });
+
+  it('still parses the public gitlab.com host with a port', () => {
+    const info = parseGitLabRepoInput('https://gitlab.com:443/org/repo.git');
+    expect(info.owner).toBe('org');
+    expect(info.repo).toBe('repo');
+  });
+
+  it('still parses a self-hosted host that only looks like another platform\'s', () => {
+    // `github.example.com` is not `github.com`: an unknown host stays a
+    // self-hosted GitLab instance.
+    const info = parseGitLabRepoInput('https://github.example.com/group/repo.git');
+    expect(info.owner).toBe('group');
+    expect(info.repo).toBe('repo');
+  });
+});
+
 // ─── provider detection ─────────────────────────────────
 
 describe('detectProvider for GitLab', () => {

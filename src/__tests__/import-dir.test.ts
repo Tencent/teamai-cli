@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'fs-extra';
+import { shellQuoteValue } from '../utils/shell-profile.js';
 
 // Mock external dependencies
 vi.mock('../codebase-extract.js', async (importOriginal) => ({
@@ -284,7 +285,7 @@ describe('import --dir', () => {
   });
 
   it('exits 1 and names the retry command when deep enrich leaves AI docs missing, still publishing the evidence', async () => {
-    const outputDir = path.join(tmpDir, 'output');
+    const outputDir = path.join(tmpDir, 'my wiki');
     deep = () => 'incomplete';
     const lines: string[] = [];
     const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
@@ -297,24 +298,22 @@ describe('import --dir', () => {
     expect(process.exitCode).toBe(1);
     const output = lines.join('\n');
     expect(output).toContain(
-      `Deep enrich incomplete: my-project. Run \`teamai codebase --deep-enrich --project my-project --output ${outputDir}\` to retry.`,
+      `Deep enrich incomplete: my-project. Run \`teamai codebase --deep-enrich --project my-project --output ${shellQuoteValue(outputDir)}\` to retry.`,
     );
     expect(output).not.toContain('Deep enrich complete');
     expect(await fs.pathExists(path.join(outputDir, 'teamwiki', 'evidence', 'code', 'my-project', 'index.md'))).toBe(true);
   });
 
-  it('quotes an --output path with a space in the retry command', async () => {
-    const outputDir = path.join(tmpDir, 'my wiki');
-    deep = () => 'incomplete';
+  it('leaves a simple output argument unquoted in the retry command', async () => {
+    const { warnIncompleteDeepEnrich } = await import('../import-codebase.js');
     const lines: string[] = [];
     const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
     try {
-      await runImportDir({ dir: projectDir, output: outputDir });
+      warnIncompleteDeepEnrich({ slug: 'my-project', output: 'wiki' });
     } finally {
       spy.mockRestore();
     }
-
-    expect(lines.join('\n')).toContain(`--project my-project --output '${outputDir}'\` to retry.`);
+    expect(lines.join('\n')).toContain('--project my-project --output wiki` to retry.');
   });
 
   it('exits 1 and prints the error when the deep-enrich run fails, still publishing the evidence', async () => {

@@ -137,7 +137,9 @@ describe('local-agent rules (#993)', () => {
 
       await runHook();
       expect(fs.readFileSync(marker, 'utf8')).toBe('install\nrun\n');
-      expect(reports).toContain(`Bearer ${token}`);
+      // A foreground session-start hands its inventory report to a detached process
+      // that reports once the hook released the lock, so it arrives after the hook.
+      await expect.poll(() => reports, { timeout: 6000 }).toContain(`Bearer ${token}`);
       expect(scopedRequests).toEqual([{ instanceId, token: `Bearer ${token}` }]);
 
       fail = true;
@@ -303,7 +305,7 @@ describe('local-agent rules (#993)', () => {
         const nextEndpoint = `${endpoint}/replacement`;
         const nextToken = 'sk-a2a-fixture-replacement';
         const replace = change === 'primary' ? init(nextEndpoint, nextToken)
-          : ['source', 'add-http', nextEndpoint, '--agent', 'hermes', '--token', nextToken];
+          : ['source', 'add-http', nextEndpoint, '--agent', 'hermes', '--token', nextToken, '--force'];
         const originalConfig = fs.readFileSync(configPath, 'utf8');
         const mainConfigPath = path.join(home, '.teamai', 'config.yaml');
         const apiKeyPath = path.join(home, '.teamai', 'apikey');

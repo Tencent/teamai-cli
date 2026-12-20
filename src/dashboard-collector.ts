@@ -13,7 +13,7 @@ import { isProcessAlive, resolveMonitorPid } from './pid-monitor.js';
 import { isCodexTool, normalizeToolName } from './utils/tool-names.js';
 import { redactWithEnv } from '@teamai/shared/redact';
 import { openRegularFile, readRegularFile } from '@teamai/shared/regular-file';
-import { acquireLock, releaseLock } from './update.js';
+import { acquireLock, releaseLock, withFileLock } from './update.js';
 import { DASHBOARD_COMPACTION_THRESHOLD, DASHBOARD_IDLE_TIMEOUT_MS, DASHBOARD_STALE_TIMEOUT_MS, DASHBOARD_STOPPED_DISPLAY_MS, CORRECTION_WINDOW_MS, CORRECTION_KEYWORDS, TRANSCRIPT_INTERRUPT_PREFIX, TRANSCRIPT_SYSTEM_PREFIXES, stripInjectedPrompt, TRANSCRIPT_REJECT_MARKERS, TRANSCRIPT_HOST_BLOCK_MARKERS, COPILOT_TOOL_ID, getDataHome, getMachineDashboardDir, type DashboardEvent, type DashboardEventType, type DashboardSession, type SessionMetrics, type RequestCostMetrics, type LocalConfig } from './types.js';
 import type { JsonValue } from '@teamai/shared/json';
 import { INTERVENTION_SCAN_MAX_BYTES, emptyTokenUsage, addTokenUsage, totalTokens, type TokenUsage } from '@teamai/tool-core/tokens';
@@ -1437,6 +1437,9 @@ function aggregateRequestDaily(records: readonly PricedRequestRecord[]) {
   return daily;
 }
 
+/** A request log reconcile waits at most ~250 ms for the request log lock, inside its foreground budget. */
+const REQUEST_LOG_LOCK_WAIT = { attempts: 10, delayMs: 25 };
+
 /** Upsert privacy-safe request details and retain only the latest 90 days locally. */
 export async function reconcileRequestLog(
   incoming: LocalRequestRecord[],
@@ -1445,57 +1448,49 @@ export async function reconcileRequestLog(
   const requestsPath = getRequestsPath();
   const lockPath = `${requestsPath}.lock`;
   const cutoff = now.getTime() - REQUEST_LOG_RETENTION_DAYS * 86_400_000;
-  let lock: fs.promises.FileHandle | undefined;
 
   try {
     await ensureDir(path.dirname(requestsPath));
 
-    for (let attempt = 0; attempt < 10 && !lock; attempt++) {
+    // The lock every writer of the request log takes, the pattern the events
+    // file's is (#804): a lock whose owner is gone is reclaimed (acquireLock),
+    // so a reconcile killed mid-run does not leave the log unwritable forever.
+    const { held } = await withFileLock(lockPath, REQUEST_LOG_LOCK_WAIT, async () => {
+      let existing = '';
+
       try {
-        lock = await fs.promises.open(lockPath, 'wx', 0o600);
-      } catch (e) {
-        if (!(e instanceof Error && 'code' in e && e.code === 'EEXIST')) throw e;
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        existing = await readRegularFile(requestsPath, 'utf-8');
+      } catch {
+        // First write.
       }
-    }
 
-    if (!lock) throw new Error('request log is busy');
-    let existing = '';
+      const records = new Map<string, LocalRequestRecord>();
 
-    try {
-      existing = await readRegularFile(requestsPath, 'utf-8');
-    } catch {
-      // First write.
-    }
+      for (const line of existing.split('\n')) {
+        const record = parseRequestLine(line);
 
-    const records = new Map<string, LocalRequestRecord>();
-
-    for (const line of existing.split('\n')) {
-      const record = parseRequestLine(line);
-
-      if (record && Date.parse(record.timestamp) >= cutoff) records.set(record.id, record);
-    }
-
-    for (const record of incoming) {
-      if (Date.parse(record.timestamp) >= cutoff) {
-        records.set(record.id, record);
+        if (record && Date.parse(record.timestamp) >= cutoff) records.set(record.id, record);
       }
-    }
 
-    const content = [...records.values()]
-      .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
-      .map((record) => JSON.stringify(record))
-      .join('\n');
+      for (const record of incoming) {
+        if (Date.parse(record.timestamp) >= cutoff) {
+          records.set(record.id, record);
+        }
+      }
 
-    const tempPath = `${requestsPath}.${process.pid}.${randomUUID()}.tmp`;
-    await fs.promises.writeFile(tempPath, content ? `${content}\n` : '', { encoding: 'utf-8', mode: 0o600 });
-    await fs.promises.rename(tempPath, requestsPath);
+      const content = [...records.values()]
+        .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
+        .map((record) => JSON.stringify(record))
+        .join('\n');
+
+      const tempPath = `${requestsPath}.${process.pid}.${randomUUID()}.tmp`;
+      await fs.promises.writeFile(tempPath, content ? `${content}\n` : '', { encoding: 'utf-8', mode: 0o600 });
+      await fs.promises.rename(tempPath, requestsPath);
+    });
+
+    if (!held) log.warn('dashboard: failed to update local request log: request log is busy');
   } catch (e) {
     log.warn(`dashboard: failed to update local request log: ${e instanceof Error ? e.message : String(e)}`);
-  } finally {
-    await lock?.close().catch(() => undefined);
-
-    if (lock) await fs.promises.unlink(lockPath).catch(() => undefined);
   }
 }
 
@@ -1835,7 +1830,10 @@ export function dedupeEvents(events: DashboardEvent[]): DashboardEvent[] {
 
       if (prev.tool !== e.tool && gap <= CROSS_TOOL_DEDUP_WINDOW_MS) {
         const carrier = eventPayloadScore(e) > eventPayloadScore(prev) ? e : prev; // tie -> prev (earlier)
-        result[idx] = { ...carrier, tool: preferTool(prev.tool, e.tool) };
+        // Keep the slot's timestamp: the carrier may be the later event, but
+        // replacing this slot with its timestamp would break the ascending
+        // order (a later event could then sit before an earlier one).
+        result[idx] = { ...carrier, timestamp: prev.timestamp, tool: preferTool(prev.tool, e.tool) };
         continue; // collapsed; do not push
       }
     }

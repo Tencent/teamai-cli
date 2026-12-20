@@ -2,10 +2,9 @@
 import path from 'node:path';
 import { writeFile as writeNewFile } from 'node:fs/promises';
 
-import matter from 'gray-matter';
 import { z } from 'zod';
 import { readFileSafe, writeFile, listFiles, ensureDir, pathExists } from '../utils/fs.js';
-import { FrontmatterDateSchema } from '../utils/frontmatter.js';
+import { FrontmatterDateSchema, parseMatter, stringifyFrontmatter } from '../utils/frontmatter.js';
 import { assertSafePath } from '../utils/path-safety.js';
 import { createGit, createGitWithBlockTimeout, getDefaultBranch, PUSH_BRANCH_PREFIX } from '../utils/git.js';
 import { isInWriteRoot, listLearningFiles } from '../utils/learnings-roots.js';
@@ -78,7 +77,7 @@ export async function findPromotionCandidates({ learningsDirs, votesDir, knowled
     let promotedTo: string | undefined;
 
     try {
-      const { data } = matter(content);
+      const { data } = parseMatter(content);
       title = FrontmatterTextSchema.parse(data.title) ?? docId;
       date = FrontmatterDateSchema.parse(data.date) ?? '';
       promotedTo = FrontmatterTextSchema.parse(data.promoted_to);
@@ -231,9 +230,9 @@ export async function markPromoted(
     throw new Error(`Cannot read source file: ${learning.path}`);
   }
 
-  const { data, content: body } = matter(originalContent);
+  const { data, content: body } = parseMatter(originalContent);
   data.promoted_to = relativePath;
-  const updated = matter.stringify(body, data);
+  const updated = stringifyFrontmatter(data, body);
 
   const markPath = learningsWriteDir
     && !isInWriteRoot(learning.path, learningsWriteDir)

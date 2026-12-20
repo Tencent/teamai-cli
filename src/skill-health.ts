@@ -56,7 +56,11 @@ export function calculateTeamHealth(
   for (const userStats of teamStats) {
     for (const [skillName, data] of Object.entries(userStats.skills)) {
       const existing = skillTotals.get(skillName);
-      const lastUsed = new Date(data.lastUsed);
+      const parsed = new Date(data.lastUsed);
+      // A stats file with a missing or unparsable lastUsed reads as '', which
+      // `new Date` turns into an invalid date; treat it as stale (epoch) so the
+      // health score stays finite instead of propagating NaN.
+      const lastUsed = Number.isNaN(parsed.getTime()) ? new Date(0) : parsed;
 
       if (existing) {
         existing.count += data.count;

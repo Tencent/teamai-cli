@@ -68,6 +68,7 @@ export const ADAPTER_REGISTRY: AdapterRegistry = {
   cursor: stored(BUILT_IN_TOOLS.cursor.platforms.cursor),
   opencode: stored(BUILT_IN_TOOLS.opencode.platforms.opencode),
   agy: stored(BUILT_IN_TOOLS.agy.platforms.agy),
+  grok: stored(BUILT_IN_TOOLS.grok.platforms.grok),
   pi: stored(BUILT_IN_TOOLS.pi.platforms.pi),
   omp: stored(BUILT_IN_TOOLS.pi.platforms.omp),
   muse: stored(BUILT_IN_TOOLS.muse.platforms.muse),

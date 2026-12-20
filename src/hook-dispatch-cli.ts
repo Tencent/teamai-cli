@@ -36,6 +36,7 @@ import { isHttpEnrolled, recordLoginEnrolment } from './hook-fast-path.js';
 import { channelsOf, toolOf } from './tool-registry.js';
 import { readStdin, takeHandedOffHookStdin } from './utils/hook-stdin.js';
 import { isSelfMode } from './types.js';
+import { findGitBashWindows } from './bundled-runtime.js';
 
 export { claudeHookRunsInAnotherHost };
 
@@ -464,6 +465,34 @@ export async function hookDispatchCli(
   matcher: string,
   options: HookDispatchOptions = {},
 ): Promise<void> {
+  // A detached child re-enters here to apply work the foreground hook saved.
+  // This runs before STDIN is read, so neither handoff consumes the hook payload.
+  const applyFile = process.env.TEAMAI_LOCAL_AGENT_APPLY_FILE;
+
+  if (applyFile) {
+    delete process.env.TEAMAI_LOCAL_AGENT_APPLY_FILE;
+    const { applyForegroundCommandHandoff } = await import('./local-agent.js');
+
+    try {
+      await applyForegroundCommandHandoff(applyFile);
+    } finally {
+      process.exit(0);
+    }
+  }
+
+  const inventoryReport = process.env.TEAMAI_LOCAL_AGENT_INVENTORY_REPORT;
+
+  if (inventoryReport) {
+    delete process.env.TEAMAI_LOCAL_AGENT_INVENTORY_REPORT;
+    const { reportDeferredInventory } = await import('./local-agent.js');
+
+    try {
+      await reportDeferredInventory(inventoryReport);
+    } finally {
+      process.exit(0);
+    }
+  }
+
   try {
     await runHookDispatch(event, tool, matcher, options);
   } finally {
@@ -491,8 +520,8 @@ async function runHookDispatch(
   // process is left to remove it: this pass is that removal (#1812).
   if (bgOnly) sweepStalePayloads();
 
-  if (claudeHookRunsInAnotherHost(tool, process.env, false)) {
-    log.debug('hook-dispatch: skipping claude hooks because Cursor or Copilot CLI has its own teamai hooks');
+  if (claudeHookRunsInAnotherHost(tool, process.env, false, undefined, event)) {
+    log.debug('hook-dispatch: skipping claude hooks because Cursor, Copilot, or Grok has its own teamai hooks');
 
     return;
   }
@@ -560,7 +589,7 @@ async function runHookDispatch(
 
     // This pass runs inside the login environment: it tells a later prompt whose command deferred that environment
     // whether the machine syncs over HTTP (hook-fast-path.ts runLoginDeferredHook).
-    if (process.platform !== 'win32' && channelsOf(tool).hooks.loginDeferrable) recordLoginEnrolment(raw, process.env);
+    if ((process.platform !== 'win32' || findGitBashWindows() !== null) && channelsOf(tool).hooks.loginDeferrable) recordLoginEnrolment(raw, process.env);
 
     // The detached pull needs the same directory as the capture, even when SessionStart omitted cwd.
     const sessionStartCwd = event === 'session-start' && localConfig ? inheritedCwd : undefined;
@@ -606,7 +635,7 @@ async function runHookDispatch(
     // A shipped tool needs no tool paths here, so the shipped ones stand in where no team config was read.
     const place = localConfig === null ? undefined : { scope: localConfig.scope, toolPaths: teamConfig?.toolPaths ?? {}, toolRoots: localConfig.toolRoots ?? {} };
 
-    if (claudeHookRunsInAnotherHost(tool, process.env, !selfCopilotCopyLoaded, place)) return;
+    if (claudeHookRunsInAnotherHost(tool, process.env, !selfCopilotCopyLoaded, place, event)) return;
 
     if (!bgOnly && tool === 'copilot') {
       if (options.copilotGlobal && selfCopilotCopyLoaded) return;
@@ -687,7 +716,13 @@ async function runHookDispatch(
       settling = spawnBackground(event, tool, matcher, JSON.stringify(stdin), cwd);
     }
 
-    let output = await runDispatch(dispatcher, event, matcher, stdin, tool, 'foreground');
+    // Grok fires an extra Stop when the session closes. Nothing is left to continue, the host waits at most
+    // 1.5s, and it ignores a decision. Background reporting still runs; the foreground reply does not.
+    const grokClosingStop = event === 'stop'
+      && (toolOf(tool)?.base ?? tool) === 'grok'
+      && (stdin.reason === 'channel_closed' || stdin.reason === 'shutdown');
+
+    let output = grokClosingStop ? null : await runDispatch(dispatcher, event, matcher, stdin, tool, 'foreground');
 
     // agy's one hooks.json entry runs the team's hooks too, through the bridge, and agy reads its own reply shape.
     if (agy) {

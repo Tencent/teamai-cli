@@ -104,6 +104,21 @@ describe('teamai ci write: the teamwiki update goes through teamai import', () =
     expect(await fse.pathExists(path.join(source, 'teamwiki'))).toBe(false);
   });
 
+  it('sets a nonzero exit code when the push fails', async () => {
+    mockPushRepoDirectly.mockRejectedValue(new Error('no credentials'));
+    const teamRepo = path.join(tmpDir, 'team-repo');
+    await fse.ensureDir(teamRepo);
+
+    const previous = process.exitCode;
+    process.exitCode = 0;
+    try {
+      await CiExtractMr.write(flags('https://github.com/org/repo/pull/7', teamRepo));
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
   it('pushes no teamwiki/ when the import changed nothing', async () => {
     mockStartImport.mockResolvedValue(importEnded(false));
     const teamRepo = path.join(tmpDir, 'team-repo');

@@ -28,7 +28,17 @@ export function githubApiUrlFor(host: string): string {
 }
 
 export function githubEnvToken(): string | null {
-  return process.env['GITHUB_TOKEN'] ?? process.env['GH_TOKEN'] ?? null;
+  // Trim and treat blank as absent, like getGitLabToken(): CI often declares
+  // GITHUB_TOKEN with an unset secret, and `$(cat token)` leaves a newline that
+  // undici rejects in the Authorization header. Every githubTokenFor() caller
+  // (gh-cli, mr-comment, read-rejections, extract-mr, mr-hint) goes through here.
+  for (const raw of [process.env['GITHUB_TOKEN'], process.env['GH_TOKEN']]) {
+    const token = raw?.trim();
+
+    if (token) return token;
+  }
+
+  return null;
 }
 
 /** The token for a repository on `host`: `GITHUB_TOKEN` or `GH_TOKEN` on the server `GITHUB_SERVER_URL` names, else none. */
