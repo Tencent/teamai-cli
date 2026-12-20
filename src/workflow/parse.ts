@@ -1391,6 +1391,14 @@ function referenceDiagnostics({ file, lineCounter }: ParseContext, files: Workfl
   const child = files.runnable(workflow);
 
   if (!child) {
+    const matches = files.aliases?.get(workflow);
+
+    if (matches && matches.length > 1) {
+      const names = matches.map(({ name }) => name).sort().join(', ');
+
+      return [locate(file, lineCounter, node, `${field}.workflow`, `${label} uses ambiguous workflow alias "${workflow}". Use one of the workflow names (${names}).`)];
+    }
+
     return [locate(file, lineCounter, node, `${field}.workflow`,
       `${label} runs workflow "${workflow}", which has no runnable version; fix or add workflows/${workflow}.yaml or workflows/${workflow}/WORKFLOW.yaml`)];
   }

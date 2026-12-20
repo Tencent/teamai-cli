@@ -1069,7 +1069,7 @@ Claude Code、Codex 等编程会话可以替与它协作的人运行团队工作
 
 `resume`、`next --takeover` 和驱动在 `next` 中的认领遵循同一规则。
 
-`alias` 是 `workflow start` 可选的第二个名称，必须是单个 token，也是人们看到的名称：生成的 skill、`teamai list workflows` 和仪表盘都先显示它。别名若与另一个工作流的别名或名称相同，就不启动任何工作流（`alias_conflict`）。请用名称启动这些工作流。
+`alias` 为工作流指定一个单独的词作为别名。生成的 skill、`teamai list workflows` 和仪表盘优先显示别名。`workflow start` 和步骤中的 `workflow:` 引用都优先匹配团队工作流的名称，其次匹配唯一的团队别名，最后查找内置工作流。多个工作流共用同一别名且没有工作流以它为名时，请改用工作流名称（`alias_conflict`）。
 
 ```console
 $ teamai list workflows

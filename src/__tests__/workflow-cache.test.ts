@@ -93,42 +93,6 @@ afterEach(() => {
 });
 
 describe('workflow cache', () => {
-  it.each(['unique', 'invalid duplicate', 'kept alias'])('validates a team workflow that calls another by its alias (%s)', async (state) => {
-    const config = testConfig();
-    const repository = initializeTeamRepository(config);
-    const check = `schemaVersion: v1alpha1
-name: check
-alias: lint
-description: Check the project.
-steps:
-  - id: check
-    command: echo checked
-`;
-    writeWorkflow(config, 'check', check);
-
-    if (state === 'invalid duplicate') {
-      writeWorkflow(config, 'extra', check.replace('name: check', 'name: extra').replace('command: echo checked', 'workflow: missing'));
-    } else if (state === 'kept alias') {
-      await syncScorersThenWorkflows(config);
-      writeWorkflow(config, 'check', check.replace('alias: lint', 'alias: next').replace('command: echo checked', 'workflow: missing'));
-    }
-
-    writeWorkflow(config, 'build', `schemaVersion: v1alpha1
-name: build
-description: Build the project.
-steps:
-  - id: lint
-    workflow: lint
-`);
-    repository.commit('add workflow called by alias');
-
-    const result = await syncScorersThenWorkflows(config);
-
-    expect(result.invalid).toHaveLength(state === 'unique' ? 0 : 1);
-    expect(await loadCachedWorkflow(config, 'build')).not.toBeNull();
-    expect((await loadCachedWorkflow(config, 'lint'))?.definition.name).toBe('check');
-  });
-
   it('stores the team revision when the knowledge path is a symlink alias', async () => {
     const directConfig = testConfig();
     const linkedKnowledge = path.join(path.dirname(directConfig.repo.localPath), 'knowledge-link');
@@ -1891,6 +1855,45 @@ steps:
     ]);
     expect(result.unrunnable).toEqual(['workflows/ship.yaml']);
     expect(result.cached).toEqual(['build']);
+  });
+
+  it.each(['unique', 'invalid duplicate', 'kept alias', 'name wins'])('resolves a chain of workflow aliases (%s)', async (state) => {
+    const config = testConfig();
+    const check = VALID.replace('name: build', 'name: check\nalias: lint');
+    writeWorkflow(config, 'check', check);
+
+    if (state === 'invalid duplicate') {
+      writeWorkflow(config, 'extra', check.replace('name: check', 'name: extra').replace('command: node compile.js', 'workflow: missing'));
+    } else if (state === 'kept alias') {
+      await syncScorersThenWorkflows(config);
+      writeWorkflow(config, 'check', check.replace('alias: lint', 'alias: next').replace('command: node compile.js', 'workflow: missing'));
+    } else if (state === 'name wins') {
+      writeWorkflow(config, 'extra', check.replace('name: check', 'name: extra'));
+      writeWorkflow(config, 'lint', VALID.replace('name: build', 'name: lint'));
+    }
+
+    writeWorkflow(config, 'build', VALID.replace('name: build', 'name: build\nalias: compile').replace('command: node compile.js', 'workflow: lint'));
+    writeWorkflow(config, 'ship', VALID.replace('name: build', 'name: ship').replace('command: node compile.js', 'workflow: compile'));
+
+    const result = await syncScorersThenWorkflows(config);
+
+    expect(result.invalid).toHaveLength(state === 'invalid duplicate' || state === 'kept alias' ? 1 : 0);
+    expect(result.cached).toEqual(expect.arrayContaining(['build', 'ship']));
+    expect((await loadCachedWorkflow(config, 'lint'))?.definition.name).toBe(state === 'name wins' ? 'lint' : 'check');
+  });
+
+  it('names both workflows when a step uses an ambiguous alias', async () => {
+    const config = testConfig();
+    for (const name of ['check', 'extra']) writeWorkflow(config, name, VALID.replace('name: build', `name: ${name}\nalias: lint`));
+    writeWorkflow(config, 'build', VALID.replace('command: node compile.js', 'workflow: lint'));
+
+    const result = await syncScorersThenWorkflows(config);
+
+    expect(result.invalid.map(formatDiagnostic)).toEqual([
+      'workflows/build.yaml:6: field "steps[0].workflow": step "compile" uses ambiguous workflow alias "lint". Use one of the workflow names (check, extra).',
+    ]);
+    expect(result.cached).toEqual(['check', 'extra']);
+    expect(await loadCachedWorkflow(config, 'lint')).toBeNull();
   });
 
   it.each(['', 'alias-'])('reports recursion in every file of the cycle through %s names', async (prefix) => {

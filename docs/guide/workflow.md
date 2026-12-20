@@ -1069,7 +1069,7 @@ A coding session, such as Claude Code or Codex, can run a team workflow for the 
 
 `resume`, `next --takeover`, and a driver's `next` claim follow the same rule.
 
-`alias` is an optional second name for `workflow start`, a single token, and the name people see: the generated skill, `teamai list workflows` and the dashboard show it first. An alias that another workflow also uses, or takes as its name, starts nothing (`alias_conflict`). Start those workflows by name.
+`alias` gives a workflow a second name, a single token. The generated skill, `teamai list workflows` and the dashboard show it first. Both `workflow start` and a step's `workflow:` reference prefer an exact team workflow name, then a unique team alias, then a built-in workflow. If several workflows share an alias and none has that name, use a workflow name instead (`alias_conflict`).
 
 ```console
 $ teamai list workflows
