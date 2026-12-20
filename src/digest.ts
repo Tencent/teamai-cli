@@ -517,14 +517,17 @@ export function formatTrendLines(trends: TeamTrends): string[] {
 
   const representedEnded = RUN_MODES.reduce((sum, mode) => {
     const own = trends.modes[mode];
+
     return sum + (own?.current.sessionsEnded ?? 0) + (own?.previous.sessionsEnded ?? 0);
   }, 0);
+
   const partialCoverage = representedEnded < current.sessionsEnded + previous.sessionsEnded;
 
   for (const mode of RUN_MODES) {
     const own = trends.modes[mode];
 
     if (!own || own.current.sessionsEnded + own.previous.sessionsEnded === 0) continue;
+
     const modeEnded = own.current.sessionsEnded + own.previous.sessionsEnded;
     const coverage = partialCoverage ? ` · partial coverage: ${modeEnded} of ${current.sessionsEnded + previous.sessionsEnded} ended` : '';
     lines.push(`  ${TREND_MODE_LABELS[mode]}: ended ${comparison(String(own.current.sessionsEnded), String(own.previous.sessionsEnded))} · success ${comparison(formatPercent(own.current.successRate), formatPercent(own.previous.successRate))} · correction ${comparison(formatPercent(own.current.correctionRate), formatPercent(own.previous.correctionRate))}${coverage}`);
