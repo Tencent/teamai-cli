@@ -8,7 +8,7 @@
  * dropped it. Metadata only — the dashboard must not return SKILL.md bodies
  * or environment values.
  */
-import matter from 'gray-matter';
+import { parseMatter } from '../utils/frontmatter.js';
 import { describeDeliveryConflict, resolveDesiredSkills } from '../resources/desired.js';
 import { installOf, locate, writable } from '../locate.js';
 import { getHandler } from '../resources/index.js';
@@ -58,7 +58,7 @@ async function skillDescription(sourcePath: string): Promise<string | null> {
   if (raw === null) return null;
 
   try {
-    const { data } = matter(raw);
+    const { data } = parseMatter(raw);
     const description = FrontmatterDescriptionSchema.parse(data).description?.trim();
 
     return description ? description : null;

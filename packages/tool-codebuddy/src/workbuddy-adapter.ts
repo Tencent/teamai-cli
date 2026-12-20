@@ -194,12 +194,13 @@ function readMeta(jsonlPath: string): WorkBuddyMeta {
 // ---------------------------------------------------------------------------
 
 export class WorkBuddyAdapter extends AgentAdapter {
-  readonly platform = 'workbuddy';
+  readonly platform: string;
   private readonly storageRoot: string;
 
   /** @param storageRoot The session store (the registry passes the member's, `sessionStoreDir`). */
-  constructor(storageRoot: string, private readonly processes: Processes) {
+  constructor(storageRoot: string, private readonly processes: Processes, platform = 'workbuddy') {
     super();
+    this.platform = platform;
     this.storageRoot = storageRoot;
   }
 

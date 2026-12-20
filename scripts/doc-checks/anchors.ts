@@ -116,7 +116,7 @@ for (const file of files) {
     const hash = link.indexOf('#');
 
     if (hash < 0 || hash === link.length - 1) continue;
-    const encodedRelative = link.slice(0, hash);
+    const encodedRelative = link.slice(0, hash).split('?')[0];
     let relative = encodedRelative;
 
     try {

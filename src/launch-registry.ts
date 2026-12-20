@@ -25,6 +25,7 @@ export const LAUNCH_ADAPTERS = {
   kiro: BUILT_IN_TOOLS.kiro.launch.kiro,
   hermes: BUILT_IN_TOOLS.hermes.launch.hermes,
   agy: BUILT_IN_TOOLS.agy.launch.agy,
+  grok: BUILT_IN_TOOLS.grok.launch.grok,
 } as const satisfies Record<string, LaunchAdapter>;
 
 export type LaunchAdapterId = keyof typeof LAUNCH_ADAPTERS;
@@ -42,7 +43,7 @@ export type LaunchAdapterOf<T extends LaunchedToolId> = (typeof LAUNCH_ADAPTERS)
  * of those, and no Claude or Codex, now gets OpenCode. Moving OpenCode last instead would change the default judge.
  */
 // oxlint-disable-next-line teamai/tool-facts -- priority order; tools.type-test.ts checks it holds every tool TOOLS.launch names
-export const LAUNCH_ORDER = ['claude', 'claude-internal', 'tclaude', 'codex', 'codex-internal', 'tcodex', 'opencode', 'codebuddy', 'workbuddy', 'workbuddypro', 'openclaw', 'cursor', 'copilot', 'qoder', 'kiro', 'pi', 'omp', 'muse', 'hermes', 'agy'] as const satisfies readonly LaunchedToolId[];
+export const LAUNCH_ORDER = ['claude', 'claude-internal', 'tclaude', 'codex', 'codex-internal', 'tcodex', 'opencode', 'codebuddy', 'workbuddy', 'workbuddypro', 'openclaw', 'cursor', 'copilot', 'qoder', 'kiro', 'pi', 'omp', 'muse', 'hermes', 'agy', 'grok'] as const satisfies readonly LaunchedToolId[];
 
 export type LaunchOrderTool = (typeof LAUNCH_ORDER)[number];
 
@@ -115,13 +116,17 @@ export function launchTargetOf(name: string): LaunchTarget | undefined {
 
 /**
  * The variable `tool`'s command reads its home from, or undefined: a tool an instance may extend names it in
- * `RELOCATABLE_TOOLS`, which also refuses it as an instance's `home.env`; any other in its launch profile (`ConfinedLaunch.homeEnv`).
+ * `RELOCATABLE_TOOLS` or its descriptor's `home.rootVariable`, which also refuses it as an instance's `home.env`;
+ * any other in its launch profile (`ConfinedLaunch.homeEnv`).
  */
 export function homeVariableOf(tool: string): string | undefined {
   if (Object.hasOwn(RELOCATABLE_TOOLS, tool)) return RELOCATABLE_TOOLS[tool]?.envVar;
   const launched = LAUNCH_ORDER.find((one) => one === tool);
 
   if (launched === undefined) return undefined;
+  const { home }: ShippedDescriptor = descriptorOf(launched);
+
+  if (home.rootVariable !== undefined) return home.rootVariable;
   const adapter: LaunchAdapter = launchAdapterOf(launched);
 
   return adapter.confined?.homeEnv;

@@ -1288,6 +1288,18 @@ async function buildProjectRulesHookChecks(ctx: DoctorContext): Promise<Check[]>
 
   const { isDshInstalled } = await import('./dsh-hooks.js');
 
+  // The healthy-path check below is gated on dsh being enabled, so an installed
+  // but unregistered dsh would otherwise be invisible to every surface (#2262).
+  if (isAgentExcluded(localConfig, 'dsh') && await isDshInstalled()) {
+    checks.push({
+      name: 'DeepSeek Harness is registered with teamai',
+      source: 'local',
+      check: async () => false,
+      fix: 'DeepSeek Harness is installed but not registered with teamai (it is outside enabledAgents), so it receives '
+        + 'none of the skills, rules or hooks. Add it at init (`--agent dsh`) or in the config\'s enabledAgents, then run `teamai pull`.',
+    });
+  }
+
   if (!isAgentExcluded(localConfig, 'dsh') && await isDshInstalled()) {
     const { isDshHooksMounted, resolveDshHomePatchPath, resolveDshHookConfigPath } = await import('./dsh-hooks.js');
     const configPath = resolveDshHookConfigPath();
@@ -2372,6 +2384,8 @@ export async function buildEnvDeliveryCheck(ctx: DoctorContext): Promise<Check[]
   const { directoryEnv } = await import('./resources/env-loader.js');
   const dir = localConfig.scope === 'project' && localConfig.projectRoot ? localConfig.projectRoot : process.cwd();
   const directory = isLoaderOwed ? await directoryEnv(localConfig, dir) : null;
+  // Each problem may already end with its own sentence, so the advice adds the one period.
+  const detail = problems.map((problem) => problem.replace(/\.$/, '')).join('; ');
 
   return [
     {
@@ -2380,7 +2394,7 @@ export async function buildEnvDeliveryCheck(ctx: DoctorContext): Promise<Check[]
       check: async () => problems.length === 0,
       fix: problems.length === 0
         ? 'Run `teamai pull` to inject env variables into shell profile'
-        : `${problems.join('; ')}. Run \`teamai pull\` after fixing the cause, then open a new shell.`,
+        : `${detail}. Run \`teamai pull\` after fixing the cause, then open a new shell.`,
     },
     // Several projects open at once each load their own env (#1018): this
     // asks the loader, in a real shell started here, which env.sh it loads.

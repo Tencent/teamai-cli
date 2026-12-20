@@ -27,7 +27,7 @@ const SIZES_EXAMPLE = 'S=40,3 M=200,10 L=800,30';
 
 const SIZE_PART = /^(S|M|L)=(\d+),(\d+)$/;
 
-/** `--sizes` as the workflow's `sizes` input gives it: S, M and L, each once, as `<name>=<lines>,<files>`. */
+/** `--sizes` as the workflow's `sizes` input gives it: S, M and L, each once, as `<name>=<lines>,<files>`, each bound holding more than the one before it. */
 function parseSizes(text: string): { ok: true; sizes: Sizes } | Refusal {
   const refusal: Refusal = { ok: false, code: 'invalid_arguments', message: `--sizes "${text}" is not S, M and L, each as <name>=<lines>,<files>, such as "${SIZES_EXAMPLE}".` };
   const found = new Map<Bounded, { lines: number; files: number }>();
@@ -42,7 +42,15 @@ function parseSizes(text: string): { ok: true; sizes: Sizes } | Refusal {
 
   const [s, m, l] = BOUNDED.map((name) => found.get(name));
 
-  return s && m && l ? { ok: true, sizes: { S: s, M: m, L: l } } : refusal;
+  if (!s || !m || !l) return refusal;
+
+  // sizeOf takes the first bound that fits, so a bound that does not hold more than the one before it would label a
+  // change twice or leave the larger bound unreachable.
+  if (!(s.lines >= 1 && s.files >= 1 && s.lines < m.lines && m.lines < l.lines && s.files < m.files && m.files < l.files)) {
+    return { ok: false, code: 'invalid_arguments', message: `--sizes "${text}" must grow from S to L, in lines and in files, each count at least 1, such as "${SIZES_EXAMPLE}".` };
+  }
+
+  return { ok: true, sizes: { S: s, M: m, L: l } };
 }
 
 /** The smallest of S, M and L whose limits both `lines` and `files` fit, else XL. */

@@ -608,6 +608,13 @@ const ROWS: readonly MatrixRow[] = [
     existingDirs: ['~/.config/muse'], installed: { probe: '~/.config/muse', met: true },
     source: "Muse 1.4.10 session log: teamai's user-level SessionStart hook runs in every workspace, so it adds the blocks there (#1221)",
   },
+  {
+    tool: 'grok', scope: 'user', env: { GROK_HOME: '/grok' },
+    writes: [{ at: '/grok/rules/teamai-context.md', owned: true, header: null }],
+    existingDirs: ['/grok'], installed: { probe: '/grok', met: true },
+    reads: [{ at: '/grok/rules', when: 'always' }],
+    source: 'Grok CLI: GROK_HOME moves the user rules directory that holds teamai-context.md',
+  },
 ];
 
 describeLocateMatrix('blocks', ROWS);

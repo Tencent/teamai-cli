@@ -370,9 +370,10 @@ describe('Copilot built-in hooks in project scope', () => {
     expect(shell.status).toBe(0);
     expect(shell.stdout.trim()).toBe('team-hook');
     if (legacyGuard) {
-      const cursorPrefix = teamCommand.slice(0, teamCommand.indexOf('if [ -n "$COPILOT_PROJECT_DIR" ]'));
+      // The legacy guard predates Grok: keep only the Cursor prefix, before the Grok guard was inserted.
+      const legacyPrefix = teamCommand.slice(0, teamCommand.indexOf('if [ -n "$GROK_HOOK_EVENT" ]'));
       const entry = settings.hooks.Stop.find((stopEntry: { description: string }) => stopEntry.description.startsWith('[teamai:hook:'));
-      entry.hooks[0].command = cursorPrefix + 'if [ -n "$COPILOT_PROJECT_DIR" ] && grep -q -- \'--tool copilot\' "$COPILOT_PROJECT_DIR/.github/hooks/teamai.json" 2>/dev/null; then exit 0; fi; echo team-hook';
+      entry.hooks[0].command = legacyPrefix + 'if [ -n "$COPILOT_PROJECT_DIR" ] && grep -q -- \'--tool copilot\' "$COPILOT_PROJECT_DIR/.github/hooks/teamai.json" 2>/dev/null; then exit 0; fi; echo team-hook';
       write(path.join(dir, '.claude/settings.local.json'), JSON.stringify(settings));
     }
     // Recover ownership from committed team hooks if the installation manifest is lost.

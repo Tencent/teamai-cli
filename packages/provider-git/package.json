@@ -1,0 +1,9 @@
+{
+  "name": "@teamai/provider-git",
+  "private": true,
+  "type": "module",
+  "description": "The transport-only source-control provider for arbitrary Git hosts; bundled into teamai-cli.",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

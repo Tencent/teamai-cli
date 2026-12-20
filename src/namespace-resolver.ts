@@ -39,6 +39,69 @@ export function isActiveNamespace(active: readonly string[], namespace: string):
 }
 
 /**
+ * The entries of `requested` that name none of `namespaces`, by the rule
+ * `isActiveNamespace` applies. A namespace command refuses these instead of
+ * reporting a change it did not make: an admin who typos
+ * `--remove-namespaces` otherwise reads success while the role or project keeps
+ * the namespace, and its resources stay delivered.
+ */
+export function namespacesNamingNothing(namespaces: readonly string[], requested: readonly string[]): string[] {
+    return requested.filter((name) => !isActiveNamespace(namespaces, name));
+}
+
+/**
+ * The declared spellings `requested` names among `namespaces`, decided once for
+ * the whole list.
+ *
+ * An exact spelling wins over a case-folded one, at this level rather than per
+ * caller list: a project that declares `common` under `skills` and `COMMON`
+ * under `knowledge` loses only `common` when asked for `common`. Folding each
+ * resource type's own list would drop both spellings, which is a revocation
+ * nobody asked for. A name with no exact spelling takes every folded match, as
+ * `withoutNamespaces` does. Callers report names that match nothing with
+ * `namespacesNamingNothing` first.
+ */
+export function namespacesNamedBy(namespaces: readonly string[], requested: readonly string[]): string[] {
+  const named = new Set<string>();
+
+  for (const name of requested) {
+    if (namespaces.includes(name)) {
+      named.add(name);
+
+      continue;
+    }
+
+    const folded = caseFoldKey(name);
+
+    for (const namespace of namespaces) {
+      if (caseFoldKey(namespace) === folded) named.add(namespace);
+    }
+  }
+
+  return [...named];
+}
+
+/**
+ * `namespaces` without the entries `remove` names. An exact name removes only
+ * that spelling; otherwise the case-folded match is removed, as
+ * `isActiveNamespace` matches namespaces to their directory case-folded.
+ *
+ * A list that spans several resource types should resolve its names with
+ * `namespacesNamedBy` first and remove those spellings exactly, so the exact
+ * match is decided for the whole set rather than one list at a time.
+ */
+export function withoutNamespaces(namespaces: readonly string[], remove: readonly string[]): string[] {
+    const exact = new Set(remove);
+    const folded = new Set<string>();
+
+    for (const name of remove) {
+        if (!namespaces.includes(name)) folded.add(caseFoldKey(name));
+    }
+
+    return namespaces.filter((namespace) => !exact.has(namespace) && !folded.has(caseFoldKey(namespace)));
+}
+
+/**
  * The position of `namespace` in `active`, 1-based, or 0 when it is not active.
  * The root has no namespace and ranks 0.
  *

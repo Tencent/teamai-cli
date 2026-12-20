@@ -341,6 +341,9 @@ describe.skipIf(process.platform === 'win32')('doctor, pull --dry-run and backgr
     const app = m.project(path.join(caseDir('dry-run'), 'app'));
     const exclude = excludeFileOf(m, app);
     m.teamCommit({ 'rules/team-rule.md': null, 'rules/new-rule.md': rule('New'), 'rules/other-rule.md': rule('Other'), 'skills/fe/new-skill/SKILL.md': skillMd('new-skill') });
+    // A dry run reads the clone as it is and does not fetch, so the preview is of this commit only once the clone has it.
+    m.git(['fetch', '-q', 'origin', 'main'], teamClone(m));
+    m.git(['reset', '-q', '--hard', 'origin/main'], teamClone(m));
     const before = read(exclude);
 
     const preview = m.teamai(['pull', '--dry-run'], app);
@@ -536,7 +539,9 @@ describe.skipIf(process.platform === 'win32')('doctor, pull --dry-run and backgr
       expect(status(m, app)).toEqual([]);
       expect(pulled.output.split(unreadable)).toHaveLength(2);
 
-      expect(m.teamai(['pull', '--dry-run'], app)).toContain(`[dry-run] ${unreadable}`);
+      const preview = m.run(process.execPath, [CLI, 'pull', '--dry-run'], app);
+      expect(preview.code).toBe(1);
+      expect(preview.output).toContain(`[dry-run] ${unreadable}`);
       expect(read(exclude)).toBe(listed);
 
       const doctor = m.teamai(['doctor'], app);

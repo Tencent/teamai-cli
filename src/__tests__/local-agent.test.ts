@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import fse from 'fs-extra';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { identityOf, signalChild } from '@teamai/shared/process-group';
 import { agentHookDescription } from '../hooks.js';
 import { keepCodexHookTrust, trustCodexHooks } from '../codex-trust.js';
 import { TEAMAI_CLAUDEMD_START } from '../types.js';
@@ -81,6 +82,337 @@ async function setupConfig(bindings: Record<string, unknown> = {}, token = 'test
 function enrolled(...dirs: string[]): Record<string, unknown> {
   return Object.fromEntries(dirs.map((dir) => [dir, { projectId: 0, projectName: '__pending__', boundAt: '2026-01-01T00:00:00.000Z' }]));
 }
+
+describe('local-agent: Knot A2A control', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('keeps the existing HTTP site and its credentials when adding Knot', async () => {
+    const original = 'https://other-clawpro.example.com';
+    await setupConfig({}, 'hk-existing', original);
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    const config = { ...await fse.readJson(configFile), agentTokens: { codebuddy: 'sk-existing-codebuddy' } };
+
+    await fse.writeJson(configFile, config);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ projects: [] }));
+    const { sourceAddHttp } = await import('../source.js');
+    const options = { agent: 'knot', token: 'sk-new-knot' };
+
+    await expect(sourceAddHttp('https://new-clawpro.example.com', options)).rejects.toThrow('already initialized');
+    expect(await fse.readJson(configFile)).toEqual(config);
+    await sourceAddHttp(original, options);
+    expect(await fse.readJson(configFile)).toMatchObject({
+      endpoint: original, token: 'hk-existing',
+      agentTokens: { codebuddy: 'sk-existing-codebuddy', knot: 'sk-new-knot' },
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('runs the Knot installer with the worker runtime on PATH', async () => {
+    const bin = path.join(tmpDir, 'bin');
+    await fse.outputFile(
+      path.join(bin, 'knot-runtime-fixture'),
+      '#!/bin/sh\n[ "$KNOT_JWT_TOKEN" = "fixture-credential" ] && [ "$CLAWPRO_A2A_KNOT_APPROVED_BOT_ID" = "fixture-bot" ]\n',
+      { mode: 0o700 },
+    );
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('KNOT_JWT_TOKEN', 'fixture-credential');
+    const { execPluginCommand } = await import('../local-agent.js');
+
+    await expect(execPluginCommand('knot-runtime-fixture', 5_000, {
+      knotRuntime: { agentId: 'fixture-bot', workspace: tmpDir },
+    })).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')('registers Knot before selecting a project and pins the reported device scope', async () => {
+    const workspace = path.join(tmpDir, 'knot');
+    const bin = path.join(tmpDir, 'bin');
+    await fse.ensureDir(workspace);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "knot-cli v0.37.4\\n"\n', { mode: 0o700 });
+    await setupConfig({}, 'sk-existing-other-runtime', 'https://control.example.com');
+    const configPath = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configPath, { ...await fse.readJson(configPath), agentTokens: { knot: 'sk-new-knot' } });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', '1234567890abcdef');
+    vi.stubEnv('CLAWPRO_A2A_KNOT_APPROVED_BOT_ID', undefined);
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({}, { status: 403 }))
+      .mockResolvedValue(Response.json({ ok: true, instance_id: 'local-knot-abcdef' }));
+    const { loadLocalAgentConfig, runKnotA2aControl } = await import('../local-agent.js');
+
+    expect(await runKnotA2aControl(workspace, true, 'new-knot-bot')).toBe(false);
+    expect((await loadLocalAgentConfig())?.knotRuntime).toBeUndefined();
+    expect(await runKnotA2aControl(workspace, true, 'new-knot-bot')).toBe(true);
+    expect(await runKnotA2aControl(workspace, true, 'other-bot')).toBe(false);
+    const config = await loadLocalAgentConfig();
+    expect(config?.knotRuntime).toEqual({ agentId: 'new-knot-bot', workspace: await fs.promises.realpath(workspace) });
+    expect(config?.knotWorkspaceBinding).toBeUndefined();
+    expect(config?.token).toBe('sk-existing-other-runtime');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const [url, request] = fetch.mock.calls[1]!;
+    expect(String(url)).toMatch(/\/api\/local-agent\/report$/);
+    expect(new Headers(request?.headers).get('Authorization')).toBe('Bearer sk-new-knot');
+    expect(JSON.parse(String(request?.body))).toMatchObject({ agent_type: 'knot', agent_version: '0.37.4' });
+    expect(JSON.parse(String(request?.body))).not.toHaveProperty('default_workspace');
+  });
+
+
+  it.skipIf(process.platform === 'win32')('binds before reporting the approved workspace and revokes it when approval is removed', async () => {
+    const workspace = path.join(tmpDir, 'workspace');
+    const skill = '---\nname: review\n---\n# Review\n';
+    const skillFile = path.join(workspace, '.agent', 'skills', 'review', 'SKILL.md');
+    const outside = path.join(tmpDir, 'outside.md');
+    const link = path.join(workspace, '.agent', 'skills', 'linked', 'SKILL.md');
+    const bin = path.join(tmpDir, 'bin');
+    await fse.outputFile(skillFile, skill);
+    await fse.outputFile(outside, 'Outside');
+    await fse.ensureDir(path.dirname(link));
+    await fse.symlink(outside, link);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "knot-cli v0.37.4\\n"\n', { mode: 0o700 });
+    await setupConfig({ [workspace]: { projectId: 5, ideType: 'codebuddy', boundAt: '2026-01-01T00:00:00Z' } }, 'sk-other', 'https://control.example.com');
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, { ...await fse.readJson(configFile), agentTokens: { knot: 'sk-knot' } });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('CLAWPRO_A2A_KNOT_APPROVED_BOT_ID', 'test-knot-bot');
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', '1234567890abcdef');
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+    const calls: Array<{ route: string; authorization: string | null; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const route = new URL(String(input)).pathname;
+      const body: Record<string, unknown> | undefined = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ route, authorization: new Headers(init?.headers).get('Authorization'), body });
+
+      if (route.endsWith('/projects/mine')) return Response.json({ projects: [{ id: 5, name: 'Pilot' }] });
+      if (route.endsWith('/sync')) return Response.json({ ok: true, plugin_config_revision: 'absent' });
+      if (route.endsWith('/get-config')) return Response.json({});
+      return Response.json({ ok: true, instance_id: `local-knot-${String(body?.local_agent_id).slice(-6).toLowerCase()}` });
+    });
+    const { bindCurrentProject, loadLocalAgentConfig, runKnotA2aControl } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    await bindCurrentProject({ agent: 'knot', cwd: workspace, projectId: 5 });
+    const enrolledConfig = await loadLocalAgentConfig();
+
+    expect(enrolledConfig?.workspaceBindings[workspace]).toMatchObject({ projectId: 5, ideType: 'codebuddy' });
+    expect(enrolledConfig?.knotWorkspaceBinding).toEqual({ workspace, projectId: 5 });
+    const controlled = await runKnotA2aControl(workspace, true);
+    expect(controlled, JSON.stringify({ routes: calls.map((call) => call.route), warnings: vi.mocked(log.warn).mock.calls })).toBe(true);
+    expect(calls.map((item) => item.route)).toEqual([
+      '/api/projects/mine', '/api/local-agent/report', '/api/local-agent/report', '/api/local-agent/sync', '/api/local-agent/get-config',
+    ]);
+    expect(calls.every((item) => item.authorization === 'Bearer sk-knot')).toBe(true);
+    expect(calls[1]?.body).not.toHaveProperty('default_workspace');
+    expect(calls[2]?.body).toMatchObject({ agent_type: 'knot', agent_version: '0.37.4', default_workspace: workspace,
+      knot_agent_id: 'test-knot-bot', workspaces: [{ path: workspace, project_id: 5, ide_type: 'knot',
+        skills: [{ slug: 'review', content_sha256: createHash('sha256').update(skill).digest('hex') }] }] });
+    vi.stubEnv('CLAWPRO_A2A_KNOT_APPROVED_BOT_ID', undefined);
+    expect(await runKnotA2aControl(workspace, false)).toBe(false);
+    expect(calls[5]?.body).toMatchObject({ agent_type: 'knot', default_workspace: '', knot_agent_id: '' });
+  });
+
+  it.skipIf(process.platform === 'win32')('derives distinct local_agent_id per Knot Bot, lists/binds/unbinds projects, and parses skill names', async () => {
+    const workspace = path.join(tmpDir, 'knot-loop');
+    const skill = '---\nname: Code Review\n---\n# Review\n';
+    const largeSkill = `---\nname: Large Query\n---\n${'y'.repeat(140 * 1024)}\n`;
+    const oversized = 'x'.repeat(1024 * 1024 + 10);
+    const bin = path.join(tmpDir, 'bin');
+    await fse.outputFile(path.join(workspace, '.agent', 'skills', 'review', 'SKILL.md'), skill);
+    await fse.outputFile(path.join(workspace, '.agent', 'skills', 'large-query', 'SKILL.md'), largeSkill);
+    await fse.outputFile(path.join(workspace, '.agent', 'skills', 'huge', 'SKILL.md'), oversized);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "Version: v0.38.2\\n"\n', { mode: 0o700 });
+    await setupConfig({}, undefined, 'https://control.example.com');
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, { ...await fse.readJson(configFile), agentTokens: { knot: 'sk-knot-loop' } });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', undefined);
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+
+    const { buildAgentIdentityPayload, bindCurrentProject, loadLocalAgentConfig, runKnotA2aControl, scanKnotA2aSkills } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    const idA = buildAgentIdentityPayload({ tool: 'knot', knotAgentId: 'bot-a' }).local_agent_id;
+    const idB = buildAgentIdentityPayload({ tool: 'knot', knotAgentId: 'bot-b' }).local_agent_id;
+    expect(idA).not.toBe(idB);
+
+    const scanned = await scanKnotA2aSkills(workspace);
+    expect(scanned).toEqual([
+      {
+        slug: 'large-query',
+        display_name: 'Large Query',
+        source: 'local',
+        content_sha256: createHash('sha256').update(largeSkill).digest('hex'),
+      },
+      {
+        slug: 'review',
+        display_name: 'Code Review',
+        source: 'local',
+        content_sha256: createHash('sha256').update(skill).digest('hex'),
+      },
+    ]);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('huge'));
+
+    const calls: Array<{ route: string; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const route = new URL(String(input)).pathname;
+      const body: Record<string, unknown> | undefined = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ route, body });
+      if (route.endsWith('/projects/mine')) return Response.json({ projects: [{ id: 5, name: 'Harness' }] });
+      if (route.endsWith('/sync')) return Response.json({ ok: true, plugin_config_revision: 'absent' });
+      if (route.endsWith('/get-config')) return Response.json({});
+      return Response.json({ ok: true, instance_id: `local-knot-${String(body?.local_agent_id).slice(-6).toLowerCase()}` });
+    });
+
+    // 1. Enroll Knot runtime first.
+    expect(await runKnotA2aControl(workspace, true, 'bot-a')).toBe(true);
+    // 2. Listing projects without --project-id succeeds without mutating binding.
+    await bindCurrentProject({ agent: 'knot', cwd: workspace });
+    expect((await loadLocalAgentConfig())?.knotWorkspaceBinding).toBeUndefined();
+    expect(vi.mocked(log.info)).toHaveBeenCalledWith(expect.stringContaining('[5] Harness'));
+
+    // 3. Binding with --project-id immediately triggers a single steady-state report + sync.
+    calls.length = 0;
+    await bindCurrentProject({ agent: 'knot', cwd: workspace, projectId: 5 });
+    expect((await loadLocalAgentConfig())?.knotWorkspaceBinding).toEqual({
+      workspace: await fs.promises.realpath(workspace),
+      projectId: 5,
+    });
+    expect(calls.map((c) => c.route)).toEqual([
+      '/api/projects/mine', '/api/local-agent/report', '/api/local-agent/sync', '/api/local-agent/get-config',
+    ]);
+    expect(calls[1]?.body).toMatchObject({
+      agent_type: 'knot',
+      local_agent_id: idA,
+      knot_agent_id: 'bot-a',
+      default_workspace: await fs.promises.realpath(workspace),
+    });
+
+    // 4. Unbinding clears local binding and withdraws scope immediately.
+    calls.length = 0;
+    await bindCurrentProject({ agent: 'knot', cwd: workspace, unbind: true });
+    expect((await loadLocalAgentConfig())?.knotWorkspaceBinding).toBeUndefined();
+    expect(calls.map((c) => c.route)).toEqual(['/api/local-agent/report']);
+    expect(calls[0]?.body).toMatchObject({ agent_type: 'knot', local_agent_id: idA, default_workspace: '', knot_agent_id: '' });
+  });
+
+  it.skipIf(process.platform === 'win32')('surfaces redacted error detail and cleans up on 401 revocation', async () => {
+    const workspace = path.join(tmpDir, 'knot-revoked');
+    const bin = path.join(tmpDir, 'bin');
+    await fse.ensureDir(workspace);
+    await fse.outputFile(path.join(bin, 'knot-cli'), '#!/bin/sh\nprintf "Version: v0.38.2\\n"\n', { mode: 0o700 });
+    await setupConfig({}, undefined, 'https://control.example.com');
+    const canonical = await fs.promises.realpath(workspace);
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, {
+      ...await fse.readJson(configFile),
+      agentTokens: { knot: 'sk-knot-revoked' },
+      knotRuntime: { agentId: 'bot-revoked', workspace: canonical },
+      knotWorkspaceBinding: { workspace: canonical, projectId: 5 },
+    });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    vi.stubEnv('TEAMAI_LOCAL_AGENT_ID', '1234567890abcdef');
+    vi.spyOn(os, 'platform').mockReturnValue('linux');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'token=sk-secret-value unauthorized' }, { status: 401 }));
+
+    const { runKnotA2aControl } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    expect(await runKnotA2aControl(workspace, true)).toBe(false);
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('reporting the bound Knot workspace'));
+    expect(vi.mocked(log.warn)).not.toHaveBeenCalledWith(expect.stringContaining('sk-secret-value'));
+  });
+
+  it('accepts TEAMAI_API_TOKEN for Knot enrollment on init and source add-http', async () => {
+    const endpoint = 'https://control.example.com';
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    const { initHttp } = await import('../init.js');
+    const { sourceAddHttp } = await import('../source.js');
+
+    vi.stubEnv('TEAMAI_API_TOKEN', 'sk-env-knot-init');
+    await initHttp(endpoint, { agent: 'knot' });
+    expect(await fse.readJson(configFile)).toMatchObject({
+      endpoint,
+      agentTokens: { knot: 'sk-env-knot-init' },
+    });
+
+    vi.stubEnv('TEAMAI_API_TOKEN', 'sk-env-knot-rotated');
+    await sourceAddHttp(endpoint, { agent: 'knot', replaceToken: true });
+    expect(await fse.readJson(configFile)).toMatchObject({
+      endpoint,
+      agentTokens: { knot: 'sk-env-knot-rotated' },
+    });
+
+    vi.stubEnv('TEAMAI_API_TOKEN', 'hk-not-device-token');
+    await expect(initHttp(endpoint, { agent: 'knot' })).rejects.toThrow('sk-');
+  });
+
+  it('warns when rotating the Knot token clears runtime registration and project binding', async () => {
+    const endpoint = 'https://control.example.com';
+    const workspace = path.join(tmpDir, 'knot-rotate');
+    await setupConfig({}, undefined, endpoint);
+    const configFile = path.join(tmpDir, '.teamai', 'local-agent', 'config.json');
+    await fse.writeJson(configFile, {
+      ...await fse.readJson(configFile),
+      agentTokens: { knot: 'sk-old-knot' },
+      knotRuntime: { agentId: 'bot-old', workspace },
+      knotWorkspaceBinding: { workspace, projectId: 5 },
+    });
+    const { initLocalAgentHttp, loadLocalAgentConfig } = await import('../local-agent.js');
+    const { log } = await import('@teamai/shared/log');
+
+    await initLocalAgentHttp({ endpoint, token: 'sk-rotated-knot', filterAgents: ['knot'], replaceToken: true });
+    const updated = await loadLocalAgentConfig();
+
+    expect(updated?.agentTokens?.knot).toBe('sk-rotated-knot');
+    expect(updated?.knotRuntime).toBeUndefined();
+    expect(updated?.knotWorkspaceBinding).toBeUndefined();
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('project id=5'));
+    expect(vi.mocked(log.warn)).toHaveBeenCalledWith(expect.stringContaining('Re-enroll'));
+  });
+
+  it.skipIf(process.platform === 'win32')('verifies process identity before signaling a stale Knot watcher', async () => {
+    const metaPath = path.join(tmpDir, '.teamai', 'local-agent', 'knot-a2a-worker.json');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+
+    try {
+      expect(child.pid).toBeTypeOf('number');
+      const pid = child.pid!;
+      const { stopStaleKnotWatcher } = await import('../local-agent.js');
+      const next = { endpoint: 'https://control.example.com', agentId: 'bot-new', workspace: tmpDir };
+
+      // Legacy record without start identity must not be signaled.
+      await fse.outputJson(metaPath, { pid, endpoint: 'https://old.example.com', agentId: 'bot-old', workspace: tmpDir });
+      expect(await stopStaleKnotWatcher(metaPath, next)).toBe(false);
+      expect(child.exitCode).toBeNull();
+
+      // Mismatched start identity (simulated reused pid) must not be signaled.
+      const identity = await identityOf(pid);
+      await fse.outputJson(metaPath, {
+        ...identity,
+        ...(identity.startTicks !== undefined ? { startTicks: identity.startTicks + 1 } : { startedAt: '2000-01-01T00:00:00.000Z' }),
+        endpoint: 'https://old.example.com',
+        agentId: 'bot-old',
+        workspace: tmpDir,
+      });
+      expect(await stopStaleKnotWatcher(metaPath, next)).toBe(false);
+      expect(child.exitCode).toBeNull();
+
+      // Verified same process is signaled cleanly.
+      await fse.outputJson(metaPath, {
+        ...identity,
+        startedAt: new Date().toISOString(),
+        endpoint: 'https://old.example.com',
+        agentId: 'bot-old',
+        workspace: tmpDir,
+      });
+      expect(await stopStaleKnotWatcher(metaPath, next)).toBe(true);
+      await exited;
+    } finally {
+      if (child.exitCode === null) {
+        signalChild(child, 'SIGKILL');
+        await exited;
+      }
+    }
+  });
+});
 
 describe('local-agent: Hermes A2A Gateway control', () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -538,6 +870,77 @@ describe('local-agent: buildReportPayload disk scan', () => {
     expect(payload.user_level.rules.map((r) => r.slug)).toEqual(['my-rule']);
   });
 
+  it('reports enterprise skills using the manifest slug and version when SKILL.md differs or omits version', async () => {
+    await setupConfig();
+    const manifestDir = path.join(tmpDir, '.teamai', 'local-agent');
+    await fse.writeJson(path.join(manifestDir, 'manifest.json'), {
+      scopes: {
+        user: {
+          skills: {
+            'admin-distributed-skill-1796877849': {
+              slug: 'admin-distributed-skill-1796877849',
+              version: '2.0.0',
+              display_name: 'Admin Distributed Skill',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+            'skill-creator': {
+              slug: 'skill-creator',
+              version: '1.0.0',
+              display_name: 'skill-creator',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+            'server-slug-xyz': {
+              slug: 'server-slug-xyz',
+              version: '3.1.0',
+              display_name: 'my-real-skill-name',
+              dir_name: 'my-real-skill-name',
+              source: 'enterprise',
+              installed_at: '2026-12-14T08:00:00.000Z',
+              tools: ['codebuddy'],
+            },
+          },
+          rules: {},
+          claudemd: {},
+        },
+      },
+    });
+    // Unsafe SKILL.md name kept the server slug as dir; SKILL.md has no version.
+    await writeSkill(tmpDir, 'codebuddy', 'admin-distributed-skill-1796877849', 'Admin Distributed Skill');
+    // Same slug and name, but SKILL.md omits version.
+    await writeSkill(tmpDir, 'codebuddy', 'skill-creator', 'skill-creator');
+    // Renamed dir_name from SKILL.md name, different from server slug.
+    await writeSkill(tmpDir, 'codebuddy', 'my-real-skill-name', 'my-real-skill-name');
+
+    const { buildReportPayload, loadLocalAgentConfig } = await import('../local-agent.js');
+    const config = await loadLocalAgentConfig();
+    const payload = await buildReportPayload(config!, { tool: 'codebuddy' });
+
+    expect(payload.user_level.skills).toEqual([
+      {
+        slug: 'admin-distributed-skill-1796877849',
+        version: '2.0.0',
+        display_name: 'Admin Distributed Skill',
+        source: 'enterprise',
+      },
+      {
+        slug: 'server-slug-xyz',
+        version: '3.1.0',
+        display_name: 'my-real-skill-name',
+        source: 'enterprise',
+      },
+      {
+        slug: 'skill-creator',
+        version: '1.0.0',
+        display_name: 'skill-creator',
+        source: 'enterprise',
+      },
+    ]);
+  });
+
   it('scans user-level resources from COPILOT_HOME for copilot, not from HOME/.github', async () => {
     await setupConfig();
     const manifestDir = path.join(tmpDir, '.teamai', 'local-agent');
@@ -963,7 +1366,7 @@ describe('local-agent: per-workspace enrollment', () => {
   // A silent skip is indistinguishable from a broken install, so the gate names
   // the way out — once per session, for every host (not just the buddy agents).
   it.each(['codebuddy', 'claude'])(
-    'tells %s once per session why a workspace where bind-project never ran syncs nothing',
+    'tells %s once per session to bind a workspace where bind-project never ran',
     async (tool) => {
       process.env.TEAMAI_BIND_PROMPT_ENABLED = '1';
       await setupConfig();
@@ -989,15 +1392,15 @@ describe('local-agent: per-workspace enrollment', () => {
             tool,
             event: { type, timestamp: new Date().toISOString(), sessionId, tool },
           });
-          expect(result).toBe(false);
+          expect(result).toBe(true);
         }
       } finally {
         process.stdout.write = origWrite;
         await fse.remove(marker);
       }
 
-      // Enrolling is `bind-project`'s job, not the gate's: no request, no write.
-      expect(fetchMock).not.toHaveBeenCalled();
+      // Enrolling is `bind-project`'s job, not the gate's: user-level report runs, no binding is written.
+      expect(fetchMock).toHaveBeenCalled();
       expect(await fse.readFile(configFile, 'utf8')).toBe(before);
 
       const notices = stdoutChunks.join('').split('\n').filter((line) => line.includes('hookSpecificOutput'));
@@ -1070,6 +1473,37 @@ describe('local-agent: per-workspace enrollment', () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/projects/mine'))).toBe(false);
   });
 
+  it('syncs a prompt without reporting the inventory, and a session start still reports', async () => {
+    const projectDir = path.join(tmpDir, 'prompt-sync-only');
+    await fse.ensureDir(projectDir);
+    const canonical = fs.realpathSync.native(projectDir);
+    await setupConfig({
+      [canonical]: { projectId: 1, projectName: 'one', boundAt: '2026-01-01T00:00:00.000Z', ideType: 'claude' },
+    });
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      calls.push(new URL(String(url)).pathname);
+      return new Response(JSON.stringify({ ok: true, instance_id: 'local-claude-test' }));
+    }));
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    const event = (type: 'prompt_submit' | 'session_start') => ({
+      type, timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool: 'claude' as const,
+    });
+
+    const prompted = await reportAndSyncLocalAgent({ cwd: canonical, tool: 'claude', event: event('prompt_submit') });
+
+    expect(prompted).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(false);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+
+    calls.length = 0;
+    const started = await reportAndSyncLocalAgent({ cwd: canonical, tool: 'claude', event: event('session_start') });
+
+    expect(started).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(true);
+    expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+  });
+
   it('keeps syncing a workspace an earlier release delivered to, enrolling it as pending', async () => {
     await setupConfig();
     const projectDir = await gitDir('delivered-before-upgrade');
@@ -1094,6 +1528,31 @@ describe('local-agent: per-workspace enrollment', () => {
     expect(synced).toHaveLength(1);
     const config = await fse.readJson(path.join(agentHome, 'config.json'));
     expect(config.workspaceBindings[projectDir]).toMatchObject({ projectId: 0, projectName: '__pending__' });
+  });
+
+  it('skips project commands targeting an unenrolled workspace even from an enrolled session', async () => {
+    const sessionDir = await gitDir('enrolled-session');
+    const targetDir = await gitDir('unenrolled-target');
+    await setupConfig(enrolled(sessionDir));
+    const command = (id: number, ws: string) => ({
+      id, type: 'install_rule', rule_slug: `rule-${id}`, rule_version: '1.0.0',
+      download_url: `http://127.0.0.1:42100/rule-${id}.md`, scope: 'workspace', workspace_path: ws,
+    });
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: { body?: string }) => {
+      const text = String(url);
+      if (text.endsWith('.md')) return new Response('# rule\n');
+      if (text.includes('/local-agent/sync')) return new Response(JSON.stringify({ ok: true, cmds: [command(1, targetDir), command(2, sessionDir)] }));
+      if (text.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await reportAndSyncLocalAgent({ cwd: sessionDir, tool: 'claude', status: 'running' });
+
+    expect(await fse.pathExists(path.join(targetDir, '.claude/rules/rule-1.md'))).toBe(false);
+    expect(await fse.pathExists(path.join(sessionDir, '.claude/rules/rule-2.md'))).toBe(true);
+    expect(acks.map((ack) => ack.id)).toEqual([2]);
   });
 
   it('adds no cached instructions in a workspace the agent does not serve', async () => {
@@ -2323,7 +2782,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(Object.keys(config!.workspaceBindings)).toHaveLength(2);
   });
 
-  it('includes unbound current cwd in the report', async () => {
+  it('omits an unbound current cwd and still reports bound workspaces', async () => {
     const { execFileSync: gitExecFileSync } = await import('node:child_process');
     const cwdDir = path.join(tmpDir, 'current');
     const wsA = path.join(tmpDir, 'ws-a3');
@@ -2340,16 +2799,10 @@ describe('local-agent: full-snapshot workspace reporting', () => {
       workspaces?: Array<Record<string, unknown>>;
     };
 
-    const realCwd = fse.realpathSync(cwdDir);
     const rA = fse.realpathSync(wsA);
-    expect(payload.workspaces).toHaveLength(2);
-    const allPaths = (payload.workspaces ?? []).map((w) => w.path as string);
-    expect(allPaths).toContain(rA);
-    expect(allPaths).toContain(realCwd);
-    const cwdEntry = (payload.workspaces ?? []).find((w) => w.path === realCwd);
-    const wsAEntry = (payload.workspaces ?? []).find((w) => w.path === rA);
-    expect(cwdEntry?.project_id).toBeUndefined();
-    expect(wsAEntry?.project_id).toBe(5);
+    expect(payload.workspaces).toHaveLength(1);
+    expect(payload.workspaces![0].path).toBe(rA);
+    expect(payload.workspaces![0].project_id).toBe(5);
   });
 
   it('does not report HOME as a workspace when the session runs there', async () => {
@@ -2364,7 +2817,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(payload).not.toHaveProperty('workspaces');
   });
 
-  it('reports the cwd, not HOME, under a dotfiles repo rooted at HOME', async () => {
+  it('does not report an unenrolled directory under a dotfiles repo rooted at HOME', async () => {
     const { execFileSync: gitExecFileSync } = await import('node:child_process');
     gitExecFileSync('git', ['init'], { cwd: tmpDir, stdio: 'ignore' });
     const notes = path.join(tmpDir, 'notes');
@@ -2377,7 +2830,7 @@ describe('local-agent: full-snapshot workspace reporting', () => {
       workspaces?: Array<Record<string, unknown>>;
     };
 
-    expect((payload.workspaces ?? []).map((w) => w.path)).toEqual([fse.realpathSync(notes)]);
+    expect(payload.workspaces).toBeUndefined();
   });
 
   it('prunes a binding recorded on HOME', async () => {
@@ -2623,6 +3076,26 @@ describe('local-agent: full-snapshot workspace reporting', () => {
     expect(wbPayload.workspaces).toHaveLength(1);
     expect(wbPayload.workspaces![0].path).toBe(fse.realpathSync(wsWb));
     expect(wbPayload.workspaces![0].ide_type).toBe('workbuddy');
+  });
+
+  it('buildSyncPayload keeps every workspace of the tool and names the current one', async () => {
+    const current = path.join(tmpDir, 'sync-current');
+    const other = path.join(tmpDir, 'sync-other');
+    await fse.ensureDir(current);
+    await fse.ensureDir(other);
+    await setupConfig({
+      [current]: { projectId: 50, projectName: 'current', boundAt: 'x', ideType: 'codebuddy' },
+      [other]: { projectId: 51, projectName: 'other', boundAt: 'x', ideType: 'codebuddy' },
+    });
+
+    const { buildSyncPayload, loadLocalAgentConfig } = await import('../local-agent.js');
+    const config = await loadLocalAgentConfig();
+    const payload = await buildSyncPayload(config!, { tool: 'codebuddy', cwd: current });
+    const currentReal = fse.realpathSync(current);
+    const otherReal = fse.realpathSync(other);
+
+    expect(payload.active_workspace).toBe(currentReal);
+    expect(payload.workspaces?.map((entry) => entry.path).sort()).toEqual([currentReal, otherReal].sort());
   });
 });
 
@@ -3291,6 +3764,205 @@ describe('local-agent: cmds[] migration', () => {
       clock.mockRestore();
       await releaseLock(lockPath);
     }
+  });
+
+  it('foreground session-start installs commands before the hook returns', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [{
+            id: 77, type: 'install_hook_rule', handle_type: 'hook', slug: 'fg-inline',
+            event: 'Stop', cmd: 'echo hi', scope: 'user',
+          }],
+        }));
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+      expect(acks.find((ack) => ack.id === 77)?.status).toBe('success');
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeUndefined();
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('foreground session-start syncs without the inventory report and finishes that report later', async () => {
+    await setupConfig();
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      calls.push(new URL(String(input)).pathname);
+
+      return new Response(JSON.stringify({ ok: true, cmds: [] }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, reportDeferredInventory } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+      expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(true);
+      expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(false);
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('inventory-report-'));
+      expect(handoff).toBeDefined();
+      calls.length = 0;
+      await reportDeferredInventory(path.join(dir, handoff!));
+      expect(calls.some((pathname) => pathname.includes('/local-agent/report'))).toBe(true);
+      expect(calls.some((pathname) => pathname.includes('/local-agent/sync'))).toBe(false);
+      expect(await fse.pathExists(path.join(dir, handoff!))).toBe(false);
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('foreground prompt-submit hands commands to a later apply instead of installing inside the hook budget', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [{
+            id: 78, type: 'install_hook_rule', handle_type: 'hook', slug: 'fg-handoff',
+            event: 'Stop', cmd: 'echo hi', scope: 'user',
+          }],
+        }));
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, applyForegroundCommandHandoff } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'UserPromptSubmit' }, 'claude');
+      expect(acks).toEqual([]);
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeDefined();
+      await applyForegroundCommandHandoff(path.join(dir, handoff!));
+      expect(acks.find((ack) => ack.id === 78)?.status).toBe('success');
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('foreground session-start runs local commands first, skips failed ack on download timeout, and hands off remaining downloads to background', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+    const skillZipBytes = await makeSkillZip('slow-skill');
+    let downloadAttempts = 0;
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/local-agent/sync')) {
+        return new Response(JSON.stringify({
+          ok: true,
+          cmds: [
+            {
+              id: 1611, type: 'install_skill', slug: 'slow-skill', version: '1.0.0',
+              download_url: 'https://downloads.example.com/slow-skill.zip', scope: 'user',
+            },
+            {
+              id: 242, type: 'install_rule_rule', slug: 'slow-rule', version: '1.0.0',
+              download_url: 'https://downloads.example.com/slow-rule.md', scope: 'user',
+            },
+            {
+              id: 79, type: 'install_hook_rule', handle_type: 'hook', slug: 'fast-local-hook',
+              event: 'Stop', cmd: 'echo hi', scope: 'user',
+            },
+          ],
+        }));
+      }
+      if (url.includes('/slow-skill.zip')) {
+        downloadAttempts++;
+        if (downloadAttempts === 1) {
+          throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+        }
+        return new Response(new Uint8Array(skillZipBytes), { status: 200 });
+      }
+      if (url.includes('/slow-rule.md')) {
+        return new Response('# Slow Rule\n', { status: 200 });
+      }
+
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    const hooks = await import('../builtin-hooks.js');
+    const entry = vi.spyOn(hooks, 'resolveCliEntry').mockReturnValue(path.join(tmpDir, 'index.js'));
+
+    try {
+      const { reportAndSyncFromHook, applyForegroundCommandHandoff } = await import('../local-agent.js');
+      await reportAndSyncFromHook({ cwd: tmpDir, hook_event_name: 'SessionStart' }, 'claude');
+
+      // Local-only hook command was prioritized and completed inline.
+      expect(acks.find((ack) => ack.id === 79)?.status).toBe('success');
+      // Timed-out download MUST NOT be acked as failed (prevents retry storm).
+      expect(acks.find((ack) => ack.id === 1611)).toBeUndefined();
+      expect(acks.find((ack) => ack.id === 242)).toBeUndefined();
+
+      // Remaining downloads (#1611 and #242) were cleanly handed off to the background worker.
+      const dir = path.join(tmpDir, '.teamai', 'local-agent');
+      const handoff = (await fse.readdir(dir)).find((name) => name.startsWith('foreground-commands-'));
+      expect(handoff).toBeDefined();
+
+      // Background worker runs with full timeout budget and finishes both commands.
+      await applyForegroundCommandHandoff(path.join(dir, handoff!));
+      expect(acks.find((ack) => ack.id === 1611)?.status).toBe('success');
+      expect(acks.find((ack) => ack.id === 242)?.status).toBe('success');
+    } finally {
+      entry.mockRestore();
+    }
+  });
+
+  it('does not ack failed on transient download timeout even in background handoff, while still acking failed on HTTP 404', async () => {
+    await setupConfig();
+    const acks: Array<Record<string, unknown>> = [];
+
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: { body?: string }) => {
+      const url = String(input);
+      if (url.includes('/commands/ack')) acks.push(JSON.parse(init?.body ?? '{}'));
+      if (url.includes('/timeout.zip')) {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }
+      if (url.includes('/missing.zip')) {
+        return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+
+    const dir = path.join(tmpDir, '.teamai', 'local-agent');
+    await fse.ensureDir(dir);
+    const handoffFile = path.join(dir, 'foreground-commands-test-timeout.json');
+    await fse.writeJson(handoffFile, {
+      commands: [
+        { id: 901, type: 'install_skill', slug: 'timeout-skill', version: '1.0.0', download_url: 'https://downloads.example.com/timeout.zip', scope: 'user' },
+        { id: 902, type: 'install_skill', slug: 'missing-skill', version: '1.0.0', download_url: 'https://downloads.example.com/missing.zip', scope: 'user' },
+      ],
+      context: { cwd: tmpDir, tool: 'claude', status: 'running', eventType: 'session_start' },
+    });
+
+    const { applyForegroundCommandHandoff } = await import('../local-agent.js');
+    await applyForegroundCommandHandoff(handoffFile);
+
+    expect(acks.find((ack) => ack.id === 901)).toBeUndefined();
+    expect(acks.find((ack) => ack.id === 902)?.status).toBe('failed');
   });
 
   it.each(['none', 'legacy config', 'environment'])('remove-http disables the source with %s fallback but keeps an unreadable hook\'s record (#993)', async (fallback) => {
@@ -4349,8 +5021,11 @@ describe('local-agent: project installs stay out of git, and a member\'s file st
     if (!await fse.pathExists(configFile)) await setupConfig();
     // Only an enrolled workspace syncs.
     const stored = await fse.readJson(configFile);
-    if (!stored.workspaceBindings[cwd]) {
-      Object.assign(stored.workspaceBindings, enrolled(cwd));
+    const workspacePaths = [cwd, ...commands.flatMap((command) =>
+      typeof command.workspace_path === 'string' ? [command.workspace_path] : [])];
+    const missing = workspacePaths.filter((workspacePath) => !stored.workspaceBindings[workspacePath]);
+    if (missing.length > 0) {
+      Object.assign(stored.workspaceBindings, enrolled(...missing));
       await fse.writeJson(configFile, stored);
     }
     const zips = new Map<string, Uint8Array>();
@@ -4761,5 +5436,277 @@ describe('local-agent: config.json a person edited', () => {
     expect(config?.token).toBeUndefined();
     expect(config && resolveRoute(config, 'sync')).toBe(DEFAULT_ROUTES.sync);
     expect(config && resolveRoute(config, 'report')).toBe('/custom/report');
+  });
+});
+
+describe('local-agent: onesuite CLS off when the cloud removes the agent', () => {
+  const onesuiteConfig = () => path.join(tmpDir, '.onesuite-pilot', 'config.json');
+  const clsOff = () => path.join(tmpDir, '.teamai', 'local-agent', 'onesuite-cls-off.json');
+  const restartMarker = () => path.join(tmpDir, 'onesuite-restart-marker');
+
+  const pilotConfig = {
+    enabled: true,
+    userId: 'u',
+    agents: {
+      'claude-code': { enabled: true, captureMessageContent: true },
+      'grok-build': { enabled: true },
+      codebuddy: { enabled: true },
+      codex: { enabled: true },
+    },
+  };
+
+  async function writePilot(config: unknown = pilotConfig): Promise<void> {
+    await fse.outputJson(onesuiteConfig(), config);
+  }
+
+  async function installRestartStub(): Promise<void> {
+    const binDir = path.join(tmpDir, '.local', 'bin');
+    const bin = path.join(binDir, 'onesuite-pilot');
+    const marker = restartMarker().replace(/'/g, `'\\''`);
+    await fse.ensureDir(binDir);
+    await fse.outputFile(bin, `#!/bin/sh\nprintf '%s\\n' "$1" > '${marker}'\n`, { mode: 0o755 });
+    await fse.chmod(bin, 0o755);
+  }
+
+  async function waitForMarker(timeoutMs: number): Promise<string | null> {
+    const marker = restartMarker();
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      if (await fse.pathExists(marker)) return fse.readFile(marker, 'utf8');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    return null;
+  }
+
+  function removed(reason = 'agent_token_invalid') {
+    return new Response(JSON.stringify({
+      biz_request_id: 'ede02b04-5777-482c-a3aa-8e852eef89d8',
+      error: 'Agent 接入凭证无效',
+      reason,
+    }), { status: 401, statusText: 'Unauthorized' });
+  }
+
+  function session(tool: string) {
+    return {
+      cwd: tmpDir,
+      tool,
+      event: { type: 'session_start' as const, timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool },
+    };
+  }
+
+  it.each([
+    ['claude', 'claude-code'],
+    ['grok', 'grok-build'],
+    ['codebuddy', 'codebuddy'],
+  ] as const)('turns off onesuite %s when report says the token is invalid', async (tool, agent) => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/report') ? removed() : new Response(JSON.stringify({ ok: true }))
+    )));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session(tool))).resolves.toBe(false);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.enabled).toBe(true);
+    expect(saved.agents[agent].enabled).toBe(false);
+    expect(saved.agents.codex.enabled).toBe(true);
+    if (agent !== 'codebuddy') expect(saved.agents.codebuddy.enabled).toBe(true);
+    if (agent === 'claude-code') expect(saved.agents['claude-code'].captureMessageContent).toBe(true);
+    expect(await fse.readJson(clsOff())).toEqual([agent]);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('turns the agent off when sync, not report, returns the invalid token', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/sync') ? removed() : new Response(JSON.stringify({ ok: true }))
+    )));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent({
+      cwd: tmpDir,
+      tool: 'codex',
+      event: { type: 'prompt_submit', timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool: 'codex' },
+    })).resolves.toBe(false);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.enabled).toBe(true);
+    expect(saved.agents.codex.enabled).toBe(false);
+    expect(saved.agents['claude-code'].enabled).toBe(true);
+    expect(await fse.readJson(clsOff())).toEqual(['codex']);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('leaves onesuite alone when the 401 has another reason', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async () => removed('agent_token_mismatch')));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('leaves onesuite alone when get-config rejects an unbound token', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubEnv('TEAMAI_PLUGIN_TOOL', 'claude');
+    vi.stubGlobal('fetch', vi.fn(async () => removed()));
+
+    try {
+      const { runPluginReconcileWorker } = await import('../local-agent.js');
+      await runPluginReconcileWorker();
+    } finally {
+      delete process.env.TEAMAI_PLUGIN_TOOL;
+    }
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('does not rewrite the config or restart when that agent is already off', async () => {
+    await setupConfig();
+    const off = {
+      ...pilotConfig,
+      agents: { ...pilotConfig.agents, 'claude-code': { enabled: false, captureMessageContent: true } },
+    };
+    await writePilot(off);
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async () => removed()));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('does not create an onesuite config that was not there', async () => {
+    await setupConfig();
+    await installRestartStub();
+    vi.stubGlobal('fetch', vi.fn(async () => removed()));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+
+    expect(await fse.pathExists(onesuiteConfig())).toBe(false);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('turns the remembered agent back on when a later report succeeds', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    let rejectReport = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/report') && rejectReport
+        ? removed()
+        : new Response(JSON.stringify({ ok: true }))
+    )));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(false);
+    await fse.remove(restartMarker());
+    rejectReport = false;
+    await expect(reportAndSyncLocalAgent(session('claude'))).resolves.toBe(true);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.enabled).toBe(true);
+    expect(saved.agents['claude-code']).toEqual({ enabled: true, captureMessageContent: true });
+    expect(saved.agents.codebuddy.enabled).toBe(true);
+    expect(saved.agents.codex.enabled).toBe(true);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('turns the remembered agent back on when a later sync succeeds', async () => {
+    await setupConfig();
+    await writePilot();
+    await installRestartStub();
+    let rejectSync = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).includes('/local-agent/sync') && rejectSync
+        ? removed()
+        : new Response(JSON.stringify({ ok: true }))
+    )));
+    const prompt = {
+      cwd: tmpDir,
+      tool: 'codex',
+      event: { type: 'prompt_submit' as const, timestamp: new Date().toISOString(), sessionId: TEST_SESSION_ID, tool: 'codex' },
+    };
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(prompt)).resolves.toBe(false);
+    await fse.remove(restartMarker());
+    rejectSync = false;
+    await expect(reportAndSyncLocalAgent(prompt)).resolves.toBe(true);
+
+    const saved = await fse.readJson(onesuiteConfig());
+    expect(saved.agents.codex.enabled).toBe(true);
+    expect(saved.agents['claude-code'].enabled).toBe(true);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(2000)).toBe('restart\n');
+  });
+
+  it('leaves an agent off when this process did not turn it off', async () => {
+    await setupConfig();
+    const off = {
+      ...pilotConfig,
+      agents: { ...pilotConfig.agents, codebuddy: { enabled: false } },
+    };
+    await writePilot(off);
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }))));
+
+    const { reportAndSyncLocalAgent } = await import('../local-agent.js');
+    await expect(reportAndSyncLocalAgent(session('codebuddy'))).resolves.toBe(true);
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.pathExists(clsOff())).toBe(false);
+    expect(await waitForMarker(200)).toBeNull();
+  });
+
+  it('does not turn the agent back on when get-config succeeds', async () => {
+    await setupConfig();
+    const off = {
+      ...pilotConfig,
+      agents: { ...pilotConfig.agents, 'claude-code': { enabled: false, captureMessageContent: true } },
+    };
+    await writePilot(off);
+    await fse.outputJson(clsOff(), ['claude-code']);
+    await installRestartStub();
+    const before = await fse.readFile(onesuiteConfig(), 'utf8');
+    vi.stubEnv('TEAMAI_PLUGIN_TOOL', 'claude');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true }))));
+
+    try {
+      const { runPluginReconcileWorker } = await import('../local-agent.js');
+      await runPluginReconcileWorker();
+    } finally {
+      delete process.env.TEAMAI_PLUGIN_TOOL;
+    }
+
+    expect(await fse.readFile(onesuiteConfig(), 'utf8')).toBe(before);
+    expect(await fse.readJson(clsOff())).toEqual(['claude-code']);
+    expect(await waitForMarker(200)).toBeNull();
   });
 });
