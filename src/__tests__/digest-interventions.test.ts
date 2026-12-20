@@ -131,8 +131,8 @@ describe('summarizeTeamTrends (#2356)', () => {
     const lines = formatTrendLines(summarizeTeamTrends(stats, now)!);
 
     expect(lines).toHaveLength(8);
-    expect(lines.at(-2)).toBe('  Attended: ended 0 → 4 · success collecting… → 75% · correction collecting… → 25% · partial coverage: 4 of 6 ended');
-    expect(lines.at(-1)).toBe('  Unattended: ended 0 → 2 · success collecting… → 50% · correction collecting… → 50% · partial coverage: 2 of 6 ended');
+    expect(lines.at(-2)).toBe('  Attended: ended 0 → 4 · success collecting… → 75% · correction collecting… → 25%');
+    expect(lines.at(-1)).toBe('  Unattended: ended 0 → 2 · success collecting… → 50% · correction collecting… → 50%');
   });
 
   it('omits a mode with no sessions in the 14-day window', () => {
