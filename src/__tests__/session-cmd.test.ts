@@ -864,6 +864,27 @@ describe('session migrate interactive picker', () => {
     mocks.lineArmed = push; // 等第一次 createInterface
   }
 
+  it.each(['win32', 'linux'] as const)('offers only writable migration targets on %s', async (host) => {
+    mocks.os = host;
+
+    for (const platform of ['claude-code', 'agy', 'cursor', 'workbuddy', 'workbuddypro', 'codex']) {
+      mocks.adaptersByPlatform[platform] = { platform };
+    }
+
+    feedAnswers(['claude-code', 'invalid']);
+    await runSession('migrate');
+    const [sources, targets] = out.join('\n').split('Select target platform:');
+
+    expect(sources).toContain('] agy');
+    expect(sources).toContain('] cursor');
+    expect(targets).not.toContain('] claude-code');
+    expect(targets).not.toContain('] agy');
+    const platforms = host === 'win32' ? ['codex'] : ['cursor', 'workbuddy', 'workbuddypro', 'codex'];
+
+    expect(targets.match(/\[\d+\] \S+/g)).toEqual(platforms.map((platform, i) => `[${i + 1}] ${platform}`));
+    expect(errored.join('\n')).toContain('Invalid selection: invalid');
+  });
+
   it('rejects a partial number in the source platform menu', async () => {
     feedAnswers(['1junk']);
     await runSession('migrate');
