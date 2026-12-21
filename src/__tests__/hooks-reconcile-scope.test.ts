@@ -406,6 +406,34 @@ hooks:
     expect(await mainManifest()).toEqual({});
   });
 
+  it('heals the empty Claude shell left by an earlier pull without another add/remove cycle', async () => {
+    const file = path.join(project, '.claude', 'settings.local.json');
+    await fse.outputJson(file, { hooks: { PreToolUse: [] } });
+    await writeYaml('hooks: []');
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.pathExists(file)).toBe(false);
+
+    // An empty document alone is not evidence of a previous hook.
+    await fse.outputJson(file, {});
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.readJson(file)).toEqual({});
+
+    const member = { model: 'sonnet', hooks: { Stop: [] } };
+    await fse.outputJson(file, member);
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.readJson(file)).toEqual(member);
+  });
+
+  it.each(['codebuddy', 'qoder'])('cleans a %s project shell only on the team pass', async (tool) => {
+    const file = path.join(project, `.${tool}`, 'settings.local.json');
+    const opts = { teamOnly: true, manifestPath: path.join(project, '.teamai', 'managed-hooks.json') };
+    await fse.outputJson(file, { hooks: { PreToolUse: [] } });
+    await reconcileHooks(file, tool, [], { ...opts, removeAll: true });
+    expect(await fse.pathExists(file)).toBe(true);
+    await reconcileHooks(file, tool, [], opts);
+    expect(await fse.pathExists(file)).toBe(false);
+  });
+
   it.each(['untracked', 'tracked', 'member setting', 'member hook'])(
     'cleans an emptied Claude project event on pull (%s)',
     async (kind) => {
