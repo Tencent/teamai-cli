@@ -22,7 +22,7 @@ import { getAgentVersion } from '../agent-version.js';
 import { resetBundledRuntimeCache } from '../bundled-runtime.js';
 import { findOnPath } from '@teamai/shared/lookpath';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { claudeHookOtherHostSkip, getHookStatus, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig, removeEmptyHookFile } from '../hooks.js';
+import { claudeHookOtherHostSkip, getHookStatus, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig } from '../hooks.js';
 import * as gitHook from '../git-hook.js';
 import { readWorkspaceChildren } from '../workspace-children.js';
 import { useToolInstances } from '../tool-registry.js';
@@ -112,22 +112,6 @@ afterEach(async () => {
 });
 
 describe('reconcileTeamHooksForConfig — pull/init core path', () => {
-  it('removes an untracked Claude settings file when only empty hook lists remain', async () => {
-    const gitExclude = await import('../git-exclude.js');
-    const untracked = vi.spyOn(gitExclude, 'gitUntracked').mockResolvedValue(true);
-
-    try {
-      const file = path.join(home, '.claude', 'settings.local.json');
-      await fse.outputJson(file, { hooks: { PreToolUse: [] } });
-      await removeEmptyHookFile(file);
-
-      expect(await fse.pathExists(file)).toBe(false);
-      expect(untracked).toHaveBeenCalledWith(file, 'entry');
-    } finally {
-      untracked.mockRestore();
-    }
-  });
-
   it('propagates Git-hook installation failure instead of reporting a successful reconcile', async () => {
     const spy = vi.spyOn(gitHook, 'installGitHook').mockRejectedValueOnce(new Error('EACCES: hooks directory'));
     try {
@@ -412,7 +396,7 @@ hooks:
     const codex = await codexSettings();
     expect(codex.hooks.Stop.some((h) => h.hooks[0].command === 'npm run lint')).toBe(false);
     expect(codex.hooks.Stop).toHaveLength(1);
-    expect((await claudeLocal()).hooks.Stop).toEqual([]);
+    expect(await fse.pathExists(path.join(project, '.claude', 'settings.local.json'))).toBe(false);
     expect((await codexProject()).hooks.Stop).toEqual([]);
 
     const m = await manifest();
@@ -421,6 +405,47 @@ hooks:
     expect(m.codex).toBeUndefined();
     expect(await mainManifest()).toEqual({});
   });
+
+  it.each(['untracked', 'tracked', 'member setting', 'member hook'])(
+    'cleans an emptied Claude project event on pull (%s)',
+    async (kind) => {
+      const file = path.join(project, '.claude', 'settings.local.json');
+      const git = (...args: string[]): void => {
+        execFileSync('git', args, { cwd: project });
+      };
+
+      git('init', '-q');
+      await writeYaml(`
+hooks:
+  - id: guard
+    description: Guard bash
+    event: PreToolUse
+    matcher: Bash
+    command: echo guard
+    tools: [claude]
+`);
+      await reconcileTeamHooksForConfig(teamConfig, localConfig());
+      const settings = await claudeLocal();
+
+      expect(settings.hooks.PreToolUse).toHaveLength(1);
+      const member = { hooks: [{ type: 'command', command: 'echo member' }] };
+
+      if (kind === 'tracked') git('add', '-f', file);
+      if (kind === 'member setting') await fse.writeJson(file, { ...settings, model: 'sonnet' });
+      if (kind === 'member hook') await fse.writeJson(file, { hooks: { ...settings.hooks, Stop: [member] } });
+
+      await writeYaml('hooks: []');
+      await reconcileTeamHooksForConfig(teamConfig, localConfig());
+
+      if (kind === 'untracked') {
+        expect(await fse.pathExists(file)).toBe(false);
+      } else {
+        const expected = kind === 'member hook' ? { Stop: [member] } : {};
+
+        expect(await claudeLocal()).toEqual({ hooks: expected, ...(kind === 'member setting' ? { model: 'sonnet' } : {}) });
+      }
+    },
+  );
 
   it('a role switch removes the previous role\'s hooks and adds the new role\'s, built-in untouched', async () => {
     await fse.ensureDir(path.join(repo, 'manifest'));

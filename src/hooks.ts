@@ -2418,6 +2418,13 @@ async function reconcileClaudeFormat(
   const eventOrder = desiredEventOrder(defs, (e) => e);
   const events = [...eventOrder, ...Object.keys(settings.hooks).filter((e) => !eventOrder.includes(e))];
 
+  // Only pull owns the generated project file. HOME, DSH and explicit
+  // removal (including uninstall's own cleanup) retain their file lifecycle.
+  const projectPull = baseToolOf(tool) === 'claude' && opts.teamOnly && !opts.removeAll
+    && path.basename(expanded) === 'settings.local.json';
+
+  let emptiedEvent = false;
+
   for (const event of events) {
     const existing = settings.hooks[event] ?? [];
     const untouched = existing.filter((e, index) => isHeld(event, existing, index) || !isManaged(event, hookFileEntryOf(e)));
@@ -2425,15 +2432,22 @@ async function reconcileClaudeFormat(
     const newArr = [...untouched, ...desiredEntries];
 
     if (JSON.stringify(existing) !== JSON.stringify(newArr)) {
-      settings.hooks[event] = newArr;
+      if (projectPull && newArr.length === 0) {
+        delete settings.hooks[event];
+        emptiedEvent = true;
+      } else {
+        settings.hooks[event] = newArr;
+      }
+
       changed = true;
     }
   }
 
   if (changed) {
     await writeHookFile(expanded, settings);
+
+    if (emptiedEvent) await removeEmptyHookFile(expanded);
     log.success(`${opts.removeAll ? 'Removed' : 'Updated'} teamai hooks in ${settingsPath}`);
-    await removeEmptyHookFile(expanded);
   } else {
     log.debug(`teamai hooks already up-to-date in ${settingsPath}`);
   }
