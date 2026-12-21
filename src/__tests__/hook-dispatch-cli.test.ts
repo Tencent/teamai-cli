@@ -906,11 +906,14 @@ describe('trySpawnDetachedViaWmi', () => {
     const script = (mockSpawn.mock.calls[0][1] as string[]).at(-1)!;
     expect(script).not.toContain(secret);
 
-    const launcherFile = /[A-Za-z]:[\\/][^'",\s]*teamai-hook-bootstrap-[^'",\s]+\.cjs/.exec(script)?.[0];
-    expect(launcherFile).toBeTruthy();
-    createdPayloads.push(launcherFile!);
+    // The mocked WMI call still writes files in the test host's temp directory.
+    const launcherName = /teamai-hook-bootstrap-\d+-\d+\.cjs/.exec(script)?.[0];
+    expect(launcherName).toBeTruthy();
+    const launcherFile = path.join(os.tmpdir(), launcherName!);
+    expect(script).toContain(launcherFile);
+    createdPayloads.push(launcherFile);
 
-    const launcher = fs.readFileSync(launcherFile!, 'utf8');
+    const launcher = fs.readFileSync(launcherFile, 'utf8');
     const dataLiteral = /const dataFile = (".*?");/.exec(launcher)?.[1];
     expect(dataLiteral).toBeTruthy();
     const dataFile = JSON.parse(dataLiteral!) as string;
