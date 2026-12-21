@@ -1327,14 +1327,18 @@ describe('reconcileTeamHooksForConfig — the form of Claude Code\'s PostToolUse
     expect(await postToolUse()).toEqual(LOGIN_DEFERRED);
   });
 
-  it('keeps today\'s entries on Windows, whose hooks run no POSIX shell, past the floor too', async () => {
+  it('keeps the Windows launcher but waits only for TodoWrite on supported Claude Code', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    vi.mocked(getAgentVersion).mockResolvedValue('2.1.322');
+    vi.mocked(getAgentVersion).mockResolvedValue('2.1.118');
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    const [{ command }] = await postToolUse();
+    const prompt = await userPromptSubmit();
 
+    vi.mocked(getAgentVersion).mockResolvedValue('2.1.119');
     await reconcileTeamHooksForConfig(teamConfig, localConfig());
 
-    expect(await postToolUse()).toEqual(WAITED);
-    expect(await userPromptSubmit()).toEqual(PROMPT);
+    expect(await postToolUse()).toEqual(UNWAITED.map(entry => ({ ...entry, command })));
+    expect(await userPromptSubmit()).toEqual(prompt);
   });
 
   it('replaces the pair of entries a release before #1801 wrote with the two entries and nothing else', async () => {
