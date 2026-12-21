@@ -22,7 +22,7 @@ import { getAgentVersion } from '../agent-version.js';
 import { resetBundledRuntimeCache } from '../bundled-runtime.js';
 import { findOnPath } from '@teamai/shared/lookpath';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { claudeHookOtherHostSkip, getHookStatus, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig } from '../hooks.js';
+import { claudeHookOtherHostSkip, getHookStatus, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig, removeEmptyHookFile } from '../hooks.js';
 import * as gitHook from '../git-hook.js';
 import { readWorkspaceChildren } from '../workspace-children.js';
 import { useToolInstances } from '../tool-registry.js';
@@ -112,6 +112,22 @@ afterEach(async () => {
 });
 
 describe('reconcileTeamHooksForConfig — pull/init core path', () => {
+  it('removes an untracked Claude settings file when only empty hook lists remain', async () => {
+    const gitExclude = await import('../git-exclude.js');
+    const untracked = vi.spyOn(gitExclude, 'gitUntracked').mockResolvedValue(true);
+
+    try {
+      const file = path.join(home, '.claude', 'settings.local.json');
+      await fse.outputJson(file, { hooks: { PreToolUse: [] } });
+      await removeEmptyHookFile(file);
+
+      expect(await fse.pathExists(file)).toBe(false);
+      expect(untracked).toHaveBeenCalledWith(file, 'entry');
+    } finally {
+      untracked.mockRestore();
+    }
+  });
+
   it('propagates Git-hook installation failure instead of reporting a successful reconcile', async () => {
     const spy = vi.spyOn(gitHook, 'installGitHook').mockRejectedValueOnce(new Error('EACCES: hooks directory'));
     try {

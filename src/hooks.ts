@@ -2433,6 +2433,7 @@ async function reconcileClaudeFormat(
   if (changed) {
     await writeHookFile(expanded, settings);
     log.success(`${opts.removeAll ? 'Removed' : 'Updated'} teamai hooks in ${settingsPath}`);
+    await removeEmptyHookFile(expanded);
   } else {
     log.debug(`teamai hooks already up-to-date in ${settingsPath}`);
   }
