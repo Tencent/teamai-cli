@@ -2426,7 +2426,8 @@ async function reconcileClaudeFormat(
   const legacyShell = projectPull && Object.keys(settings).every((key) => key === 'hooks')
     && Object.values(settings.hooks).every((entries) => Array.isArray(entries) && entries.length === 0);
 
-  let emptiedEvent = false;
+  // The camelCase cleanup above can remove the last event before this loop.
+  let emptiedEvent = Boolean(projectPull && changed);
 
   for (const event of events) {
     const existing = settings.hooks[event] ?? [];

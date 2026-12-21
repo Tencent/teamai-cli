@@ -424,6 +424,21 @@ hooks:
     expect(await fse.readJson(file)).toEqual(member);
   });
 
+  it('removes an untracked legacy camelCase shell but keeps a tracked one', async () => {
+    const file = path.join(project, '.claude', 'settings.local.json');
+    const shell = { hooks: { stop: [] } };
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    await fse.outputJson(file, shell);
+    await writeYaml('hooks: []');
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.pathExists(file)).toBe(false);
+
+    await fse.outputJson(file, shell);
+    execFileSync('git', ['add', '-f', file], { cwd: project });
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.readJson(file)).toEqual({ hooks: {} });
+  });
+
   it.each(['codebuddy', 'qoder'])('cleans a %s project shell only on the team pass', async (tool) => {
     const file = path.join(project, `.${tool}`, 'settings.local.json');
     const opts = { teamOnly: true, manifestPath: path.join(project, '.teamai', 'managed-hooks.json') };
