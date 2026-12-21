@@ -9,7 +9,7 @@ import {
   HAND_DECLARED_RESOURCE_TYPES, HandDeclaredNamespaceFields, type HandDeclaredResourceType, type NamespaceEntry, parseManifestOnce,
 } from './manifest-schema.js';
 
-const ROLE_RESOURCE_TYPES = ['knowledge', 'skills', 'agents'] as const;
+export const ROLE_RESOURCE_TYPES = ['knowledge', 'skills', 'agents'] as const;
 
 export type RoleResourceType = typeof ROLE_RESOURCE_TYPES[number];
 
