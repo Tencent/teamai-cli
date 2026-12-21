@@ -169,6 +169,15 @@ describe('teamai digest --json', () => {
     expect(result.stdout.trim().split('\n')).toHaveLength(1);
   });
 
+  it('refuses --suite or --proposal without --scorer instead of dropping them', async () => {
+    for (const flags of [['--suite', 'benchmarks/other'], ['--json', '--suite', 'benchmarks/other'], ['--proposal', 'teamai/proposal']]) {
+      const result = await runCLI(['digest', ...flags], app, env);
+
+      expect(result.code, `${flags.join(' ')}\n${result.stdout}\n${result.stderr}`).toBe(1);
+      expect(result.stderr).toContain('invalid_arguments: --suite and --proposal describe the improvement --scorer plans. Add --scorer <name>.');
+    }
+  });
+
   it('says on stderr too why it cannot plan an improvement, as a failed workflow step shows only stderr', async () => {
     const result = await runCLI(['digest', '--json', '--scorer', 'review-qualty', '--suite', 'benchmarks/regressions'], app, env);
 
