@@ -75,6 +75,18 @@ describe('teamai codebase: teamai import extracts, codebase maintains', () => {
     expect(result.output).toContain("option '--severity <level>' argument 'urgent' is invalid");
   });
 
+  it('refuses a reporting flag without a mode instead of printing the usage page', async () => {
+    for (const flags of [['--json'], ['--severity', 'high'], ['--output', 'out'], ['--project', 'infra']]) {
+      const result = await runCLI(['codebase', ...flags]);
+      expect(result.code, `${flags.join(' ')}\n${result.output}`).toBe(1);
+      expect(result.stderr).toContain('invalid_arguments:');
+    }
+
+    const bare = await runCLI(['codebase']);
+    expect(bare.code).toBe(0);
+    expect(bare.stdout).toContain('teamai codebase');
+  });
+
   it('import --dir --output writes <output>/teamwiki and nothing into the source', async () => {
     const { parent, dir } = makeSource('slice360');
     const output = path.join(parent, 'out');
