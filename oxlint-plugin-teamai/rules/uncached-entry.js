@@ -12,6 +12,8 @@ export const UNCACHED = new Set(scopedFiles([
   'src/bin.ts',
   'src/hook-fast-path.ts',
   'src/utils/hook-stdin.ts',
+  'src/utils/powershell.ts',
+  'src/utils/wmi-detached.ts',
   'packages/shared/src/debug-log.ts',
   'packages/shared/src/home.ts',
 ]));

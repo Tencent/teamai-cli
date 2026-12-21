@@ -20,6 +20,8 @@ vi.mock('../agent-version.js', () => ({ getAgentVersion: vi.fn(async () => '') }
 import { resolveAnchors, listWorktrees } from '../utils/git.js';
 import { getAgentVersion } from '../agent-version.js';
 import { resetBundledRuntimeCache } from '../bundled-runtime.js';
+import * as bundledRuntime from '../bundled-runtime.js';
+import { _resetShellCache } from '../builtin-hooks.js';
 import { findOnPath } from '@teamai/shared/lookpath';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { claudeHookOtherHostSkip, getHookStatus, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig } from '../hooks.js';
@@ -1327,14 +1329,40 @@ describe('reconcileTeamHooksForConfig — the form of Claude Code\'s PostToolUse
     expect(await postToolUse()).toEqual(LOGIN_DEFERRED);
   });
 
-  it('keeps today\'s entries on Windows, whose hooks run no POSIX shell, past the floor too', async () => {
+  it('defers the login shell on Windows when Git Bash is available, without making PostToolUse unwaited', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(bundledRuntime, 'findGitBashWindows').mockReturnValue('C:/Program Files/Git/bin/bash.exe');
+    _resetShellCache();
+    vi.mocked(getAgentVersion).mockResolvedValue('2.1.322');
+
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+
+    const post = await postToolUse();
+    const prompt = await userPromptSubmit();
+    expect(post).toHaveLength(1);
+    expect(post[0]?.matcher).toBe('*');
+    expect(post[0]?.command).toContain('TEAMAI_HOOK_LOGIN=deferred');
+    expect(post[0]?.command).toContain('TEAMAI_HOOK_BASH="C:/Program Files/Git/bin/bash.exe"');
+    expect(post[0]?.command).toContain('hook-dispatch post-tool-use --tool claude');
+    expect(post[0]?.async).toBeUndefined();
+    expect(prompt).toHaveLength(1);
+    expect(prompt[0]?.command).toContain('TEAMAI_HOOK_LOGIN=deferred');
+    expect(prompt[0]?.command).toContain('TEAMAI_HOOK_BASH="C:/Program Files/Git/bin/bash.exe"');
+    expect(prompt[0]?.command).toContain('hook-dispatch prompt-submit --tool claude');
+    expect(getAgentVersion).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Windows Claude entries waited when Git Bash is unavailable', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(bundledRuntime, 'findGitBashWindows').mockReturnValue(null);
+    _resetShellCache();
     vi.mocked(getAgentVersion).mockResolvedValue('2.1.322');
 
     await reconcileTeamHooksForConfig(teamConfig, localConfig());
 
     expect(await postToolUse()).toEqual(WAITED);
     expect(await userPromptSubmit()).toEqual(PROMPT);
+    expect(getAgentVersion).not.toHaveBeenCalled();
   });
 
   it('replaces the pair of entries a release before #1801 wrote with the two entries and nothing else', async () => {

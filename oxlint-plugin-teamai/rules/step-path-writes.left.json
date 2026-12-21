@@ -21,7 +21,6 @@
   "src/git-exclude.ts": 1,
   "src/git-hook.ts": 2,
   "src/graph-aggregate.ts": 1,
-  "src/hook-dispatch-cli.ts": 1,
   "src/hook-fast-path.ts": 3,
   "src/hook-handlers.ts": 1,
   "src/import-codebase.ts": 3,

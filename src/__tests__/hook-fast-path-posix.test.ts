@@ -72,7 +72,6 @@ describe('runLoginDeferredHook', () => {
 
   it.each([
     { name: 'an argv the fast path never takes', argv: SESSION_START, platform: 'darwin' as const },
-    { name: 'any hook on Windows', argv: READ, platform: 'win32' as const },
   ])('hands $name to a login shell in the foreground, without the marker, and returns its status', async ({ argv, platform }) => {
     expect(await runLoginDeferredHook(argv, { env: marked(), platform, stdin: never })).toBe(7);
     expect(await bashCall(false)).toEqual({ argv: [...LOGIN, ...argv], marker: 'unset', path: base.PATH, stdin: null });
