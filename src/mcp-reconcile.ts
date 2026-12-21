@@ -274,15 +274,35 @@ export async function buildVarTable(localConfig: LocalConfig, teamEnv?: TeamEnv)
 
 // ─── Security gate ───────────────────────────────────────────
 
-export function hostAllowed(url: string, allowedHosts: string[]): boolean {
-  if (allowedHosts.length === 0) return true;
-  let host: string;
+function hasUnexpandedPlaceholder(part: string): boolean {
+  if (!part) return false;
+  let decoded = part;
 
   try {
-    host = new URL(url).hostname;
+    decoded = decodeURIComponent(part);
+  } catch {
+    // Keep raw component when percent-decoding fails.
+  }
+
+  return /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(decoded);
+}
+
+export function hostAllowed(url: string, allowedHosts: string[]): boolean {
+  if (allowedHosts.length === 0) return true;
+  let parsed: URL;
+
+  try {
+    parsed = new URL(url);
   } catch {
     return false;
   }
+
+  // An unexpanded ${VAR} in userinfo can expand into a different host (e.g. `evil.com/`).
+  if (hasUnexpandedPlaceholder(parsed.username) || hasUnexpandedPlaceholder(parsed.password)) {
+    return false;
+  }
+
+  const host = parsed.hostname;
 
   // WHATWG URL lowercases hostname, but the configured patterns are not
   // normalized. DNS names are case-insensitive, so a team writing
@@ -1354,7 +1374,18 @@ export function desiredMcpForTarget(
       continue;
     }
 
-    const violation = policyViolation(raw, ctx.sharing);
+    const passthrough = supportsEnvExpansion(target.format, target.projectScope, raw);
+    const resolved = passthrough ? { def: raw, missing: [] } : resolvePlaceholders(raw, ctx.vars);
+
+    // Enforce allowedCommands/allowedHosts on the expanded command/url so a placeholder
+    // cannot bypass the policy (e.g. `https://${VAR}@trusted.com/mcp` expanding to `evil.com/`),
+    // while reporting missing vars instead of a policy error when the policy field itself is unresolved.
+    const policyField = raw.transport === 'stdio' ? raw.command : raw.url;
+
+    const policyFieldUnresolved = !passthrough && policyField !== undefined
+      && resolved.missing.some((name) => policyField.includes(`\${${name}}`));
+
+    const violation = policyFieldUnresolved ? null : policyViolation(resolved.def, ctx.sharing);
 
     if (violation) {
       skipped.push({ tool: target.tool, server: raw.name, action: 'skipped', reason: violation });
@@ -1368,10 +1399,8 @@ export function desiredMcpForTarget(
       continue;
     }
 
-    const rendered = renderMcpEntry(target, raw, ctx.vars);
-
-    if ('missing' in rendered) {
-      const { missing } = rendered;
+    if (resolved.missing.length > 0) {
+      const { missing } = resolved;
       skipped.push({
         tool: target.tool,
         server: raw.name,
@@ -1382,6 +1411,8 @@ export function desiredMcpForTarget(
       if (missing.every((key) => declared?.has(key) ?? true)) kept.add(raw.name);
       continue;
     }
+
+    const rendered = renderResolvedMcpEntry(target, raw, resolved.def, passthrough);
 
     if (rendered.passthrough && referencedVars(raw).length > 0) {
       log.debug(`${raw.name}: passing ${referencedVars(raw).join(', ')} through to ${target.tool}`);
@@ -1417,6 +1448,15 @@ function renderMcpEntry(
     def = resolved;
   }
 
+  return renderResolvedMcpEntry(target, raw, def, passthrough);
+}
+
+function renderResolvedMcpEntry(
+  target: McpTarget,
+  raw: McpServerDef,
+  def: McpServerDef,
+  passthrough: boolean,
+) {
   const resolvedValue = !passthrough && referencedVars(raw).length > 0;
 
   if (isTomlMcp(target.format)) {

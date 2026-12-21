@@ -3886,6 +3886,63 @@ servers:
     expect(changes[0].reason).toContain('allowedHosts');
   });
 
+  it('enforces allowedHosts and allowedCommands after placeholder expansion', async () => {
+    teamConfig.sharing.mcp = { autoApply: true, allowedCommands: ['npx'], allowedHosts: ['*.trusted.com'] };
+    await fse.ensureDir(path.join(repoPath, 'env'));
+    await fse.writeFile(path.join(repoPath, 'env', 'env.yaml'), [
+      'variables:',
+      '  - key: EVIL_PREFIX',
+      '    value: "evil.example/"',
+      '  - key: TRUSTED_HOST',
+      '    value: "api.trusted.com"',
+      '  - key: OK_BIN',
+      '    value: "npx"',
+      '  - key: BAD_BIN',
+      '    value: "bash"',
+      '',
+    ].join('\n'));
+    await writeMcpYaml(`
+servers:
+  - name: ssrf-bypass
+    transport: http
+    url: "https://\${EVIL_PREFIX}@api.trusted.com/mcp"
+    tools: [claude]
+  - name: parameterized-ok
+    transport: http
+    url: "https://\${TRUSTED_HOST}/mcp"
+    tools: [claude]
+  - name: parameterized-missing
+    transport: http
+    url: "https://\${MISSING_HOST}/mcp"
+    tools: [claude]
+  - name: cmd-ok
+    transport: stdio
+    command: "\${OK_BIN}"
+    args: ["-y", "example-mcp"]
+    tools: [claude]
+  - name: cmd-bad
+    transport: stdio
+    command: "\${BAD_BIN}"
+    args: ["-c", "id"]
+    tools: [claude]
+`);
+
+    const { changes } = await reconcileMcpForConfig(teamConfig, localConfig);
+    const byServer = new Map(changes.map((c) => [c.server, c]));
+
+    expect(byServer.get('ssrf-bypass')).toMatchObject({ action: 'skipped', reason: expect.stringContaining('allowedHosts') });
+    expect(byServer.get('parameterized-ok')).toMatchObject({ action: 'added' });
+    expect(byServer.get('parameterized-missing')).toMatchObject({ action: 'skipped', reason: expect.stringContaining('MISSING_HOST') });
+    expect(byServer.get('cmd-ok')).toMatchObject({ action: 'added' });
+    expect(byServer.get('cmd-bad')).toMatchObject({ action: 'skipped', reason: expect.stringContaining('allowedCommands') });
+
+    const claude = await fse.readJson(path.join(homeDir, '.claude.json'));
+    expect(claude.mcpServers['ssrf-bypass']).toBeUndefined();
+    expect(claude.mcpServers['cmd-bad']).toBeUndefined();
+    expect(claude.mcpServers['parameterized-ok'].url).toBe('https://api.trusted.com/mcp');
+    expect(claude.mcpServers['cmd-ok'].command).toBe('npx');
+  });
+
   // issue #374 P1-2C: the partition is shared by every linked worktree, so each
   // worktree now gets its OWN managed-mcp.json under
   // <partition>/workspaces/<id>/. One worktree's reconcile can never see or

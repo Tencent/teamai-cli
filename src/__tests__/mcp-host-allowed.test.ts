@@ -36,4 +36,9 @@ describe('hostAllowed', () => {
   it('rejects a malformed URL', () => {
     expect(hostAllowed('not a url', ['*.trusted.com'])).toBe(false);
   });
+
+  it('rejects unexpanded placeholders in URL userinfo', () => {
+    expect(hostAllowed('https://${PREFIX}@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+    expect(hostAllowed('https://user:${PASS}@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+  });
 });
