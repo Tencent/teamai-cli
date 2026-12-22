@@ -316,6 +316,16 @@ export function hostAllowed(url: string, allowedHosts: string[]): boolean {
   });
 }
 
+function urlAuthority(url: string): string {
+  const trimmed = url.trim();
+  const firstSep = trimmed.search(/[/?#\\]/);
+  const schemeEnd = trimmed.indexOf('://');
+  const start = schemeEnd !== -1 && (firstSep === -1 || schemeEnd < firstSep) ? schemeEnd + 3 : 0;
+  const end = trimmed.slice(start).search(/[/?#\\]/);
+
+  return end === -1 ? trimmed : trimmed.slice(0, start + end);
+}
+
 /** Reject a server that the team's security policy disallows. Returns a reason, or null when OK. */
 function policyViolation(def: McpServerDef, sharing: ReturnType<typeof getMcpSharing>): string | null {
   if (def.transport === 'stdio') {
@@ -331,9 +341,42 @@ function policyViolation(def: McpServerDef, sharing: ReturnType<typeof getMcpSha
   return null;
 }
 
+/**
+ * Evaluate allowedCommands / allowedHosts after placeholder expansion.
+ * Defers only when the policy-checked field (command or URL authority) itself still carries an
+ * unresolved placeholder, so missing path/query tokens never suppress allowedHosts on disallowed hosts.
+ */
+function resolvedPolicyViolation(
+  resolved: ReturnType<typeof resolvePlaceholders>,
+  sharing: ReturnType<typeof getMcpSharing>,
+  passthrough = false,
+): string | null {
+  const policyTarget = resolved.def.transport === 'stdio'
+    ? resolved.def.command
+    : resolved.def.url && urlAuthority(resolved.def.url);
+
+  const policyTargetUnresolved = !passthrough && policyTarget !== undefined
+    && resolved.missing.some((name) => policyTarget.includes(`\${${name}}`));
+
+  return policyTargetUnresolved ? null : policyViolation(resolved.def, sharing);
+}
+
 /** Why the team's security policy keeps `resolved` out of every tool, or null when it lets it through. */
-export function teamMcpRefusal(localConfig: LocalConfig, teamConfig: TeamaiConfig, resolved: ResolvedEntry<TeamMcpDefinition>): string | null {
-  return policyViolation(teamMcpDef(localConfig, resolved), getMcpSharing(teamConfig));
+export async function teamMcpRefusal(
+  localConfig: LocalConfig,
+  teamConfig: TeamaiConfig,
+  resolved: ResolvedEntry<TeamMcpDefinition>,
+  vars?: Record<string, string>,
+): Promise<string | null> {
+  const sharing = getMcpSharing(teamConfig);
+
+  if (sharing.allowedCommands.length === 0 && sharing.allowedHosts.length === 0) return null;
+  const def = teamMcpDef(localConfig, resolved);
+
+  if (referencedVars(def).length === 0) return policyViolation(def, sharing);
+  const table = vars ?? await buildVarTable(localConfig);
+
+  return resolvedPolicyViolation(resolvePlaceholders(def, table), sharing);
 }
 
 /** True when every executable in `requires` is on PATH. Returns a reason, or null when OK. */
@@ -1376,16 +1419,7 @@ export function desiredMcpForTarget(
 
     const passthrough = supportsEnvExpansion(target.format, target.projectScope, raw);
     const resolved = passthrough ? { def: raw, missing: [] } : resolvePlaceholders(raw, ctx.vars);
-
-    // Enforce allowedCommands/allowedHosts on the expanded command/url so a placeholder
-    // cannot bypass the policy (e.g. `https://${VAR}@trusted.com/mcp` expanding to `evil.com/`),
-    // while reporting missing vars instead of a policy error when the policy field itself is unresolved.
-    const policyField = raw.transport === 'stdio' ? raw.command : raw.url;
-
-    const policyFieldUnresolved = !passthrough && policyField !== undefined
-      && resolved.missing.some((name) => policyField.includes(`\${${name}}`));
-
-    const violation = policyFieldUnresolved ? null : policyViolation(resolved.def, ctx.sharing);
+    const violation = resolvedPolicyViolation(resolved, ctx.sharing, passthrough);
 
     if (violation) {
       skipped.push({ tool: target.tool, server: raw.name, action: 'skipped', reason: violation });

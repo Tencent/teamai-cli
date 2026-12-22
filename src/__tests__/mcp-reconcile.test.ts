@@ -3901,6 +3901,19 @@ servers:
       '    value: "bash"',
       '',
     ].join('\n'));
+    await fse.writeFile(path.join(repoPath, 'env', 'secrets.yaml'), 'secrets:\n  - key: MISSING_TOKEN\n');
+
+    // Seed a previously installed server so we also verify a disallowed host with an
+    // unresolved secret in its query string is evicted rather than retained via `kept`.
+    await writeMcpYaml(`
+servers:
+  - name: blocked-query-secret
+    transport: http
+    url: "https://api.trusted.com/mcp"
+    tools: [claude]
+`);
+    await reconcileMcpForConfig(teamConfig, localConfig);
+
     await writeMcpYaml(`
 servers:
   - name: ssrf-bypass
@@ -3915,6 +3928,14 @@ servers:
     transport: http
     url: "https://\${MISSING_HOST}/mcp"
     tools: [claude]
+  - name: blocked-query-secret
+    transport: http
+    url: "https://blocked.example/mcp?token=\${MISSING_TOKEN}"
+    tools: [claude]
+  - name: trusted-query-missing
+    transport: http
+    url: "https://api.trusted.com/mcp?token=\${MISSING_TOKEN}"
+    tools: [claude]
   - name: cmd-ok
     transport: stdio
     command: "\${OK_BIN}"
@@ -3928,16 +3949,26 @@ servers:
 `);
 
     const { changes } = await reconcileMcpForConfig(teamConfig, localConfig);
-    const byServer = new Map(changes.map((c) => [c.server, c]));
+    const byServer = new Map<string, typeof changes>();
 
-    expect(byServer.get('ssrf-bypass')).toMatchObject({ action: 'skipped', reason: expect.stringContaining('allowedHosts') });
-    expect(byServer.get('parameterized-ok')).toMatchObject({ action: 'added' });
-    expect(byServer.get('parameterized-missing')).toMatchObject({ action: 'skipped', reason: expect.stringContaining('MISSING_HOST') });
-    expect(byServer.get('cmd-ok')).toMatchObject({ action: 'added' });
-    expect(byServer.get('cmd-bad')).toMatchObject({ action: 'skipped', reason: expect.stringContaining('allowedCommands') });
+    for (const change of changes) {
+      const list = byServer.get(change.server) ?? [];
+      list.push(change);
+      byServer.set(change.server, list);
+    }
+
+    expect(byServer.get('ssrf-bypass')).toContainEqual(expect.objectContaining({ action: 'skipped', reason: expect.stringContaining('allowedHosts') }));
+    expect(byServer.get('parameterized-ok')).toContainEqual(expect.objectContaining({ action: 'added' }));
+    expect(byServer.get('parameterized-missing')).toContainEqual(expect.objectContaining({ action: 'skipped', reason: expect.stringContaining('MISSING_HOST') }));
+    expect(byServer.get('blocked-query-secret')).toContainEqual(expect.objectContaining({ action: 'skipped', reason: expect.stringContaining('allowedHosts') }));
+    expect(byServer.get('blocked-query-secret')).toContainEqual(expect.objectContaining({ action: 'removed' }));
+    expect(byServer.get('trusted-query-missing')).toContainEqual(expect.objectContaining({ action: 'skipped', reason: expect.stringContaining('MISSING_TOKEN') }));
+    expect(byServer.get('cmd-ok')).toContainEqual(expect.objectContaining({ action: 'added' }));
+    expect(byServer.get('cmd-bad')).toContainEqual(expect.objectContaining({ action: 'skipped', reason: expect.stringContaining('allowedCommands') }));
 
     const claude = await fse.readJson(path.join(homeDir, '.claude.json'));
     expect(claude.mcpServers['ssrf-bypass']).toBeUndefined();
+    expect(claude.mcpServers['blocked-query-secret']).toBeUndefined();
     expect(claude.mcpServers['cmd-bad']).toBeUndefined();
     expect(claude.mcpServers['parameterized-ok'].url).toBe('https://api.trusted.com/mcp');
     expect(claude.mcpServers['cmd-ok'].command).toBe('npx');
