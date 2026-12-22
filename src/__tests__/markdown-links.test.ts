@@ -22,6 +22,18 @@ describe('localLinkTargets character references', () => {
   it('keeps an unknown reference that names an Object.prototype key as written', () => {
     expect(localLinkTargets('[guide](docs/a&constructor;b.md)')).toEqual(['docs/a&constructor;b.md']);
   });
+
+  it('decodes decimal and hexadecimal destinations before deduplicating links', () => {
+    expect(localLinkTargets('[guide](docs/&#131072;.md)\n\n[ref]: docs/&#x20000;.md')).toEqual(['docs/\u{20000}.md']);
+  });
+
+  it('replaces zero and out-of-range numeric references without dropping the link', () => {
+    expect(localLinkTargets('[guide](docs/&#0;-&#x110000;.md)')).toEqual(['docs/\ufffd-\ufffd.md']);
+  });
+
+  it('classifies schemes and strips fragments after decoding numeric references', () => {
+    expect(localLinkTargets('[external](https&#58;//example.com/) [guide](docs/guide.md&#35;setup)')).toEqual(['docs/guide.md']);
+  });
 });
 
 describe('localLinkTargets HTML comment markers', () => {
