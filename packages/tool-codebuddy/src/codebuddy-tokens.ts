@@ -119,21 +119,46 @@ async function blobModel(conversation: string, messageId: string): Promise<strin
   }
 }
 
+const FLUSH_ATTEMPTS = 8;
+const FLUSH_RETRY_MS = 250;
+
+async function readIdeRequests(file: string, settled: boolean) {
+  let requests: z.infer<typeof IndexDocument>['requests'] = [];
+
+  for (let attempt = 0; attempt < FLUSH_ATTEMPTS; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, FLUSH_RETRY_MS));
+
+    try {
+      const { size } = await fs.promises.stat(file);
+
+      if (size > 0 && size <= INTERVENTION_SCAN_MAX_BYTES) {
+        requests = IndexDocument.parse(JSON.parse(await readRegularFile(file, 'utf-8'))).requests;
+      }
+    } catch (e) {
+      log.debug(`token-usage: could not read the CodeBuddy index ${file}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+
+    // Stop can precede the last request's usage even when earlier turns already have tokens.
+    const latest = requests.at(-1)?.usage;
+
+    if (settled || latest?.inputTokens || latest?.outputTokens) break;
+  }
+
+  return requests;
+}
+
 /**
  * CodeBuddy IDE's `index.json`: `requests[].usage` holds input and output
  * only, with no cache split. A request's model is in the `extra` of the
  * message blobs it lists; a request whose blobs name none has an empty model.
  */
-async function readIdeIndex(file: string): Promise<TokenReading | undefined> {
+async function readIdeIndex(file: string, settled: boolean): Promise<TokenReading> {
   try {
-    const { size } = await fs.promises.stat(file);
-
-    if (size === 0 || size > INTERVENTION_SCAN_MAX_BYTES) return undefined;
-    const document = IndexDocument.parse(JSON.parse(await readRegularFile(file, 'utf-8')));
+    const ideRequests = await readIdeRequests(file, settled);
     let tokens = emptyTokenUsage();
     const requests: TokenRequest[] = [];
 
-    for (const [index, request] of document.requests.entries()) {
+    for (const [index, request] of ideRequests.entries()) {
       const used = { input: request.usage?.inputTokens ?? 0, output: request.usage?.outputTokens ?? 0, cacheRead: 0, cacheCreation: 0 };
 
       if (used.input + used.output === 0) continue;
@@ -153,12 +178,9 @@ async function readIdeIndex(file: string): Promise<TokenReading | undefined> {
   } catch (e) {
     log.debug(`token-usage: could not read the CodeBuddy index ${file}: ${e instanceof Error ? e.message : String(e)}`);
 
-    return undefined;
+    return { tokens: emptyTokenUsage(), requests: [] };
   }
 }
-
-const FLUSH_ATTEMPTS = 8;
-const FLUSH_RETRY_MS = 250;
 
 /**
  * CodeBuddy and WorkBuddy: the CLI's JSONL, or the IDE's `index.json`, by the
@@ -170,15 +192,5 @@ export async function readCodebuddy(source: TokenSource): Promise<TokenReading> 
 
   if (!file) return { tokens: emptyTokenUsage(), requests: [] };
 
-  if (path.basename(file) !== 'index.json') return readCliJsonl(file);
-
-  for (let attempt = 0; ; attempt++) {
-    const reading = await readIdeIndex(file);
-
-    if ((reading && reading.tokens.input + reading.tokens.output > 0) || source.settled || attempt === FLUSH_ATTEMPTS - 1) {
-      return reading ?? { tokens: emptyTokenUsage(), requests: [] };
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, FLUSH_RETRY_MS));
-  }
+  return path.basename(file) === 'index.json' ? readIdeIndex(file, source.settled ?? false) : readCliJsonl(file);
 }
