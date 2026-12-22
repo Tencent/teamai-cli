@@ -300,7 +300,16 @@ export async function runLoginDeferredHook(
   ];
 
   if (windows) {
+    let cwd: string | undefined;
+
+    try {
+      cwd = process.cwd();
+    } catch {
+      // The caller's directory may have been removed. Let WMI use its temp fallback.
+    }
+
     const escaped = await trySpawnDetachedViaWmi(shell, args, {
+      cwd,
       stdin: child.payload,
       env,
       platform: options.platform,

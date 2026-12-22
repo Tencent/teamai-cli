@@ -157,6 +157,7 @@ describe('runLoginDeferredHook on Windows', () => {
       shell,
       ['-lc', 'exec teamai "$@"', 'teamai', ...READ, '--bg-only'],
       expect.objectContaining({
+        cwd: process.cwd(),
         stdin: payload,
         env: expect.objectContaining({ HOME: home }),
         platform: 'win32',
