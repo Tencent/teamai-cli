@@ -100,6 +100,8 @@ describe('usage limits of one drive', () => {
     limits.hit({ tool: 'claude', message, now });
 
     expect(limits.whenIdle(now, ['claude'])).toMatchObject({ kind: 'wait', until: now + 60_000 });
+    limits.hit({ tool: 'claude', message, now: now + 1000 });
+    expect(limits.whenIdle(now + 1000, ['claude'])).toMatchObject({ kind: 'wait', until: now + 60_000 });
     limits.hit({ tool: 'claude', message, now: now + 60_000 });
     expect(limits.whenIdle(now + 60_000, ['claude'])).toMatchObject({ kind: 'wait', until: now + 180_000 });
     expect(limits.whenIdle(now + 6 * hour, ['claude'])).toEqual({ kind: 'past_cap', tool: 'claude', reason: 'claude hit its usage limit at 13:30 (Europe/Madrid) and gave no reset time, and it held for the 6 hours an unattended run waits for it' });
