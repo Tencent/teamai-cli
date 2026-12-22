@@ -167,6 +167,8 @@ export async function suiteDirectories(config: LocalConfig): Promise<string[]> {
 async function suiteSources(config: LocalConfig, everyNamespace: boolean): Promise<{
   sources: Array<{ suite: SourceFile; tasks: SourceFile[]; files: SuiteFile[] }>;
   invalid: WorkflowDiagnostic[];
+  /** A roles or projects manifest exists but could not be read. Caches stay until a later sync can read it. */
+  manifestUnreadable: boolean;
 }> {
   const root = getKnowledgeDir(config);
 
@@ -207,9 +209,23 @@ async function suiteSources(config: LocalConfig, everyNamespace: boolean): Promi
 
   // Read the manifests only for a tree with suites, as for workflows: push syncs before its pull refreshes them.
   const entries = await fs.readdir(path.join(root, SUITES.dir), { withFileTypes: true }).catch(() => []);
-  const namespaces = entries.some((entry) => entry.isDirectory() && !entry.name.startsWith('.')) ? await suiteNamespaces(config, everyNamespace) : undefined;
+  const hasSuiteDirs = entries.some((entry) => entry.isDirectory() && !entry.name.startsWith('.'));
 
-  if (namespaces === undefined) return { sources: [], invalid };
+  if (!hasSuiteDirs) return { sources: [], invalid, manifestUnreadable: false };
+  const namespaces = await suiteNamespaces(config, everyNamespace);
+
+  if (namespaces === undefined) {
+    invalid.push({
+      file: 'manifest/roles.yaml',
+      line: 1,
+      column: 1,
+      field: '(file)',
+      message: 'the roles or projects manifest could not be read; benchmark caches were left unchanged',
+    });
+
+    return { sources: [], invalid, manifestUnreadable: true };
+  }
+
   const shared = await Resources.layer(SUITES, { root, namespace: null });
   report(shared.diagnostics);
   const candidates: NamespaceCandidate<SourceFile>[] = [];
@@ -271,7 +287,7 @@ async function suiteSources(config: LocalConfig, everyNamespace: boolean): Promi
     }
   }
 
-  return { sources, invalid };
+  return { sources, invalid, manifestUnreadable: false };
 }
 
 /**
@@ -279,8 +295,14 @@ async function suiteSources(config: LocalConfig, everyNamespace: boolean): Promi
  * breaks, unless a diagnostic has a code. Suites this sync settled nothing for leave the cache.
  */
 async function syncSuites(config: LocalConfig, options: SyncScorerOptions, result: SyncTeamResult): Promise<void> {
-  const { sources, invalid } = await suiteSources(config, options.everyNamespace === true);
+  const { sources, invalid, manifestUnreadable } = await suiteSources(config, options.everyNamespace === true);
   result.invalid.push(...invalid);
+
+  if (manifestUnreadable) {
+    for (const diagnostic of invalid) log.warn(`[benchmarks] ${formatDiagnostic(diagnostic)}`);
+
+    return;
+  }
 
   for (const diagnostic of invalid) log.warn(`[benchmarks] ${formatDiagnostic(diagnostic)}`);
   const aliases = sources.length > 0 ? await loadTeamModelAliases(config).catch(() => undefined) : undefined;
