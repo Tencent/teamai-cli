@@ -167,13 +167,14 @@ describe('resource relations e2e (#1552 first slice)', () => {
     // A namespaced skill resolves under its full team-tree path.
     expect(withRelations).toContain(`Related: → REFERENCES ${path.join(teamRepo, 'skills', 'pay', 'deploy', 'SKILL.md')}`);
     // Declared REFERENCES beats the same link-derived relation.
-    expect(withRelations.match(new RegExp(`Related: → REFERENCES ${docPath.replace(/[/.]/g, '\\$&')}`, 'g'))?.length).toBe(1);
+    const lines = withRelations.split(/\r?\n/);
+    expect(lines.filter((line) => line === `Related: → REFERENCES ${docPath}`)).toHaveLength(1);
     // The other ends answer with ←.
     expect(withRelations).toContain(`Related: ← MAPS_TO ${rulePath}`);
     // Derived from the rule's paths: glob → the page's source file.
     const scopedPath = path.join(teamRepo, 'rules', 'ledger-scoped.md');
     expect(withRelations).toContain(`Related: → MAPS_TO ${wikiPath}`);
-    expect(withRelations.match(new RegExp(`Related: → MAPS_TO ${wikiPath.replace(/[/.]/g, '\\$&')}`, 'g'))?.length).toBe(2); // declared + derived
+    expect(lines.filter((line) => line === `Related: → MAPS_TO ${wikiPath}`)).toHaveLength(2); // declared + derived
     expect(withRelations).toContain(`Related: ← MAPS_TO ${scopedPath}`);
 
     // Ranking output is byte-identical once the Related: lines drop out.
@@ -313,4 +314,32 @@ expect(result.stdout + result.stderr).toContain('); all of it is ignored.');
     const rulePath = path.join(teamRepo, 'rules', 'payments.md');
     expect(out).toContain(`Related: ← REFERENCES ${rulePath}`);
   });
+
+  it('pull drops a removed reverse reference even when the target doc is unchanged', () => {
+    git(['checkout', '-q', 'main'], teamRepo);
+    // payments.md also links to the overview in its body. Use a rule with
+    // only a declaration so no Markdown link can recreate this relation.
+    const rule = 'rules/settlement.md';
+    const body = 'Check settlement totals before closing the batch.\n';
+    const publish = (contents: string) => {
+      fs.writeFileSync(path.join(seed, rule), contents);
+      git(['add', rule], seed);
+      if (git(['status', '--porcelain', '--', rule], seed).trim()) {
+        git(['commit', '-q', '-m', 'update settlement rule'], seed);
+      }
+      git(['push', '-q', remote, 'main'], seed);
+      run(['pull'], projectRoot);
+      return run(['recall', 'payments ledger'], projectRoot);
+    };
+
+    const doc = `File: ${path.join(teamRepo, 'docs', 'payments-overview.md')}`;
+    const reverse = `Related: ← REFERENCES ${path.join(teamRepo, rule)}`;
+    const before = publish(`---\nrelated:\n  REFERENCES: docs/payments-overview.md\n---\n${body}`);
+    expect(before).toContain(doc);
+    expect(before).toContain(reverse);
+
+    const after = publish(body);
+    expect(after).toContain(doc);
+    expect(after).not.toContain(reverse);
+  }, 120_000);
 });
