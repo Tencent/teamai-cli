@@ -223,7 +223,7 @@ function assistantTurns(message: z.infer<typeof AssistantMessage>): Message[] {
   let results: ContentBlock[] = [];
 
   const flush = () => {
-    if (assistant.length > 0) turns.push({ role: 'assistant', content: assistant, timestamp, messageId: message.id });
+    if (assistant.length > 0) turns.push({ role: 'assistant', content: assistant, timestamp, messageId: turns.length === 0 ? message.id : undefined });
 
     if (results.length > 0) turns.push({ role: 'user', content: results, timestamp });
     assistant = [];
