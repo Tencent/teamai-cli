@@ -28,7 +28,7 @@ import { AgentAdapter, type SessionMeta, type SessionReadRef, type SubagentsRead
 import { z } from 'zod';
 import type { Session, SessionMetadata, Message, ContentBlock, ThinkingBlock, ToolArguments, ToolCallBlock, ToolResultBlock } from '@teamai/tool-core/sessions/ir';
 import { imagePlaceholderText, toolArgumentsFrom } from '@teamai/tool-core/sessions/ir';
-import { JsonValueSchema } from '@teamai/shared/json';
+import { isJsonObject, JsonValueSchema } from '@teamai/shared/json';
 import { assertSafeSessionFileId, deriveTargetSessionId } from '@teamai/tool-core/sessions/ids';
 import {
   encodeCwdCodeBuddy,
@@ -165,6 +165,16 @@ export type CbRecord = z.infer<typeof CbRecordSchema>;
 /** The lines of a transcript, each read by `CbRecordSchema`. */
 export function* cbRecords(lines: Iterable<JsonlRecord>): Generator<CbRecord> {
   for (const line of lines) yield CbRecordSchema.parse(line);
+}
+
+/** CodeBuddy 2.191.3 reports a failed Read as incomplete with an explicit error in the tool response. */
+export function cbToolResult(record: CbRecord): ToolResultBlock {
+  const toolResult = record.providerData?.toolResult;
+  const response = isJsonObject(toolResult) ? toolResult.rawResponse : undefined;
+  const status = String(record.status ?? 'completed');
+  const isError = status === 'failed' || status === 'error' || (isJsonObject(response) && response.is_error === true);
+
+  return { type: 'tool_result', callId: String(record.callId ?? ''), content: record.output?.text ?? '', isError };
 }
 
 /** The providerData of a function_call line TeamAI writes. */
@@ -545,12 +555,7 @@ export class CodeBuddyAdapter extends AgentAdapter {
           messages.push({ role: 'assistant', content: [block] });
         }
       } else if (rtype === 'function_call_result') {
-        const callId = String(rec.callId ?? '');
-        const contentStr = rec.output?.text ?? '';
-
-        const status = String(rec.status ?? 'completed');
-        const isError = status === 'failed' || status === 'error';
-        const block: ToolResultBlock = { type: 'tool_result', callId, content: contentStr, isError };
+        const block = cbToolResult(rec);
 
         if (messages.length > 0 && messages[messages.length - 1].role === 'user') {
           messages[messages.length - 1].content.push(block);
