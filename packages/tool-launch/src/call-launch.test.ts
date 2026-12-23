@@ -27,6 +27,14 @@ function fakeProcess(stdout: string, code: number | undefined, onStart: (stdin: 
 }
 
 describe('runHeadless', () => {
+  it('starts no process when the call was cancelled during preparation', async () => {
+    const start = vi.fn(fakeProcess('', 0));
+    const run = await runHeadless({ start, stdin: 'Review it.', timeoutMs: 10_000, signal: AbortSignal.abort() });
+
+    expect(start).not.toHaveBeenCalled();
+    expect(run.code).not.toBe(0);
+  });
+
   it.each(['timeout', 'idle', 'abort'] as const)('waits for process-tree cleanup after %s, even when the main process already exited', async (cause) => {
     let exit: (code: number) => void = () => {};
     const exited = new Promise<number>((resolve) => { exit = resolve; });
