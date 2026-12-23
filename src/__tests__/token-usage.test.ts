@@ -240,6 +240,7 @@ describe('readTokenUsage: codebuddy', () => {
       item('message', 'm1', 'claude-sonnet-5-5', { prompt_tokens: 12_000, completion_tokens: 300, cache_read_input_tokens: 9_000, credit: 0.5 }),
       // A model-usage item repeats a message's usage when the message was not saved with it.
       item('model-usage', 'm1', 'claude-sonnet-5-5', { prompt_tokens: 12_000, completion_tokens: 300, cache_read_input_tokens: 9_000, credit: 0.5 }),
+      item('message', 'm2', 'deepseek-v4.1-flash', { prompt_tokens: 0, completion_tokens: 0 }),
       item('model-usage', 'm2', 'deepseek-v4.1-flash', { prompt_tokens: 4_000, completion_tokens: 80 }),
     ], 'cb-session.jsonl');
 
