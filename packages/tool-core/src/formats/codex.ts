@@ -114,6 +114,7 @@ const CodexPayloadSchema = z
     role: JsonValueSchema.optional(),
     message: OptionalString,
     turn_id: OptionalString,
+    num_turns: z.number().int().positive().optional().catch(undefined),
     internal_chat_message_metadata_passthrough: z.object({ turn_id: OptionalString }).optional().catch(undefined),
     content: JsonValueSchema.optional(),
     item: z.object({ type: JsonValueSchema.optional(), content: CodexItemListSchema }).optional().catch(undefined),
@@ -140,6 +141,52 @@ type CodexRecord = z.infer<typeof CodexRecordSchema>;
 /** The lines of a rollout, each read by `CodexRecordSchema`. */
 function* codexRecords(lines: Iterable<JsonlRecord>): Generator<CodexRecord> {
   for (const line of lines) yield CodexRecordSchema.parse(line);
+}
+
+/** Archived rollouts append a rollback event instead of deleting the old turn. */
+function replayTurns(records: CodexRecord[]): CodexRecord[] {
+  if (!records.some((rec) => rec.type === 'event_msg' && rec.payload.type === 'thread_rolled_back')) return records;
+
+  const kept: CodexRecord[] = [];
+  const starts: number[] = [];
+  let pending: number | undefined;
+  let counted = false;
+
+  for (const rec of records) {
+    const { type, payload } = rec;
+
+    if (type === 'event_msg') {
+      if (payload.type === 'task_started' || payload.type === 'turn_started') {
+        pending = kept.length;
+        counted = false;
+      }
+
+      if (payload.type === 'task_complete' || payload.type === 'turn_aborted') {
+        pending = undefined;
+        counted = false;
+      }
+
+      if (payload.type === 'thread_rolled_back' && payload.num_turns) {
+        const first = Math.max(0, starts.length - payload.num_turns);
+
+        if (first < starts.length) kept.length = starts[first];
+        starts.length = first;
+        pending = undefined;
+        counted = false;
+        continue;
+      }
+    }
+
+    // A single turn can include injected context in additional user-role items.
+    if (!counted && type === 'response_item' && payload.type === 'message' && payload.role === 'user') {
+      starts.push(pending ?? kept.length);
+      counted = pending !== undefined;
+    }
+
+    kept.push(rec);
+  }
+
+  return kept;
 }
 
 /** The text of a list of content items, joined by spaces; an item that is not an object adds an empty string. */
@@ -495,7 +542,7 @@ export class CodexAdapter extends AgentAdapter {
       let contentTitle = '';
 
       try {
-        for (const rec of codexRecords(readJsonlHead(f, 200))) {
+        for (const rec of replayTurns([...codexRecords(readJsonlHead(f, 200))])) {
           const recPayload = rec.payload;
 
           if (rec.type === 'response_item' && recPayload.type === 'message') messageCount++;
@@ -547,7 +594,7 @@ export class CodexAdapter extends AgentAdapter {
       throw new Error(`Codex session not found: ${ref.sessionId}${where}`);
     }
 
-    const records = [...codexRecords(readJsonl(f))];
+    const records = replayTurns([...codexRecords(readJsonl(f))]);
 
     // A suffix of the id finds the session, so the id comes from the rollout opened.
     let sessionId = path.basename(f, '.jsonl');
@@ -595,7 +642,7 @@ export class CodexAdapter extends AgentAdapter {
     let readTitle = '';
 
     try {
-      for (const rec of codexRecords(readJsonlHead(f, 200))) {
+      for (const rec of records.slice(0, 200)) {
         const recPayload = rec.payload;
         let text = '';
 
@@ -678,9 +725,10 @@ export class CodexAdapter extends AgentAdapter {
   private readChild({ file, meta }: ChildRollout): Omit<Subagent, 'depth'> {
     const start = meta.subagent_history_start_ordinal;
 
-    const records = [...codexRecords(readJsonl(file))].filter((record) =>
+    const childRecords = [...codexRecords(readJsonl(file))].filter((record) =>
       start === undefined || (record.ordinal !== undefined && record.ordinal >= start));
 
+    const records = replayTurns(childRecords);
     const messages = this.buildMessages(records);
     const createdAt = parseCodexTimestamp(meta.timestamp);
 

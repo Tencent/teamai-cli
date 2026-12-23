@@ -1913,6 +1913,41 @@ describe('codex readSession: reasoning', () => {
   });
 });
 
+describe('codex archived rollouts', () => {
+  it('discards rolled back turns, including tool output, before reading the replacement', async () => {
+    const SID = '019e0000-1111-7222-8333-666666666666';
+    const dir = path.join(mocks.home, '.codex', 'sessions', '2026', '10', '01');
+    fs.mkdirSync(dir, { recursive: true });
+    const event = (type: string, fields: Record<string, unknown> = {}) => ({ type: 'event_msg', payload: { type, ...fields } });
+    const turn = (text: string) => [
+      event('task_started'),
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } },
+      event('user_message', { message: text }),
+      { type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: text, arguments: '{}' } },
+      { type: 'response_item', payload: { type: 'function_call_output', call_id: text, output: 'result-' + text } },
+      event('task_complete'),
+    ];
+    const lines = [
+      { type: 'session_meta', payload: { id: SID, timestamp: '2026-10-01T10:00:00.000Z', cwd: '/work/app' } },
+      ...turn('keep'), ...turn('discard-a'), ...turn('discard-b').slice(0, -1),
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'injected context' }] } },
+      event('task_complete'),
+      event('thread_rolled_back', { num_turns: 2 }),
+      ...turn('replacement'),
+      event('thread_rolled_back', { num_turns: -1 }),
+    ];
+    fs.writeFileSync(
+      path.join(dir, `rollout-2026-10-01T10-00-00-${SID}.jsonl`),
+      lines.map((l) => JSON.stringify({ timestamp: '2026-10-01T10:00:00.000Z', ...l })).join('\n') + '\n',
+    );
+
+    const session = await new CodexAdapter('codex', sessionStoreDir('codex', { kind: 'recorded', toolRoots: undefined }), READ_HOST).readSession({ sessionId: SID });
+    expect(session.messages.flatMap((m) => m.content).filter((b) => b.type === 'tool_result').map((b) => b.content))
+      .toEqual(['result-keep', 'result-replacement']);
+    expect(JSON.stringify(session.messages)).not.toContain('discard');
+  });
+});
+
 describe('codex readSession: freeform tool calls', () => {
   it('keeps the apply_patch input of a custom_tool_call', async () => {
     const SID = '019e0000-1111-7222-8333-444444444444';
