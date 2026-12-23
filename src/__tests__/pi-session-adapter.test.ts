@@ -57,6 +57,28 @@ describe('the pi and omp session platforms', () => {
     expect(session.metadata?.model).toBe('provider/model-b');
   });
 
+  it('keeps excluded bash executions out of Pi titles and migrated messages', async () => {
+    const { adapter, cwd, id } = fixture('pi', [
+      { type: 'message', id: 'hidden', parentId: null, message: {
+        role: 'bashExecution', command: 'echo omitted', output: 'hidden output', excludeFromContext: true,
+      } },
+      { type: 'message', id: 'prompt', parentId: 'hidden', message: { role: 'user', content: 'What is left?' } },
+      { type: 'message', id: 'visible', parentId: 'prompt', message: {
+        role: 'bashExecution', command: 'pwd', output: '/work', excludeFromContext: false,
+      } },
+      { type: 'message', id: 'legacy', parentId: 'visible', message: { role: 'bashExecution', command: 'date', output: 'Friday' } },
+    ]);
+
+    expect((await adapter.listConversations(cwd))[0]).toMatchObject({ title: 'What is left?', messageCount: 3 });
+    const session = await adapter.readSession({ sessionId: id });
+
+    expect(session.messages.map((m) => m.content)).toEqual([
+      [{ type: 'text', text: 'What is left?' }],
+      [{ type: 'text', text: '$ pwd\n/work' }],
+      [{ type: 'text', text: '$ date\nFriday' }],
+    ]);
+  });
+
   it('uses OMP title changes after the fixed first-line title slot', async () => {
     const { adapter, id } = fixture('omp', [{ type: 'title_change', id: 't1', parentId: 'a2', timestamp: '2026-01-02T03:04:06Z', title: 'Renamed', activeLeafId: 't1' }]);
     expect((await adapter.listConversations())[0]!.title).toBe('Renamed');
