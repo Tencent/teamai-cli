@@ -72,8 +72,9 @@ async function readOnce(file: string): Promise<{ reading: TokenReading; snapshot
   let model = '';
   let speed: TokenSpeed = 'standard';
   let session: Snapshot | undefined;
+  let lastSessionRecord: Snapshot | undefined;
   let transcript: Snapshot | undefined;
-  const responses: TokenRequest[] = [];
+  const responses = new Map<string, TokenRequest>();
   const counted: TokenRequest[] = [];
   let lastTotal = '';
   // Once Codex writes per-response records, each response's token count repeats its record.
@@ -91,6 +92,12 @@ async function readOnce(file: string): Promise<{ reading: TokenReading; snapshot
     else if (turnModel !== undefined) model = turnModel;
     else if (payload.type === 'thread_settings_applied') speed = speedOf(z.object({ service_tier: Text }).catch({ service_tier: undefined }).parse(payload.thread_settings).service_tier);
     const snapshot = snapshotOf(type, payload);
+    const responseId = type === 'token_usage_record' ? Text.parse(payload.response_id) : undefined;
+
+    // The flush check compares the raw tail even when a replay would roll back the session total.
+    if (snapshot?.scope === 'session') lastSessionRecord = snapshot;
+
+    if (responseId !== undefined && responses.has(responseId)) return;
 
     if (snapshot?.scope === 'session') session = snapshot;
     else if (snapshot) transcript = snapshot;
@@ -103,10 +110,9 @@ async function readOnce(file: string): Promise<{ reading: TokenReading; snapshot
       // Codex 0.153 and later: one record per model response, its id the key.
       const usage = parseUsage(payload.usage);
       const own = !thread || payload.thread_id === undefined || payload.thread_id === thread;
-      const responseId = Text.parse(payload.response_id);
 
       if (usage && own && responseId !== undefined && usage.input_tokens + usage.output_tokens > 0) {
-        responses.push({ key: responseId, timestamp, model, tokens: tokensOf(usage), speed });
+        responses.set(responseId, { key: responseId, timestamp, model, tokens: tokensOf(usage), speed });
       }
     } else if (snapshot?.scope === 'transcript' && !perResponse) {
       // Older rollouts, and the calls before a resume on a newer Codex: a token count per response, re-emitted unchanged when only rate limits update.
@@ -119,14 +125,14 @@ async function readOnce(file: string): Promise<{ reading: TokenReading; snapshot
       counted.push({ key: `token_count:${total}`, timestamp, model, tokens: tokensOf(last), speed });
     }
   });
-  const snapshot = session ?? transcript;
+  const snapshot = session ?? lastSessionRecord ?? transcript;
   const scoped: Pick<TokenReading, 'scope'> = {};
 
   if (snapshot) scoped.scope = snapshot.scope;
 
   return {
-    reading: { tokens: snapshot?.tokens ?? emptyTokenUsage(), ...scoped, requests: [...counted, ...responses] },
-    snapshot,
+    reading: { tokens: snapshot?.tokens ?? emptyTokenUsage(), ...scoped, requests: [...counted, ...responses.values()] },
+    snapshot: lastSessionRecord ?? transcript,
   };
 }
 
@@ -170,7 +176,7 @@ async function tailSnapshot(file: string): Promise<string> {
 
 /**
  * A Codex rollout (`~/.codex/sessions/**\/rollout-*.jsonl`, and JoyCode's):
- * one request per `token_usage_record` (Codex 0.153+), else per changed
+ * one request per response ID (Codex 0.153+), else per changed
  * `token_count`, on the model of the latest `turn_context`. Codex can write
  * the turn's usage just after its Stop hook fires, so an unsettled read waits
  * up to 1.75 s for the cumulative counters to change.
