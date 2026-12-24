@@ -7,7 +7,7 @@ const platformFacts = {
   'joycode': {
     store: { in: 'tool-home', home: 'joycode', dir: 'sessions' },
     resume: (id) => `joycode --resume ${id}`,
-    thinking: true, images: true,
+    thinking: true, images: 'inline-user',
     nativeTools: new Set(['bash', 'edit_file', 'read_file', 'write_file']),
     legacyIdWithoutWorkspace: false,
     sqliteRegistrationOnWindows: false,
