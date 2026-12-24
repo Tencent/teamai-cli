@@ -76,11 +76,15 @@ function toolCallsOf(stored: string | null): ContentBlock[] {
 
   try { parsed = JSON.parse(stored); } catch { return []; }
 
-  const calls = z.array(StoredToolCall).safeParse(parsed);
+  const calls = z.array(z.unknown()).safeParse(parsed);
 
   if (!calls.success) return [];
 
-  return calls.data.flatMap((call) => {
+  return calls.data.flatMap((value) => {
+    const result = StoredToolCall.safeParse(value);
+
+    if (!result.success) return [];
+    const call = result.data;
     const name = call.function?.name ?? call.name;
     const callId = call.id ?? call.call_id;
 
