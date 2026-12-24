@@ -524,7 +524,7 @@ export async function removeOwnedCodexProjectTrust(req: CodexAt & { project: str
     if (!OwnedProjectTrustSchema.safeParse(projects[project]).success) return { kind: 'kept' as const };
 
     const result = BatchWriteReplySchema.parse(await server.request('config/batchWrite', {
-      edits: [{ keyPath: `projects.${JSON.stringify(project)}`, value: null, mergeStrategy: 'replace' }],
+      edits: [{ keyPath: Object.keys(projects).length === 1 ? 'projects' : `projects.${JSON.stringify(project)}`, value: null, mergeStrategy: 'replace' }],
       reloadUserConfig: true,
     }));
 

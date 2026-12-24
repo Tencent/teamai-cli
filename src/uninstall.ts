@@ -6,10 +6,11 @@ import { autoDetectInit, loadLocalConfig, loadStateForScope, readConfigFrom, res
 import { createDeliveryRecorder, deliveredOwner, deliveredOwnerElsewhere } from './git-exclude-delivered.js';
 import { gitExcludeFile, gitTracks, gitUntracked, MCP_EXCLUDE_OWNER, realFilePath, remove as removeGitExclude, stateHomeRecord, type GitExcludeFileRemoval } from './git-exclude.js';
 import {
-  codexTrustPolicy, migrateLegacyManagedHooks, OPENCLAW_TOOLS, reconcileHooks, reconcileTeamHooksForConfig, reportCodexTrust, trustCodexForScope, hasTeamaiHooks, hasUnrecordedTeamHooks, mainCheckoutHookFile, resolveMainCheckoutHooks, selfLocalTeamHookFile,
+  codexTrustPolicy, isCodexTrustGatedTool, migrateLegacyManagedHooks, OPENCLAW_TOOLS, reconcileHooks, reconcileTeamHooksForConfig, reportCodexTrust, trustCodexForScope, hasTeamaiHooks, hasUnrecordedTeamHooks, mainCheckoutHookFile, resolveMainCheckoutHooks, selfLocalTeamHookFile,
   stopCodexTeamHookDispatch, teamHookHistory, canonicalProjectRoot, getToolCheckouts, unregisterCheckoutFromSharedManifest,
   type CodexTrustPolicy, type MainCheckoutHooks, type ReconcileHooksOptions, type SharedHooksManifest, type TeamHookHistory,
 } from './hooks.js';
+import { removeOwnedCodexProjectTrust } from './codex-trust.js';
 import { codexTeamHookIndexPath } from './codex-team-hooks.js';
 import { codebuddyTeamHookPayload } from './codebuddy-team-hooks.js';
 import { mapStrings, type JsonValue } from '@teamai/shared/json';
@@ -57,6 +58,7 @@ import {
   type GlobalOptions,
   type TeamaiConfig,
   type LocalConfig,
+  type State,
   type Scope,
   type ManagedMcpManifest,
   installScopeName,
@@ -4132,6 +4134,42 @@ async function removedDataHomes(home: string, kept: KeptForProjects): Promise<st
   return [home, ...partitions.filter((dataHome) => !kept.paths.includes(dataHome))];
 }
 
+async function withdrawCodexProjectTrust(receipts: State['codexProjectTrust']) {
+  const retired = new Set<NonNullable<State['codexProjectTrust']>[number]>();
+
+  for (const receipt of receipts ?? []) {
+    const { home, project } = receipt;
+    const result = await removeOwnedCodexProjectTrust({ codexHome: home, project });
+
+    if (result.kind === 'failed' || result.kind === 'unavailable') {
+      log.warn(`Kept the trust teamai gave ${project} in ${path.join(home, 'config.toml')}: ${result.reason}. Remove its [projects.${JSON.stringify(project)}] table if you no longer want Codex to trust it.`);
+    } else {
+      retired.add(receipt);
+    }
+  }
+
+  return retired;
+}
+
+async function withdrawToolProjectTrust(localConfig: LocalConfig, teamConfig: TeamaiConfig, tool: string): Promise<void> {
+  if (localConfig.scope !== 'project' || !isCodexTrustGatedTool(tool)) return;
+  const policy = codexTrustPolicy(localConfig);
+
+  if (policy.kind === 'disabled') return;
+  const homeOf = (name: string) => canonicalProjectRoot(toolOf(name)?.instance?.home ? toolHomeOf(name)?.dir ?? policy.codexHome : policy.codexHome);
+  const home = homeOf(tool);
+
+  // Several Codex instances can read the same project's grant in the same home.
+  if (Object.keys(teamConfig.toolPaths).some((other) => other !== tool && isCodexTrustGatedTool(other) && !isAgentExcluded(localConfig, other) && homeOf(other) === home)) return;
+  const state = await loadStateForScope(localConfig);
+  const grants = state.codexProjectTrust?.filter((entry) => canonicalProjectRoot(entry.home) === home);
+
+  if (!grants?.length) return;
+  const retired = await withdrawCodexProjectTrust(grants);
+  state.codexProjectTrust = state.codexProjectTrust?.filter((entry) => !retired.has(entry));
+  await saveStateForScope(state, localConfig);
+}
+
 /** Uninstall what `plan` names, once the member confirmed it, under the partition's sync lock. */
 async function removeConfirmed(
   localConfig: LocalConfig,
@@ -4154,6 +4192,7 @@ async function removeConfirmed(
       return;
     }
 
+    await withdrawToolProjectTrust(localConfig, teamConfig, agentKey!);
     log.success(plan.sharedRetentionOnly
       ? `Excluded ${agentKey} from this project; its shared skills and rules stay with the tool still reading them.`
       : `Excluded ${agentKey} from this project; its global delivery channel is kept for other teamai installs on this machine. If none uses it, run \`teamai hooks remove\` to remove it.`);
@@ -4305,6 +4344,9 @@ async function removeConfirmed(
   // The rule folder grants a pull added to a tool's user settings (#1787), for every tool or the one uninstalled.
   const grantsLeft = plan.includeShared || (agentKey && plan.ruleFolderGrantKeepers.length === 0) ? await withdrawRuleFolderGrants(localConfig, teamConfig, plan.includeShared ? null : agentKey) : [];
 
+  // Removal deletes the receipts, but Codex must still trust the project to list and withdraw its hook approvals.
+  const projectTrust = plan.includeShared && localConfig.scope === 'project' ? (await loadStateForScope(localConfig)).codexProjectTrust : undefined;
+
   const { pendingOpencode, hooksLeft, blocksLeft, filesLeft } = await executeRemoval(plan, heldMcp, {
     hooks: dispatchLeft ? [{ what: `the Codex team-hook dispatchers in ${dispatchLeft}`, tool: 'codex' }] : [],
     files: [...httpSourceLeft, ...plan.keptUnjudged, ...excludesLeft, ...grantsLeft, ...mcpLeft, ...mcpRemovalFailed],
@@ -4370,6 +4412,8 @@ async function removeConfirmed(
     log.warn(`Uninstall incomplete: kept ${plan.teamaiHome} and the ownership records so removal can be retried. Repair permissions, JSON or TOML in ${files.join(', ')}, then run the same uninstall command again.`);
     process.exitCode = 1;
   } else {
+    if (plan.includeShared) await withdrawCodexProjectTrust(projectTrust);
+    else if (agentKey) await withdrawToolProjectTrust(localConfig, teamConfig, agentKey);
     log.success('teamai uninstalled');
   }
 }
