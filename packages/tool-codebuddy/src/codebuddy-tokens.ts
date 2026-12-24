@@ -56,7 +56,8 @@ const Item = z.object({
   }),
 });
 
-const iso = (ms: number | undefined) => (ms === undefined ? '' : new Date(ms).toISOString());
+// Out-of-range milliseconds have no ISO timestamp, but the request still counts.
+const iso = (ms: number | undefined) => (ms === undefined ? '' : new Date(ms).toJSON() ?? '');
 
 /**
  * CodeBuddy CLI's and WorkBuddy's JSONL (`~/.codebuddy/projects/<cwd>/<id>.jsonl`):
