@@ -85,7 +85,7 @@ function buildFilename(title: string, n?: number): string {
 
 /** The file an item is written as: its frontmatter, with the `type:` that routes it, and its summary. */
 function buildMarkdown(item: Classified): string {
-  const tagsYaml = JSON.stringify(item.tags);
+  const tagsYaml = item.tags.length > 0 ? `[${item.tags.map((tag) => JSON.stringify(tag)).join(', ')}]` : '[]';
 
   return ['---', `title: ${JSON.stringify(item.title)}`, `type: ${item.type}`, 'author: import', `date: ${todayStr()}`, `tags: ${tagsYaml}`, '---', '', item.summary, ''].join('\n');
 }
