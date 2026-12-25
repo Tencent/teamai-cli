@@ -80,12 +80,12 @@ describe('teamai import write-learnings', () => {
   });
 
   it('quotes titles and tags so imported YAML remains valid', async () => {
-    const title = 'Error in "fetchUser" call';
+    const title = 'Error in "fetchUser" call\nC:\\Users\\dev notes';
     const target = path.join(repo, 'learnings');
     const result = await ImportLearnings.writeLearnings({
       classified: JSON.stringify([{
         item: { path: '/r/error.md', file: '/r/error.md' },
-        outputs: { type: 'learning', title, summary: 'Retry the call.', tags: ['api', 'say "hi"'], personal: false },
+        outputs: { type: 'learning', title, summary: 'Retry the call.', tags: ['api', 'say "hi"', 'C:\\tmp'], personal: false },
       }]),
       reviewed: '',
       target: repo,
@@ -96,7 +96,7 @@ describe('teamai import write-learnings', () => {
     const parsed = splitFrontmatter(content);
     expect(parsed.valid).toBe(true);
     expect(parsed.data.title).toBe(title);
-    expect(parsed.data.tags).toEqual(['api', 'say "hi"']);
+    expect(parsed.data.tags).toEqual(['api', 'say "hi"', 'C:\\tmp']);
     expect(fs.existsSync(target)).toBe(true);
   });
 
