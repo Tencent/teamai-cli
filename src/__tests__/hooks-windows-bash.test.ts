@@ -95,6 +95,9 @@ describe('findGitBashWindows', () => {
     const mingwBin = path.join(root, 'Portable', 'Git', 'mingw64', 'bin');
     fs.mkdirSync(mingwBin, { recursive: true });
     fs.writeFileSync(path.join(mingwBin, 'git.exe'), '');
+    const cmdDir = path.join(root, 'Portable', 'Git', 'cmd');
+    fs.mkdirSync(cmdDir, { recursive: true });
+    fs.writeFileSync(path.join(cmdDir, 'git.exe'), '');
     expect(
       findGitBashWindows(
         { ProgramFiles: root, 'ProgramFiles(x86)': root, LOCALAPPDATA: root, Path: mingwBin },

@@ -1,4 +1,4 @@
-import { findGitBashWindows, findPortableGitBashWindows } from './bundled-runtime.js';
+import { findInstalledGitBashWindows, findPortableGitBashWindows } from './bundled-runtime.js';
 import { log } from '@teamai/shared/log';
 
 let installedBash: string | null | undefined;
@@ -14,7 +14,7 @@ export function commandShell(env: NodeJS.ProcessEnv) {
   if (process.platform !== 'win32') return { shell: true, env };
 
   // The installed shell is shared, but each command can supply a different PATH.
-  if (installedBash === undefined) installedBash = findGitBashWindows();
+  if (installedBash === undefined) installedBash = findInstalledGitBashWindows();
   const gitBash = installedBash ?? findPortableGitBashWindows(env);
 
   if (gitBash === null && !warned) {
