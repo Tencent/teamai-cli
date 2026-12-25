@@ -390,10 +390,11 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
 
     if (scanOffset > 0) log.warn(`dashboard: transcript too large to scan whole (${stat.size} bytes); scanning the recent tail`);
 
-    const rl = readline.createInterface({
-      input: (await openRegularFile(transcriptPath)).createReadStream({ encoding: 'utf-8', start: scanOffset }),
-      crlfDelay: Infinity,
-    });
+    const streamOffset = scanOffset > 0 ? scanOffset - 1 : 0;
+    const transcriptHandle = await openRegularFile(transcriptPath);
+    const transcriptStream = transcriptHandle.createReadStream({ encoding: 'utf-8', start: streamOffset });
+    const transcriptReader = { input: transcriptStream, crlfDelay: Infinity };
+    const rl = readline.createInterface(transcriptReader);
 
     let skipPartialLine = scanOffset > 0;
 

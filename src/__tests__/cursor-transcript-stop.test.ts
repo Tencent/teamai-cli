@@ -70,6 +70,19 @@ describe('Cursor Stop transcript snapshots', () => {
     expect(await scanTranscriptStop(file)).toEqual({ interrupt: 1, toolReject: 0, toolError: 0, prompts: 1 });
   });
 
+  it('keeps the first record when the tail starts exactly at a line boundary', async () => {
+    const file = path.join(dir, 'boundary-session.jsonl');
+    const tailBytes = 8 * 1024 * 1024;
+    const prompt = JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'prompt at the tail boundary' }] } }) + '\n';
+    const tailPadding = tailBytes - prompt.length - 3;
+    fs.writeFileSync(file, Buffer.concat([
+      Buffer.alloc(44 * 1024 * 1024, 'x'),
+      Buffer.from('\n' + prompt + ' '.repeat(tailPadding) + '{}\n'),
+    ]));
+
+    expect(await scanTranscriptStop(file)).toEqual({ interrupt: 0, toolReject: 0, toolError: 0, prompts: 1 });
+  });
+
   it('keeps the snapshot idempotent through repeated Cursor Stop hooks and a later turn', async () => {
     const file = transcript([
       { role: 'user', message: { content: [{ type: 'text', text: 'Fix the parser' }] } },
