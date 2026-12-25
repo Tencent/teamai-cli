@@ -39,6 +39,10 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'ignore' });
 }
 
+function gitHead(cwd: string): string {
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+}
+
 function makeRepo(withOrigin: boolean, name = 'repo'): string {
   const root = path.join(temp('teamai-1422-src-'), name);
   fs.mkdirSync(root, { recursive: true });
@@ -91,6 +95,32 @@ const importDir = (sourceDir: string, slug: string, wikiRoot: string) =>
   importCodebase({ sourceDir, slug, wikiRoot, skipEnrich: true });
 
 describe('incremental baseline for a --dir checkout with no origin (#1422)', { timeout: 120_000 }, () => {
+  it('keeps the full interface inventory through edits, deletions, and removal of the last endpoint (#2090)', async () => {
+    const repo = makeRepo(false);
+    const out = temp('teamai-2090-out-');
+    fs.writeFileSync(path.join(repo, 'a.ts'), "app.get('/a', handler);\napp.post('/a', handler);\n");
+    fs.writeFileSync(path.join(repo, 'b.ts'), "app.get('/b', handler);\n");
+    const cache = path.join(out, 'teamwiki', '.indices', 'interfaces-cache.json');
+    const inventory = () => JSON.parse(fs.readFileSync(cache, 'utf8')) as {
+      entries: Array<{ type: string; count: number; patterns: string[] }>;
+    };
+    await runExtract(repo, out, false);
+    expect(inventory().entries).toMatchObject([{ type: 'HTTP', count: 3 }]);
+
+    fs.writeFileSync(path.join(repo, 'a.ts'), "app.get('/a', handler);\n");
+    expect(await runExtract(repo, out, true)).toContain('incremental: 1 files changed');
+    expect(inventory().entries).toMatchObject([{ type: 'HTTP', count: 2 }]);
+    expect(inventory().entries[0].patterns).not.toContain("app.post('/a', handler);");
+
+    fs.unlinkSync(path.join(repo, 'b.ts'));
+    expect(await runExtract(repo, out, true)).toContain('0 files changed, 1 deleted');
+    expect(inventory().entries).toMatchObject([{ type: 'HTTP', count: 1 }]);
+
+    fs.writeFileSync(path.join(repo, 'a.ts'), 'export const a = 1;\n');
+    await runExtract(repo, out, true);
+    expect(inventory().entries).toEqual([]);
+  });
+
   it('reuses the baseline of the same checkout instead of extracting everything', async () => {
     const repo = makeRepo(false);
     const out = temp('teamai-1422-out-');
@@ -284,5 +314,28 @@ describe('incremental baseline for a subdirectory import (#1502)', { timeout: 12
 
     const logs = await runExtract(subdir, out, true);
     expect(logs).toContain('no matching source baseline');
+  });
+});
+
+describe('incremental baseline freshness (#2312)', { timeout: 120_000 }, () => {
+  it('re-extracts when the published head is behind the checkout even if the content scan sees no changes', async () => {
+    const repo = makeRepo(false);
+    const out = temp('teamai-2312-out-');
+    await runExtract(repo, out, false);
+    const publishedHead = readManifest(out).headSha;
+    expect(typeof publishedHead).toBe('string');
+
+    // An untracked file dirties the working tree exactly as the clone cache's
+    // LAST_SYNC does, leaving only the sha256 scan to see a change — and this
+    // commit touches no collected source file, so that scan legitimately finds
+    // nothing while the checkout moved past the published baseline.
+    fs.writeFileSync(path.join(repo, 'LAST_SYNC'), 'dirty\n');
+    fs.writeFileSync(path.join(repo, 'README.md'), '# docs\n');
+    git(repo, 'add', 'README.md');
+    git(repo, 'commit', '--quiet', '-m', 'docs only');
+
+    const logs = await runExtract(repo, out, true);
+    expect(logs).not.toContain('no changes, skipped');
+    expect(readManifest(out).headSha).toBe(gitHead(repo));
   });
 });

@@ -18,7 +18,7 @@ import { syncScorersThenWorkflows } from '../scorers/team-sync.js';
 import { LabelStore } from '../scorers/label-store.js';
 import { SessionCaptures } from '../session-flow/captures.js';
 import { encodeCwdClaude } from '@teamai/tool-core/sessions/fs';
-import type { LocalConfig } from '../types.js';
+import { getDataHome, type LocalConfig } from '../types.js';
 import { AGENT_SESSION_ENV } from '../utils/session-id.js';
 import { leaseNext, parseReport, reportAttempt, startRun } from '../workflow/engine.js';
 import type { WorkflowEnvelope } from '../workflow/types.js';
@@ -235,6 +235,19 @@ describe('the session sharing read model', () => {
     const config = await team({ 'workflows/review.yaml': WORKFLOW });
     await settledRun(config, 'unattended', { tool: 'claude', session: STEP_UNATTENDED });
     await settledRun(config, 'attended', { tool: 'claude', session: STEP_ATTENDED });
+
+    expect(await readSessionSharing(config, { env: {}, platform: 'linux', now: NOW })).toMatchObject({
+      stepSessionsWaitingToArchive: { attended: 0, unattended: 1 },
+      next: [{ mode: 'unattended', command: 'TEAMAI_MODE=unattended teamai score --drain' }],
+    });
+
+    await SessionPublish.recordArchived(config, { platform: 'claude-code', sessionId: STEP_UNATTENDED }, NOW);
+    expect(await readSessionSharing(config, { env: {}, platform: 'linux', now: NOW })).toMatchObject({
+      stepSessionsWaitingToArchive: { attended: 0, unattended: 0 },
+    });
+    const directory = path.join(getDataHome(config), 'sessions', 'published');
+    const [record] = fs.readdirSync(directory);
+    fs.writeFileSync(path.join(directory, record), '{broken');
 
     expect(await readSessionSharing(config, { env: {}, platform: 'linux', now: NOW })).toMatchObject({
       stepSessionsWaitingToArchive: { attended: 0, unattended: 1 },

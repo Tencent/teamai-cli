@@ -17,6 +17,7 @@ import { parseJsonAs } from './utils/json.js';
 import { isWithin } from './utils/agent-path.js';
 import { bridgedTeamHookDir, bridgedTeamHookFile, isBridgedTeamHookTool } from './bridged-team-hooks.js';
 import {
+  removeOpenClawA2aControl,
   removeOpenClawHookEntry,
   removeOpenClawTeamHooks,
   OPENCLAW_HOOK_DIR,
@@ -59,8 +60,11 @@ import {
   type Scope,
   type ManagedMcpManifest,
   installScopeName,
+  getMachineDashboardDir,
+  getSessionStateDir,
   getTeamaiHomeDir,
   getTrustDir,
+  getUserStatePath,
 } from './types.js';
 import { BUILTIN_RULE_NAMES, TEAMAI_CONTEXT_RULE_NAME } from './builtin-rules.js';
 import { isLegacyCursorRuleFile, keptLegacyCopiesWarning, ruleStemFromFilename, usesMdcRules, type InstructionBlock, type LegacyRuleDir } from './resources/rule-format.js';
@@ -174,8 +178,14 @@ interface RemovalPlan {
   ruleDirs: string[];
   /** Every tool's agents directories, read as `ruleDirs` are. */
   agentDirs: string[];
-  /** In self mode, the rules and agents directories of the tools this removes, which init makes before anything is in them: each goes once empty. */
+  /**
+   * In self mode, the rules and agents directories of the tools this removes, which init makes before anything is in
+   * them; otherwise their rules directories a pull made (`createdRuleDirs`), which a pull that removed the team's last
+   * rule leaves with no rule file to walk up from. Each goes once empty.
+   */
   seededDirs: string[];
+  /** Rules directories the member made, as the delivery records say (`createdRuleDirs`): each stays once empty. */
+  membersRuleDirs: string[];
   /** The folders the tool instances this removes take teamai's resources in, from their resolved paths, up to the instance's home: each goes once empty. */
   instanceFolders: string[];
   /** The rules globs teamai owns in OpenCode's opencode.json `instructions`, per file (#946). */
@@ -1598,6 +1608,13 @@ async function buildRemovalPlan(
   // The worktree's .teamai/delivered/ (#1787): the rule, agent and MCP folders of a project scope, and a self-mode scope's hook folders.
   const worktreeDelivered = DeliveredFolders.worktreeRoot(localConfig);
 
+  // The rules directories each checkout's pulls made: one the member made stays even once it is empty (#2447). A record
+  // from an older CLI does not say, and leaves each to go once empty, as before.
+  const checkoutRecords = Object.values((await loadStateForScope(localConfig)).lastPullByWorkspace ?? {});
+  const madeRuleDirs = checkoutRecords.flatMap((record) => record.createdRuleDirs ?? []);
+  const pullMade = (dir: string): boolean => madeRuleDirs.some((made) => isWithin(dir, made));
+  const tracksMadeDirs = !isSelfMode(localConfig) && checkoutRecords.some((record) => record.createdRuleDirs !== undefined);
+
   const plan: RemovalPlan = {
     sharedRetentionOnly: false,
     hookHandovers: [],
@@ -1626,7 +1643,10 @@ async function buildRemovalPlan(
     keptFiles: [],
     ruleDirs: [...new Set([...rulesDirsByTool.values()].flat())],
     agentDirs: [...new Set([...agentDirsByTool.values()].flat())],
-    seededDirs: isSelfMode(localConfig) ? [...new Set(toolsToMerge.flatMap((tool) => [...rulesDirsByTool.get(tool) ?? [], ...agentDirsByTool.get(tool) ?? []]))] : [],
+    seededDirs: [...new Set(toolsToMerge.flatMap((tool) => isSelfMode(localConfig)
+      ? [...rulesDirsByTool.get(tool) ?? [], ...agentDirsByTool.get(tool) ?? []]
+      : (rulesDirsByTool.get(tool) ?? []).filter(pullMade)))],
+    membersRuleDirs: tracksMadeDirs ? [...new Set([...rulesDirsByTool.values()].flat())].filter((dir) => !pullMade(dir)) : [],
     instanceFolders: instanceFoldersOf(toolsToMerge, toolPaths, baseDir),
     opencodeOwnedGlobs: [],
     agentFiles: [],
@@ -2169,10 +2189,9 @@ function printSummary(plan: RemovalPlan, agentFilter?: string): void {
     console.log(`   Skills (${plan.skillDirs.length} directories):`);
 
     for (const { dir: skillDir } of plan.skillDirs) {
-      // A CLI-owned directory loses the files TeamAI packaged, not whatever the
-      // member added beside them, so the prompt must not promise the directory.
+      // A CLI-owned directory can still hold files the member added or edited.
       const suffix = isCliOwnedSkillName(path.basename(skillDir))
-        ? '   (TeamAI-packaged files only; anything you added stays)'
+        ? '   (TeamAI files only; your additions and edits stay)'
         : '';
 
       console.log(`     ${skillDir}${suffix}`);
@@ -2462,7 +2481,11 @@ async function mcpEntriesLeft(teamConfig: TeamaiConfig, localConfig: LocalConfig
     const entries = new Map<string, TextLeft>();
 
     for (const config of await projectWorktreeConfigs(localConfig)) {
-      for (const entry of await installedMcpEntryTexts(teamConfig, config)) entries.set(`${entry.file}\0${entry.text}`, entry);
+      const installed = await installedMcpEntryTexts(teamConfig, config);
+
+      if (installed === null) return 'unread';
+
+      for (const entry of installed) entries.set(`${entry.file}\0${entry.text}`, entry);
     }
 
     return [...entries.values()];
@@ -3107,6 +3130,7 @@ async function executeRemoval(
   if (plan.openclawHookDirs.some(({ tool, takesConfig }) => tool === 'openclaw' && takesConfig)) {
     try {
       await removeOpenClawTeamHooks();
+      await removeOpenClawA2aControl();
     } catch (e) {
       log.warn(`Failed to remove the teamai OpenClaw team hooks plugin: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -3180,7 +3204,8 @@ async function executeRemoval(
       const name = path.basename(skillDir);
 
       if (isCliOwnedSkillName(name)) {
-        const result = await removeOwnedFiles(skillDir, await ownedSkillFiles(name), baseDir);
+        const generatedStub = mayBeGeneratedSkill(name) ? name : undefined;
+        const result = await removeOwnedFiles(skillDir, await ownedSkillFiles(name), baseDir, { generatedStub });
 
         if (prunedWhole(result)) removedSkillDirs++;
         else if (result.skippedSymlink) linkedSkillDirs.push(skillDir);
@@ -3209,7 +3234,7 @@ async function executeRemoval(
   }
 
   for (const skillDir of keptSkillDirs) {
-    log.warn(`Kept ${skillDir}: it holds files TeamAI did not put there. The packaged files were removed; delete the rest yourself once you have saved what you need.`);
+    log.warn(`Kept ${skillDir}: it holds files you added or edited. Save those files before removing them yourself.`);
   }
 
   // A different reason, so a different sentence: nothing here was touched, and
@@ -3501,9 +3526,10 @@ async function executeRemoval(
 const WRAPPER_MARKER = 'Auto-generated by teamai';
 
 /**
- * Remove what teamai created and left empty once its resources are gone (#1808):
+ * Remove what teamai created once nothing else on this machine uses it (#1808):
  * the hook wrapper in its own bin directory, the installation inventory, what
- * the step runtimes kept, an empty dashboard file, and the directories that held only those. `debug.log` stays: an uninstall that failed
+ * the step runtimes kept, the dashboard, the session state and state.json,
+ * and the directories that held only those. `debug.log` stays: an uninstall that failed
  * is explained there, and that record is worth more than the file.
  */
 async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray<{ what: string; tool: string }>): Promise<void> {
@@ -3541,20 +3567,12 @@ async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray
     }
   }
 
-  const owners = path.join(root, 'dashboard', 'session-owners.jsonl');
-
-  try {
-    if (await readFileSafe(owners) === '') await remove(owners);
-  } catch (e) {
-    log.debug(`Could not remove ${owners}: ${e instanceof Error ? e.message : String(e)}`);
-  }
-
-  const inventory = installationsPath();
-
-  try {
-    await remove(inventory);
-  } catch (e) {
-    log.debug(`Could not remove ${inventory}: ${e instanceof Error ? e.message : String(e)}`);
+  for (const target of [getMachineDashboardDir(), getSessionStateDir(), getUserStatePath(), installationsPath()]) {
+    try {
+      await remove(target);
+    } catch (e) {
+      log.debug(`Could not remove ${target}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   // Nothing of it runs any more: the uninstall refused while a place one keeps was open (`refusedForLiveRuns`).
@@ -3584,8 +3602,10 @@ async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray
 
   const dirs = [
     bin,
-    path.join(root, 'dashboard'),
+    getMachineDashboardDir(),
     path.join(root, 'locks'),
+    // Reconciling a bridged tool's team hooks makes it even when the team has none.
+    bridgedTeamHookDir(),
   ];
 
   if (plan.projectRoot) dirs.push(path.join(plan.projectRoot, '.claude', 'skills'));
@@ -3637,7 +3657,7 @@ function emptiedDirs(plan: RemovalPlan): string[] {
     if (root === undefined) continue;
 
     for (let dir = path.dirname(file); isWithin(dir, root); dir = path.dirname(dir)) {
-      dirs.add(dir);
+      if (!plan.membersRuleDirs.includes(dir)) dirs.add(dir);
 
       if (dir === path.dirname(dir)) break;
     }

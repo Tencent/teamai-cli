@@ -33,8 +33,15 @@ export function dshMcpPatchId(serverName: string): string {
   return `teamai-mcp-${serverName}`;
 }
 
+/** Grok builds `server__tool` from the server name, and drops a name that would make that `___`. */
+const GROK_SERVER_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
 /** Why `name` cannot be `format`'s native server identity, or null when it can. DSH refuses anything outside `[A-Za-z0-9_-]{1,32}` rather than renaming. */
 export function serverNameProblem(format: McpFormat, name: string): string | null {
+  if (format === 'grok' && (!GROK_SERVER_NAME_RE.test(name) || name.endsWith('_'))) {
+    return 'Grok accepts a server name that starts with a letter or "_" and then uses only letters, digits, "_" and "-", and that does not end with "_"';
+  }
+
   if (format !== 'dsh' || DSH_SERVER_NAME_RE.test(name)) return null;
 
   return `DeepSeek Harness accepts a server name of 1-32 characters from A-Z, a-z, 0-9, "_" and "-"`;
@@ -61,6 +68,8 @@ export const MCP_SERVER_KEY: Record<Exclude<McpFormat, 'codex'>, string> = {
   openclaw: 'mcp',
   hermes: 'mcp_servers',
   dsh: 'insert',
+  // Grok's servers are TOML tables, spliced like Codex. This key is only the fallback a JSON reader would look for.
+  grok: 'mcp_servers',
 };
 
 /** A format whose servers live inside one JSON object under `MCP_SERVER_KEY[format]`; the native files are never shared with another tool. */
@@ -74,6 +83,7 @@ const JSON_SERVER_MAP_FORMAT: Record<McpFormat, boolean> = {
   opencode: true,
   copilot: true,
   codex: false,
+  grok: false,
   openclaw: false,
   hermes: false,
   dsh: false,
@@ -83,7 +93,7 @@ const JSON_SERVER_MAP_FORMAT: Record<McpFormat, boolean> = {
 export function sameServerKey(a: McpFormat, b: McpFormat): boolean {
   if (a === b) return true;
 
-  if (a === 'codex' || b === 'codex') return false;
+  if (a === 'codex' || b === 'codex' || a === 'grok' || b === 'grok') return false;
 
   if (!JSON_SERVER_MAP_FORMAT[a] || !JSON_SERVER_MAP_FORMAT[b]) return false;
 
@@ -104,6 +114,7 @@ const SUPPORTED_TRANSPORTS: Record<McpFormat, Set<McpTransport>> = {
   // Codex speaks streamable HTTP (`url` + header keys) as well as stdio, but has
   // no SSE transport, so only that one is skipped.
   codex: new Set<McpTransport>(['stdio', 'http']),
+  grok: new Set<McpTransport>(['stdio', 'http', 'sse']),
   // OpenCode splits transports into `type: local` (stdio) and `type: remote`
   // (streamable HTTP or SSE, negotiated by its client).
   opencode: new Set<McpTransport>(['stdio', 'http', 'sse']),
@@ -488,6 +499,8 @@ export function renderJsonEntry(format: Exclude<McpFormat, 'codex'>, def: McpSer
     return entry;
   }
 
+  if (format === 'grok') throw new Error('grok MCP is TOML; renderGrokBlock writes it');
+
   if (format === 'claude' || format === 'muse') return renderClaude(def);
 
   if (format === 'agy') return renderAgy(def);
@@ -556,6 +569,53 @@ export function renderCodexBlock(def: McpServerDef): string {
   }
 
   return lines.join('\n') + '\n';
+}
+
+/** Whether `format` stores MCP servers as `[mcp_servers.<name>]` tables in a TOML file. */
+export function isTomlMcp(format: McpFormat): format is 'codex' | 'grok' {
+  return format === 'codex' || format === 'grok';
+}
+
+/**
+ * Render a `[mcp_servers.<name>]` block in Grok's shape: `headers`, `startup_timeout_sec`
+ * and `tool_timeout_sec`. Spliced into config.toml, so the rest of the file is left as text.
+ */
+export function renderGrokBlock(def: McpServerDef): string {
+  const q = (s: string): string => JSON.stringify(s);
+  const lines = [`[mcp_servers.${def.name}]`];
+  const seconds = def.timeout === undefined ? undefined : Math.ceil(def.timeout / 1000);
+  // Keys after a `[mcp_servers.<name>.headers]` or `.env` header would land in that sub-table.
+  const timeouts = seconds === undefined ? [] : [`startup_timeout_sec = ${seconds}`, `tool_timeout_sec = ${seconds}`];
+
+  if (def.transport === 'http' || def.transport === 'sse') {
+    lines.push(`url = ${q(def.url ?? '')}`, ...timeouts);
+    const headers = def.headers ?? {};
+
+    if (Object.keys(headers).length > 0) {
+      lines.push('');
+      lines.push(`[mcp_servers.${def.name}.headers]`);
+
+      for (const [key, value] of Object.entries(headers)) lines.push(`${q(key)} = ${q(value)}`);
+    }
+  } else {
+    lines.push(`command = ${q(def.command ?? '')}`);
+    lines.push(`args = [${(def.args ?? []).map(q).join(', ')}]`, ...timeouts);
+    const env = def.env ?? {};
+
+    if (Object.keys(env).length > 0) {
+      lines.push('');
+      lines.push(`[mcp_servers.${def.name}.env]`);
+
+      for (const [key, value] of Object.entries(env)) lines.push(`${q(key)} = ${q(value)}`);
+    }
+  }
+
+  return lines.join('\n') + '\n';
+}
+
+/** The TOML block `format` splices for one server. */
+export function renderTomlMcpBlock(format: McpFormat, def: McpServerDef): string {
+  return format === 'grok' ? renderGrokBlock(def) : renderCodexBlock(def);
 }
 
 /** Stable content hash of a rendered entry, or of any value by its JSON text; drives idempotent rewrites. */

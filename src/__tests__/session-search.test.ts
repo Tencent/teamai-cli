@@ -24,6 +24,20 @@ function loaded(sessionName: string, title: string, messages: Message[]): Loaded
 const say = (role: Message['role'], text: string): Message => ({ role, content: [{ type: 'text', text }] });
 
 describe('session search', () => {
+  it.each([
+    ['ОШИБКА', 'Ошибка подключения', 'Ошибочный ответ'],
+    ['CAFÉ', 'Un cafe\u0301 ouvert', 'Une cafétéria ouverte'],
+    ['错', 'API错误', 'API超时'],
+  ])('finds the message containing %s', async (query, match, other) => {
+    const hits = await new SessionSearchEngine().search([
+      loaded('match', '', [say('user', match)]),
+      loaded('other', '', [say('user', other)]),
+    ], query);
+
+    expect(hits.map((hit) => hit.sessionName)).toEqual(['match']);
+    expect(hits[0].matchedMessages).toHaveLength(1);
+  });
+
   it('finds text that appears only in a tool result, and cites that message', async () => {
     const sessions = [
       loaded('deploy-run', 'Deploy the service', [

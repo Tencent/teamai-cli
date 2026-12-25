@@ -4,9 +4,10 @@
  * on teamai-reports. A data home records each session it archived, and each step session it can never archive from
  * here, so a later pass skips it; a push that failed records nothing, and the next pass tries it again.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { renameRetrying, writeRegularFile } from '@teamai/shared/regular-file';
 import { z } from 'zod';
 import type { RunMode } from '../launch-context.js';
 import { getDataHome, type LocalConfig } from '../types.js';
@@ -53,17 +54,20 @@ function recordName(key: PublishedKey): string {
 
 /** Whether this data home archived `key`, or recorded it as one it can never archive from here. */
 async function hasRecord(config: LocalConfig, key: PublishedKey): Promise<boolean> {
-  return fs.stat(recordFile(config, key)).then(() => true, () => false);
+  return (await recordedAt(config, key)) !== undefined;
 }
 
 /** Whether this data home archived session `ref`. */
 const isRecorded = (config: LocalConfig, ref: ArchiveSessionRef): Promise<boolean> => hasRecord(config, platformKey(ref));
 
-const RecordTimeSchema = z.union([z.object({ publishedAt: z.string() }), z.object({ skippedAt: z.string() })]);
+const TimestampSchema = z.string().refine((value) => Number.isFinite(Date.parse(value)));
+const RecordTimeSchema = z.union([z.object({ publishedAt: TimestampSchema }), z.object({ skippedAt: TimestampSchema })]);
 
 /** When this data home last archived session `ref`; Infinity for one it can never archive from here, undefined for none. */
-async function archivedAt(config: LocalConfig, ref: ArchiveSessionRef): Promise<number | undefined> {
-  const text = await readFileSafe(recordFile(config, platformKey(ref)));
+const archivedAt = (config: LocalConfig, ref: ArchiveSessionRef): Promise<number | undefined> => recordedAt(config, platformKey(ref));
+
+async function recordedAt(config: LocalConfig, key: PublishedKey): Promise<number | undefined> {
+  const text = await readFileSafe(recordFile(config, key));
 
   if (text === null) return undefined;
 
@@ -83,9 +87,16 @@ const recordArchived = (config: LocalConfig, ref: ArchiveSessionRef, at: string)
 
 async function record(config: LocalConfig, entry: PublicationRecord): Promise<void> {
   const file = recordFile(config, entry);
+  const draft = `${file}.${randomUUID()}.tmp`;
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(`${file}.tmp`, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  await fs.rename(`${file}.tmp`, file);
+
+  try {
+    await writeRegularFile(draft, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    await renameRetrying(draft, file, { isReplacing: true });
+  } catch (error) {
+    await fs.rm(draft, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** What one publish pass did with the step sessions of one run. */

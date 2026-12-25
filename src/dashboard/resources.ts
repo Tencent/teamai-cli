@@ -7,13 +7,14 @@
  * each undelivered rule to the channel that dropped it. Metadata only — the
  * dashboard must not return rule bodies or environment values.
  */
-import matter from 'gray-matter';
+import { parseMatter } from '../utils/frontmatter.js';
+import path from 'node:path';
 import { z } from 'zod';
 import { buildRolePullContext, filterRulesByKnowledgeNamespaces, resolveDesiredRules } from '../resources/desired.js';
 import { getHandler } from '../resources/index.js';
 import { filterByTags, loadTagsConfig } from '../utils/tags.js';
 import { deliveredMembers } from '../workspace-children.js';
-import { readFileSafe } from '../utils/fs.js';
+import { listDirs, readFileSafe } from '../utils/fs.js';
 import type { LocalConfig, TeamaiConfig } from '../types.js';
 
 /** The frontmatter `description` a rule or skill may carry; any other value reads as absent. */
@@ -40,7 +41,7 @@ async function ruleDescription(sourcePath: string): Promise<string | null> {
   if (raw === null) return null;
 
   try {
-    const { data } = matter(raw);
+    const { data } = parseMatter(raw);
     const description = FrontmatterDescriptionSchema.parse(data).description?.trim();
 
     return description ? description : null;
@@ -86,9 +87,11 @@ export async function collectRulesInventory(
   const inNamespace = new Set<string>();
   const tagIncluded = new Set<string>();
 
+  const ruleDirs = await listDirs(path.join(localConfig.repo.localPath, 'rules'));
+
   for (const channel of channels) {
     const knowledgeNs = channel.roleContext ? channel.roleContext.activeNamespaces.knowledge : null;
-    const namespaced = filterRulesByKnowledgeNamespaces(allItems, knowledgeNs);
+    const namespaced = filterRulesByKnowledgeNamespaces(allItems, knowledgeNs, ruleDirs);
 
     for (const item of namespaced) inNamespace.add(item.relativePath);
     const { included } = filterByTags(namespaced, tagsConfig, channel.member.subscribedTags, 'rules');

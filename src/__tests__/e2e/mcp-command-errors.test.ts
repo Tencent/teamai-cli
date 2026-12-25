@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseToml } from 'smol-toml';
+import { entryHash, museEntryHash } from '../../resources/mcp-format.js';
 
 const CLI = fileURLToPath(new URL('../../../dist/index.js', import.meta.url));
 const sandboxes: string[] = [];
@@ -17,7 +18,10 @@ function runCLI(home: string, args: string[]): Promise<{ code: number | null; ou
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, 'mcp', ...args], {
       cwd: home,
-      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), FORCE_COLOR: '0' },
+      env: {
+        ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, '.codex'), FORCE_COLOR: '0',
+        LOCALAPPDATA: path.join(home, 'AppData', 'Local'), APPDATA: path.join(home, 'AppData', 'Roaming'),
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
@@ -144,6 +148,58 @@ describe('removing a Codex MCP server (real CLI)', () => {
   });
 });
 
+describe('Muse MCP listing (real CLI)', () => {
+  it('reports a normalized managed entry and omits a same-name replacement', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-muse-mcp-list-'));
+    sandboxes.push(home);
+    execFileSync('git', ['init', '-q', home]);
+    const dataHome = path.join(home, '.teamai');
+    const repo = path.join(dataHome, 'team-repo');
+    const settingsPath = path.join(home, '.config', 'muse', 'settings.json');
+    const manifestPath = path.join(dataHome, 'managed-mcp.json');
+
+    fs.mkdirSync(path.join(repo, 'mcp'), { recursive: true });
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    fs.writeFileSync(settingsPath, '{"schema_version":1}\n');
+    fs.writeFileSync(path.join(repo, 'teamai.yaml'), 'team: mcp-test\nrepo: https://example.com/team.git\nprovider: git\n');
+    fs.writeFileSync(path.join(repo, 'mcp', 'mcp.yaml'), 'servers:\n  - name: team-mcp\n    transport: stdio\n    command: node\n    args: [team-server.mjs]\n    tools: [muse]\n');
+    fs.writeFileSync(path.join(dataHome, 'config.yaml'), [
+      'repo:', `  localPath: ${repo}`, '  remote: https://example.com/team.git',
+      'username: e2e-user', 'scope: user', 'enabledAgents: [muse]',
+    ].join('\n'));
+
+    const injected = await runCLI(home, ['inject']);
+    expect(injected.code, injected.output).toBe(0);
+    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    expect(settings.mcpServers['team-mcp']).toMatchObject({ type: 'stdio', command: 'node', args: ['team-server.mjs'] });
+    const manifest = fs.readFileSync(manifestPath, 'utf8');
+    const [record] = JSON.parse(manifest).muse;
+    expect(record).toMatchObject({ name: 'team-mcp', valueHash: expect.any(String) });
+
+    const entry = { args: ['team-server.mjs'], command: 'node' };
+    expect(entryHash(entry)).not.toBe(record.hash);
+    expect(museEntryHash(entry)).toBe(record.valueHash);
+    settings.mcpServers['team-mcp'] = entry;
+    const normalized = JSON.stringify(settings);
+    fs.writeFileSync(settingsPath, normalized);
+
+    const listed = await runCLI(home, ['list']);
+    expect(listed.code, listed.output).toBe(0);
+    expect(listed.output).toContain('installed: muse');
+    expect(fs.readFileSync(settingsPath, 'utf8')).toBe(normalized);
+
+    settings.mcpServers['team-mcp'] = { ...entry, args: ['personal-server.mjs'] };
+    const replacement = JSON.stringify(settings);
+    fs.writeFileSync(settingsPath, replacement);
+
+    const replaced = await runCLI(home, ['list']);
+    expect(replaced.code, replaced.output).toBe(0);
+    expect(replaced.output).toContain('installed: (none)');
+    expect(fs.readFileSync(settingsPath, 'utf8')).toBe(replacement);
+    expect(fs.readFileSync(manifestPath, 'utf8')).toBe(manifest);
+  });
+});
+
 describe('Codex TOML table boundaries (real CLI)', () => {
   function fixture(): { home: string; file: string; definitions: string } {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-codex-mcp-indent-'));
@@ -175,6 +231,42 @@ describe('Codex TOML table boundaries (real CLI)', () => {
     expect(result.output).toMatch(/skipped\s+codex\/team-mcp/);
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
     expect(parseToml(original)).toMatchObject({ mcp_servers: { 'team-mcp': { command: 'personal-server' } } });
+  });
+
+  it('reports the team server only while its recorded entry remains installed', async () => {
+    const { home, file } = fixture();
+    const injected = await runCLI(home, ['inject']);
+    expect(injected.code, injected.output).toBe(0);
+    const manifestPath = path.join(home, '.teamai', 'managed-mcp.json');
+    const manifest = fs.readFileSync(manifestPath);
+
+    const installed = await runCLI(home, ['list']);
+    expect(installed.code, installed.output).toBe(0);
+    expect(installed.output).toContain('installed: codex');
+
+    const personal = '[mcp_servers.team-mcp]\nurl = "https://example.com/personal"\n';
+    fs.writeFileSync(file, personal);
+    const replaced = await runCLI(home, ['list']);
+
+    expect(replaced.code, replaced.output).toBe(0);
+    expect(replaced.output).toContain('installed: (none)');
+    expect(fs.readFileSync(file, 'utf8')).toBe(personal);
+    expect(fs.readFileSync(manifestPath)).toEqual(manifest);
+  });
+
+  it.each([false, true])('rejects an edit that would extend an inline MCP table (dry run: %s)', async (dryRun) => {
+    const { home, file } = fixture();
+    const original = 'mcp_servers = { personal = { command = "personal-server" } }\n';
+    const manifest = path.join(home, '.teamai', 'managed-mcp.json');
+    fs.writeFileSync(file, original);
+
+    const result = await runCLI(home, dryRun ? ['inject', '--dry-run'] : ['inject']);
+
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain('would produce invalid TOML');
+    expect(result.output).not.toMatch(/added\s+codex\/team-mcp/);
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    expect(fs.existsSync(manifest)).toBe(false);
   });
 
   it.each(['"mcp_servers"', "'mcp_servers'"])('keeps a personal server under %s, replaces it only with --force and removes the managed copy', async (root) => {

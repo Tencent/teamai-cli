@@ -38,12 +38,14 @@ export interface SearchHit {
 
 export function tokenize(text: string): string[] {
   if (!text) return [];
-  const lower = text.toLowerCase();
+  const lower = text.toLowerCase().normalize();
   const tokens: string[] = [];
   let currentWord = '';
 
   for (const ch of lower) {
-    if (/[a-z0-9_]/.test(ch)) {
+    const han = /\p{Script=Han}/u.test(ch);
+
+    if (!han && (/[\p{L}\p{N}_]/u.test(ch) || (currentWord && /\p{M}/u.test(ch)))) {
       currentWord += ch;
     } else {
       if (currentWord) {
@@ -51,8 +53,7 @@ export function tokenize(text: string): string[] {
         currentWord = '';
       }
 
-      // Each CJK character is its own token
-      if (/[\u4e00-\u9fff]/.test(ch)) {
+      if (han) {
         tokens.push(ch);
       }
     }
@@ -63,17 +64,16 @@ export function tokenize(text: string): string[] {
   return tokens;
 }
 
-function makeSnippet(rawText: string, query: string, maxLen = 200): string {
+function makeSnippet(rawText: string, lowerQuery: string, maxLen = 200): string {
   if (!rawText) return '';
   // One line: tool output is multi-line, and a snippet is printed in a list.
-  const text = rawText.replace(/\s+/g, ' ');
+  const text = rawText.normalize().replace(/\s+/g, ' ');
   const lowerText = text.toLowerCase();
-  const lowerQuery = query.toLowerCase();
 
   let idx = lowerText.indexOf(lowerQuery);
 
   if (idx === -1) {
-    for (const token of tokenize(query)) {
+    for (const token of tokenize(lowerQuery)) {
       idx = lowerText.indexOf(token);
 
       if (idx !== -1) break;
@@ -215,6 +215,7 @@ export class SessionSearchEngine {
     if (!query.trim()) return [];
 
     const queryTokens = tokenize(query);
+    const lowerQuery = query.toLowerCase().normalize();
 
     if (queryTokens.length === 0) return [];
 
@@ -267,14 +268,13 @@ export class SessionSearchEngine {
       const finalScore = rawScore * (0.7 + 0.3 * decay);
 
       // Find matching messages
-      const lowerQuery = query.toLowerCase();
       const matched: SearchHit['matchedMessages'] = [];
 
       for (const [j, entry] of doc.entries.entries()) {
-        if (doc.messageTexts[j].toLowerCase().includes(lowerQuery)) {
+        if (doc.messageTexts[j].toLowerCase().normalize().includes(lowerQuery)) {
           matched.push({
             role: entry.role,
-            snippet: makeSnippet(doc.messageTexts[j], query),
+            snippet: makeSnippet(doc.messageTexts[j], lowerQuery),
             timestamp: entry.timestamp,
           });
 
@@ -289,7 +289,7 @@ export class SessionSearchEngine {
         title: doc.meta.session.title,
         cwd: doc.meta.session.cwd,
         score: finalScore,
-        snippet: makeSnippet(doc.fullText, query),
+        snippet: makeSnippet(doc.fullText, lowerQuery),
         messageCount: doc.meta.session.messages.length,
         createdAt: doc.meta.session.createdAt,
         matchedMessages: matched,

@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +31,7 @@ import {
   saveLocalConfigForScope,
   saveStateForScope,
 } from '../config.js';
-import { tagsList, tagsSubscribe, tagsUnsubscribe } from '../tags.js';
+import { tagsAdd, tagsList, tagsRemove, tagsSubscribe, tagsUnsubscribe } from '../tags.js';
 import { log } from '@teamai/shared/log';
 import type { LocalConfig } from '../types.js';
 
@@ -111,6 +111,32 @@ describe('tag subscription commands', () => {
     expect(saveStateForScope).not.toHaveBeenCalled();
   });
 
+  it('trims surrounding space so a padded tag subscribes and unsubscribes the tag itself', async () => {
+    await tagsSubscribe([' backend '], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({ subscribedTags: ['backend'] }));
+    expect(log.success).toHaveBeenCalledWith('Subscribed to: backend');
+
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, subscribedTags: ['backend'] },
+      teamConfig: {} as never,
+    });
+    await tagsUnsubscribe(['backend  '], {});
+
+    expect(saveLocalConfig).toHaveBeenLastCalledWith(expect.objectContaining({ subscribedTags: undefined }));
+  });
+
+  it('unsubscribes a padded tag stored before blank tags were refused', async () => {
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, subscribedTags: [' backend ', 'frontend'] },
+      teamConfig: {} as never,
+    });
+
+    await tagsUnsubscribe(['backend'], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({ subscribedTags: ['frontend'] }));
+  });
+
   it('previews subscribe under --dry-run without writing config or state', async () => {
     await tagsSubscribe(['testing'], { dryRun: true });
 
@@ -152,11 +178,141 @@ describe('tag subscription commands', () => {
   });
 });
 
+describe('tag command refusals', () => {
+  let repoPath: string;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.exitCode = undefined;
+    repoPath = mkdtempSync(path.join(os.tmpdir(), 'teamai-tags-refusal-'));
+    vi.mocked(detectProjectConfig).mockResolvedValue(null);
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, repo: { localPath: repoPath, remote: 'owner/repo' } },
+      teamConfig: {} as never,
+    });
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+    rmSync(repoPath, { recursive: true, force: true });
+  });
+
+  it('exits 1 when subscribe is given no tag', async () => {
+    await tagsSubscribe([], {});
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('at least one tag'));
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('exits 1 when unsubscribe is given no tag', async () => {
+    await tagsUnsubscribe([], {});
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('at least one tag'));
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('exits 1 when add is given no tag', async () => {
+    await tagsAdd('skills', 'deploy', [], {});
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('at least one tag'));
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('exits 1 when remove is given no tag', async () => {
+    await tagsRemove('skills', 'deploy', [], {});
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('at least one tag to remove'));
+    expect(process.exitCode).toBe(1);
+  });
+
+  it.each([
+    ['subscribe', () => tagsSubscribe(['backend', '   '], {})],
+    ['unsubscribe', () => tagsUnsubscribe([''], {})],
+    ['add', () => tagsAdd('skills', 'deploy', ['backend', ' '], {})],
+    ['remove', () => tagsRemove('skills', 'deploy', ['\t'], {})],
+  ])('refuses a blank tag in %s and writes nothing', async (_command, run) => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - backend\nrules: {}\n');
+
+    await run();
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('blank'));
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(tagsPath, 'utf8')).toBe('skills:\n  deploy:\n    - backend\nrules: {}\n');
+    expect(saveLocalConfig).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['add', () => tagsAdd('skills', '   ', ['infra'], {})],
+    ['remove', () => tagsRemove('skills', ' ', ['backend'], {})],
+  ])('refuses a blank resource name in %s and writes nothing', async (_command, run) => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - backend\nrules: {}\n');
+
+    await run();
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('blank'));
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(tagsPath, 'utf8')).toBe('skills:\n  deploy:\n    - backend\nrules: {}\n');
+  });
+
+  it('trims the resource name and tags before writing tags.yaml', async () => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - backend\nrules: {}\n');
+
+    await tagsAdd('skills', ' deploy ', [' infra '], {});
+    await tagsRemove('skills', 'deploy ', [' backend'], {});
+
+    expect(process.exitCode).toBeUndefined();
+    expect(readFileSync(tagsPath, 'utf8')).toMatch(/skills:\n {2}deploy:\n {4}- infra\n/);
+  });
+
+  it('removes a padded tag that tags.yaml already holds', async () => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills:\n  deploy:\n    - " backend "\n    - infra\nrules: {}\n');
+
+    await tagsRemove('skills', 'deploy', ['backend'], {});
+
+    expect(process.exitCode).toBeUndefined();
+    expect(readFileSync(tagsPath, 'utf8')).toMatch(/skills:\n {2}deploy:\n {4}- infra\n/);
+  });
+
+  it('exits 1 when remove finds no tags.yaml', async () => {
+    await tagsRemove('skills', 'deploy', ['backend'], {});
+
+    expect(log.error).toHaveBeenCalledWith('No tags.yaml found in team repo.');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('leaves a tags.yaml it cannot read unchanged when adding tags', async () => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'skills: [unclosed');
+
+    await tagsAdd('skills', 'deploy', ['backend'], {});
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(tagsPath, 'utf8')).toBe('skills: [unclosed');
+  });
+
+  it('refuses to remove tags from a tags.yaml it cannot read', async () => {
+    const tagsPath = path.join(repoPath, 'tags.yaml');
+    writeFileSync(tagsPath, 'just-a-scalar');
+
+    await tagsRemove('skills', 'deploy', ['backend'], {});
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(tagsPath, 'utf8')).toBe('just-a-scalar');
+  });
+});
+
 describe('tags list', () => {
   let repoPath: string;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    process.exitCode = undefined;
     repoPath = mkdtempSync(path.join(os.tmpdir(), 'teamai-tags-list-'));
     writeFileSync(path.join(repoPath, 'teamai.yaml'), 'team: demo\nrepo: owner/repo\nprovider: github\n');
     useConfig({});
@@ -172,7 +328,18 @@ describe('tags list', () => {
   }
 
   afterEach(() => {
+    process.exitCode = undefined;
     rmSync(repoPath, { recursive: true, force: true });
+  });
+
+  it('reports a tags.yaml it cannot read instead of saying there is none', async () => {
+    writeFileSync(path.join(repoPath, 'tags.yaml'), 'skills: [unclosed');
+
+    await tagsList();
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+    expect(log.info).not.toHaveBeenCalledWith(expect.stringContaining('No tags.yaml found'));
+    expect(process.exitCode).toBe(1);
   });
 
   function addSkill(...segments: string[]): void {

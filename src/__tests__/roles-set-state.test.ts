@@ -173,9 +173,9 @@ describe('rolesSet — state invalidation', () => {
     });
 
     it('should handle setting additional roles', async () => {
-        await rolesSet('hai', { add: ['pm'] });
+        await rolesSet('hai', { add: ['pm', 'pm'] });
 
-        // Config should include additional roles
+        // Config should include additional roles once each
         expect(saveLocalConfig).toHaveBeenCalledTimes(1);
         const savedConfig = vi.mocked(saveLocalConfig).mock.calls[0][0];
         expect(savedConfig.primaryRole).toBe('hai');

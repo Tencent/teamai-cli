@@ -929,12 +929,15 @@ scope: 'user',
       });
     });
 
-    it('should update existing variable locally and show push hint', async () => {
+    it.each([false, true])('should update existing variable locally and show push hint (duplicate: %s)', async (duplicate) => {
       // Pre-populate env.yaml
       await fse.writeFile(
         path.join(repoPath, 'env', 'env.yaml'),
         YAML.stringify({
-          variables: [{ key: 'EXIST_VAR', value: 'old_value' }],
+          variables: [
+            { key: 'EXIST_VAR', value: 'old_value' },
+            ...(duplicate ? [{ key: 'EXIST_VAR', value: 'stale_value' }] : []),
+          ],
         }),
       );
 
@@ -943,11 +946,16 @@ scope: 'user',
       const envYamlPath = path.join(repoPath, 'env', 'env.yaml');
       const content = await fse.readFile(envYamlPath, 'utf-8');
       const parsed = YAML.parse(content);
-      expect(parsed.variables).toHaveLength(1);
-      expect(parsed.variables[0].value).toBe('new_value');
+      // A key declared twice fails every read of the file, and in legacy mode the shell keeps the last
+      // line, so an update that left the second declaration would deliver a value nobody set (#2144).
+      expect(parsed.variables).toEqual([{ key: 'EXIST_VAR', value: 'new_value' }]);
 
       // Verify success message uses "Updated"
-      expect(log.success).toHaveBeenCalledWith('Updated env variable: EXIST_VAR=new_value');
+      expect(log.success).toHaveBeenCalledWith(
+        duplicate
+          ? 'Updated env variable: EXIST_VAR=new_value, and removed 1 duplicate declaration'
+          : 'Updated env variable: EXIST_VAR=new_value',
+      );
       expect(log.info).toHaveBeenCalledWith('Run `teamai push` to sync to team repo.');
     });
 
@@ -1513,13 +1521,14 @@ scope: 'user',
   });
 
   describe('envRemove', () => {
-    it('should remove existing variable locally and show push hint', async () => {
+    it.each([false, true])('should remove every declaration of an existing variable locally (duplicate: %s)', async (duplicate) => {
       await fse.writeFile(
         path.join(repoPath, 'env', 'env.yaml'),
         YAML.stringify({
           variables: [
             { key: 'KEEP', value: 'a' },
             { key: 'REMOVE_ME', value: 'b' },
+            ...(duplicate ? [{ key: 'REMOVE_ME', value: 'survives' }] : []),
           ],
         }),
       );

@@ -239,8 +239,12 @@ export function skipToolsWithoutShell(tools: string[]): Set<string> {
   }
 
   // Non-login POSIX dispatch must not rely on a project git hook creating this; a login-deferred entry runs it too.
-  const nonLoginWrapper = process.platform !== 'win32'
-    && tools.some(tool => baseToolOf(tool) === 'zcode' || baseToolOf(tool) === 'dsh' || channelsOf(tool).hooks.loginDeferrable === true) && hasShell();
+  // A login-deferred entry runs teamai through the shim without a login shell, which is the whole point of
+  // the fast path: on Windows the Git Bash login profile is what a hook pays for on every event.
+  const shellForNonLoginDispatch = process.platform === "win32" ? findGitBashWindows() !== null : hasShell();
+
+  const nonLoginWrapper = shellForNonLoginDispatch
+    && tools.some(tool => baseToolOf(tool) === "zcode" || baseToolOf(tool) === "dsh" || channelsOf(tool).hooks.loginDeferrable === true);
 
   if (withShell || nonLoginWrapper) ensureTeamaiWrapper();
 
@@ -605,7 +609,7 @@ function renderBuiltinDefs(tool: string, specs: BuiltinHookSpec[], form: Builtin
   const base = baseToolOf(tool);
   // ZCode renders per-event timeouts from the ZCODE_TIMEOUT_MS table in its own
   // writer (toZcodeEntry), so def.timeout stays unset for it.
-  const withTimeout = base === 'cursor' || base === 'copilot' || base === 'workbuddy' || base === 'codebuddy' || base === 'joycode' || isCodexTool(tool);
+  const withTimeout = base === 'cursor' || base === 'copilot' || base === 'workbuddy' || base === 'codebuddy' || base === 'joycode' || base === 'grok' || isCodexTool(tool);
 
   const buildCommand = base === 'zcode'
     ? getRawDispatchCommand

@@ -105,6 +105,7 @@ describe('detectHomeInstalledAgents', () => {
       'workbuddy',
       'muse',
       'agy',
+      'dsh',
     ]);
   });
 });
@@ -168,6 +169,13 @@ describe('seedSelfModeToolDirs (no hardcoded claude default)', () => {
     expect(new Set(seeded)).toEqual(new Set(['claude', 'cursor']));
     expect(await fse.pathExists(path.join(repoRoot, '.claude/skills'))).toBe(true);
     expect(await fse.pathExists(path.join(repoRoot, '.cursor/skills'))).toBe(true);
+  });
+
+  // gemini and windsurf are known for `teamai skill list`, but pull writes to neither unless toolPaths names it.
+  it('seeds no root for a known agent pull does not deliver to', async () => {
+    const seeded = await seedSelfModeToolDirs(makeConfig(['claude', 'gemini', 'windsurf']), teamConfig);
+    expect(seeded).toEqual(['claude']);
+    expect((await fse.readdir(repoRoot)).sort()).toEqual(['.claude']);
   });
 
   it('never seeds an explicitly disabled agent', async () => {

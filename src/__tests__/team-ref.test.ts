@@ -127,9 +127,13 @@ it('round-trips repo.ref through workspace config load and save', async () => {
 describe('team ref scope boundary', () => {
   it('allows a standalone workspace', () => { expect(teamRefBlocker(config(), null)).toBeNull(); });
   it('requires a workspace', () => { expect(teamRefBlocker(null, null)?.message).toBe('--team-ref needs a teamai workspace here. Run teamai init --scope workspace here first.'); });
-  it.each(['same-team', 'inherit'])('refuses user scope through %s', (kind) => {
-    expect(teamRefBlocker(config({ inheritUserScope: kind === 'inherit' }), kind === 'same-team' ? config({ scope: 'user' }) : null)?.message)
-      .toBe('--team-ref pins one workspace, but this team also reaches it through user scope, where every workspace shares one copy. Remove the user-scope install, or turn off inheritUserScope, to pin a workspace.');
+  it.each([
+    ['same-team', '--team-ref cannot pin this workspace because user scope uses the same team repository. Use an isolated workspace install without that user-scope install or user-scope inheritance.'],
+    ['inherit', '--team-ref cannot pin a workspace that inherits user scope. Turn off inheritUserScope in this workspace before retrying.'],
+    ['both', '--team-ref cannot pin this workspace because user scope uses the same team repository. Use an isolated workspace install without that user-scope install or user-scope inheritance.'],
+  ])('refuses user scope through %s', (kind, message) => {
+    expect(teamRefBlocker(config({ inheritUserScope: kind !== 'same-team' }), kind !== 'inherit' ? config({ scope: 'user' }) : null)?.message)
+      .toBe(message);
   });
   it('refuses self mode', () => { expect(teamRefBlocker(config({ repo: { localPath: clone, remote: '.', kind: 'self' } }), null)?.message).toBe("--team-ref does not apply in self mode: the project's own commit decides which team resources it has."); });
   it('refuses HTTP', () => { expect(teamRefBlocker(config({ repo: { localPath: clone, remote: 'https://example.com', kind: 'http' } }), null)?.message).toBe('--team-ref needs a git team repo. This team is served over HTTP.'); });
@@ -157,13 +161,32 @@ it('returns an explicit clone transition without mutating the config', async () 
   expect(await teamRef.transitionTeamRepo(local, { teamRef: 'main' })).toMatchObject({ transition: 'unpinned' });
 });
 
-it('previews the current clone without switching or mutating its config', async () => {
+it('previews the current clone without pulling, fetching, switching or mutating its config', async () => {
   const local = config();
   const before = structuredClone(local);
-  expect(await teamRef.transitionTeamRepo(local, { teamRef: 'trial', dryRun: true })).toMatchObject({ transition: 'none' });
-  expect(local).toEqual(before);
-  expect((await createGit(clone).revparse(['HEAD'])).trim()).toBe(commit);
-  expect((await createGit(clone).raw(['symbolic-ref', '-q', 'HEAD'])).trim()).toBe('refs/heads/main');
+  const seed = path.join(root, 'seed');
+  const seedGit = createGit(seed);
+  const fetchHead = path.join(clone, '.git', 'FETCH_HEAD');
+  await fs.rm(fetchHead, { force: true });
+  const originRefBefore = (await createGit(clone).revparse(['refs/remotes/origin/main'])).trim();
+
+  await fs.writeFile(path.join(seed, 'dry-run-probe.txt'), 'remote ahead\n');
+  await seedGit.add('dry-run-probe.txt');
+  await seedGit.commit('remote ahead for dry-run check');
+  const remoteAhead = (await seedGit.revparse(['HEAD'])).trim();
+
+  try {
+    expect(await teamRef.transitionTeamRepo(local, { dryRun: true })).toMatchObject({ transition: 'none' });
+    expect(await teamRef.transitionTeamRepo(local, { teamRef: 'trial', dryRun: true })).toMatchObject({ transition: 'none' });
+    expect(local).toEqual(before);
+    expect((await createGit(clone).revparse(['HEAD'])).trim()).toBe(commit);
+    expect((await createGit(clone).raw(['symbolic-ref', '-q', 'HEAD'])).trim()).toBe('refs/heads/main');
+    expect((await createGit(clone).revparse(['refs/remotes/origin/main'])).trim()).toBe(originRefBefore);
+    expect(remoteAhead).not.toBe(commit);
+    await expect(fs.access(fetchHead)).rejects.toThrow();
+  } finally {
+    await seedGit.reset(['--hard', commit]);
+  }
 });
 
 describe('team clone switches that would lose local work', () => {
@@ -457,6 +480,127 @@ describe('pushRepoBranch explicit destination', () => {
     await prepareExplicitBranch(localPath, 'release/shared');
 
     expect(await fs.readFile(pendingConfig, 'utf8')).toContain('note: pending');
+  });
+
+  it('refuses to overwrite an env file the destination changed, keeping the pending edit', async () => {
+    const { localPath, git } = await fixture('explicit-env-divergent');
+    const envFile = path.join(localPath, 'env', 'env.yaml');
+    const envText = (...keys: string[]) => `variables:\n${keys.map((key) => `  - key: ${key}\n    value: v\n`).join('')}`;
+    await fs.mkdir(path.dirname(envFile));
+    await fs.writeFile(envFile, envText('BASE_KEY'));
+    await git.add('.');
+    await git.commit('env');
+    await git.push(['origin', 'main']);
+    await git.checkoutLocalBranch('review/env');
+    await fs.writeFile(envFile, envText('BASE_KEY', 'COLLEAGUE_KEY'));
+    await git.add('.');
+    await git.commit('colleague');
+    await git.push(['-u', 'origin', 'review/env']);
+    await git.checkout('main');
+    await git.raw(['branch', '-D', 'review/env']);
+    await fs.writeFile(envFile, envText('BASE_KEY', 'MEMBER_KEY'));
+
+    await expect(prepareExplicitBranch(localPath, 'review/env')).rejects.toThrow('Cannot apply env/env.yaml to review/env');
+
+    expect(await fs.readFile(envFile, 'utf8')).toBe(envText('BASE_KEY', 'MEMBER_KEY'));
+    expect((await git.branchLocal()).current).toBe('main');
+  });
+
+  it('does not leave a merged teamai.yaml behind when a later env file conflicts', async () => {
+    const { localPath, git } = await fixture('explicit-config-then-env-conflict');
+    const envFile = path.join(localPath, 'env', 'env.yaml');
+    const configFile = path.join(localPath, 'teamai.yaml');
+    const envText = (...keys: string[]) => `variables:\n${keys.map((key) => `  - key: ${key}\n    value: v\n`).join('')}`;
+    await fs.mkdir(path.dirname(envFile));
+    await fs.writeFile(envFile, envText('BASE_KEY'));
+    await fs.writeFile(configFile, 'team: test\n');
+    await git.add('.');
+    await git.commit('base');
+    await git.push(['origin', 'main']);
+    await git.checkoutLocalBranch('review/both');
+    await fs.writeFile(envFile, envText('BASE_KEY', 'COLLEAGUE_KEY'));
+    await fs.writeFile(configFile, 'team: test\ncolleague: yes\n');
+    await git.add('.');
+    await git.commit('colleague');
+    await git.push(['-u', 'origin', 'review/both']);
+    await git.checkout('main');
+    await git.raw(['branch', '-D', 'review/both']);
+    await fs.writeFile(envFile, envText('BASE_KEY', 'MEMBER_KEY'));
+    await fs.writeFile(configFile, 'team: test\nmember: yes\n');
+
+    await expect(prepareExplicitBranch(localPath, 'review/both')).rejects.toThrow('Cannot apply env/env.yaml to review/both');
+
+    expect(await fs.readFile(configFile, 'utf8')).toBe('team: test\nmember: yes\n');
+    expect(await fs.readFile(envFile, 'utf8')).toBe(envText('BASE_KEY', 'MEMBER_KEY'));
+    expect((await git.branchLocal()).current).toBe('main');
+  });
+
+  it.each(['staged', 'unstaged'])('refuses a %s env deletion when the destination added a key', async (mode) => {
+    const { localPath, git } = await fixture(`explicit-env-deletion-${mode}`);
+    const envFile = path.join(localPath, 'env', 'env.yaml');
+    await fs.mkdir(path.dirname(envFile));
+    await fs.writeFile(envFile, 'variables:\n  - key: BASE_KEY\n    value: base\n');
+    await git.add('.');
+    await git.commit('base env');
+    await git.push(['origin', 'main']);
+    await git.checkoutLocalBranch('review/delete-env');
+    const destination = 'variables:\n  - key: BASE_KEY\n    value: base\n  - key: COLLEAGUE_KEY\n    value: colleague\n';
+    await fs.writeFile(envFile, destination);
+    await git.add('.');
+    await git.commit('destination env');
+    await git.push(['-u', 'origin', 'review/delete-env']);
+    await git.checkout('main');
+    await git.raw(['branch', '-D', 'review/delete-env']);
+    if (mode === 'staged') await git.rm(['env/env.yaml']);
+    else await fs.unlink(envFile);
+
+    const remoteHead = await git.revparse(['origin/review/delete-env']);
+    await expect(prepareExplicitBranch(localPath, 'review/delete-env'))
+      .rejects.toThrow('Cannot apply env/env.yaml to review/delete-env');
+    expect((await git.branchLocal()).current).toBe('main');
+    expect(await fs.access(envFile).then(() => true, () => false)).toBe(false);
+    expect(await git.revparse(['origin/review/delete-env'])).toBe(remoteHead);
+    expect(await git.show(['origin/review/delete-env:env/env.yaml'])).toBe(destination);
+  });
+
+  it.each(['unchanged', 'deleted'])('carries an env deletion when the destination is %s', async (state) => {
+    const { localPath, git } = await fixture(`explicit-env-safe-delete-${state}`);
+    const envFile = path.join(localPath, 'env', 'env.yaml');
+    await fs.mkdir(path.dirname(envFile));
+    await fs.writeFile(envFile, 'variables: []\n');
+    await git.add('.');
+    await git.commit('base env');
+    await git.push(['origin', 'main']);
+    await git.checkoutLocalBranch('review/safe-delete');
+    if (state === 'deleted') {
+      await git.rm(['env/env.yaml']);
+      await git.commit('destination deletion');
+    }
+    await git.push(['-u', 'origin', 'review/safe-delete']);
+    await git.checkout('main');
+    await git.raw(['branch', '-D', 'review/safe-delete']);
+    await git.rm(['env/env.yaml']);
+
+    await prepareExplicitBranch(localPath, 'review/safe-delete');
+
+    expect((await git.branchLocal()).current).toBe('review/safe-delete');
+    expect(await fs.access(envFile).then(() => true, () => false)).toBe(false);
+  });
+
+  it('carries an env edit onto a destination that left the env file alone', async () => {
+    const { localPath, git } = await fixture('explicit-env-carry');
+    const envFile = path.join(localPath, 'env', 'env.yaml');
+    await fs.mkdir(path.dirname(envFile));
+    await fs.writeFile(envFile, 'variables:\n  - key: BASE_KEY\n    value: v\n');
+    await git.add('.');
+    await git.commit('env');
+    await git.push(['origin', 'main']);
+    await fs.writeFile(envFile, 'variables:\n  - key: BASE_KEY\n    value: v\n  - key: MEMBER_KEY\n    value: v\n');
+
+    await prepareExplicitBranch(localPath, 'review/env');
+
+    expect(await fs.readFile(envFile, 'utf8')).toContain('MEMBER_KEY');
+    expect((await git.branchLocal()).current).toBe('review/env');
   });
 
   it('carries a staged rename without recreating the old path', async () => {
