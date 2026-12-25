@@ -62,6 +62,9 @@ async function readStdin(): Promise<string> {
 /** Maximum bytes to read from the end of a transcript file. */
 const TRANSCRIPT_TAIL_BYTES = 10240;
 
+/** Maximum recent transcript bytes used by the friction heuristic. */
+const INTERVENTION_SCAN_TAIL_BYTES = 8 * 1024 * 1024;
+
 /** Maximum characters for stoppedOutput. */
 const STOPPED_OUTPUT_MAX_CHARS = 500;
 
@@ -381,18 +384,25 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
 
     if (stat.size === 0) return { interrupt, toolReject, toolError, prompts };
 
-    if (stat.size > INTERVENTION_SCAN_MAX_BYTES) {
-      log.warn(`dashboard: transcript too large to scan (${stat.size} bytes)`);
+    const scanOffset = stat.size > INTERVENTION_SCAN_MAX_BYTES
+      ? Math.max(0, stat.size - INTERVENTION_SCAN_TAIL_BYTES)
+      : 0;
 
-      return { interrupt, toolReject, toolError, prompts };
-    }
+    if (scanOffset > 0) log.warn(`dashboard: transcript too large to scan whole (${stat.size} bytes); scanning the recent tail`);
 
     const rl = readline.createInterface({
-      input: (await openRegularFile(transcriptPath)).createReadStream({ encoding: 'utf-8' }),
+      input: (await openRegularFile(transcriptPath)).createReadStream({ encoding: 'utf-8', start: scanOffset }),
       crlfDelay: Infinity,
     });
 
+    let skipPartialLine = scanOffset > 0;
+
     for await (const line of rl) {
+      if (skipPartialLine) {
+        skipPartialLine = false;
+        continue;
+      }
+
       const trimmed = line.trim();
 
       // Cursor puts aborts on turn_ended records, not user messages.
