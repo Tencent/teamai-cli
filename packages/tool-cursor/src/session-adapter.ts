@@ -30,6 +30,7 @@ import { JsonValueSchema, type JsonValue } from '@teamai/shared/json';
 import {
   encodeCwdGeneric,
   decodeCwdGeneric,
+  resolveRealCwd,
   readJsonl,
   readJsonlHead,
   writeJsonl,
@@ -122,6 +123,10 @@ const CursorRecordSchema = z.object({
 });
 
 type CursorRecord = z.infer<typeof CursorRecordSchema>;
+
+function hasAbsoluteCwd(record: CursorRecord): record is CursorRecord & { cwd: string } {
+  return record.cwd !== undefined && path.isAbsolute(record.cwd);
+}
 
 /** The lines of a transcript, each read by `CursorRecordSchema`. */
 function* cursorRecords(lines: Iterable<JsonlRecord>): Generator<CursorRecord> {
@@ -240,6 +245,8 @@ export class CursorAdapter extends AgentAdapter {
 
     if (!dirExists(root)) return [];
 
+    const workspace = projectPath ? resolveRealCwd(projectPath) : undefined;
+
     const projDirs = projectPath
       ? [this.resolveProjectDir(projectPath)]
       : fs.readdirSync(root).map((d) => path.join(root, d));
@@ -255,7 +262,7 @@ export class CursorAdapter extends AgentAdapter {
         const fullPath = path.join(transcriptsDir, sid, `${sid}.jsonl`);
 
         if (!fileExists(fullPath)) continue;
-        const meta = this.extractMeta(fullPath, cwd, sid);
+        const meta = this.extractMeta(fullPath, cwd, sid, workspace);
 
         if (meta) metas.push(meta);
       }
@@ -264,7 +271,8 @@ export class CursorAdapter extends AgentAdapter {
     return metas;
   }
 
-  private extractMeta(jsonlPath: string, cwd: string, sessionId: string): SessionMeta | null {
+  private extractMeta(jsonlPath: string, cwd: string, sessionId: string, workspace?: string): SessionMeta | null {
+    let nativeCwd: string | undefined;
     let title = '';
     let createdAt: string | undefined;
     let updatedAt: string | undefined;
@@ -283,6 +291,13 @@ export class CursorAdapter extends AgentAdapter {
     try {
       // 50 lines are often all injected blocks; a too-small budget makes sessions with real questions fall back to "Session <id>"
       for (const record of cursorRecords(readJsonlHead(jsonlPath, 200))) {
+        // Distinct workspaces such as app-ui and app/ui share one encoded project directory.
+        if (nativeCwd === undefined && hasAbsoluteCwd(record)) {
+          nativeCwd = record.cwd;
+
+          if (workspace && nativeCwd !== workspace && resolveRealCwd(nativeCwd) !== workspace) return null;
+        }
+
         // Message lines have no type field
         if (record.type === 'turn_ended') continue;
 
@@ -327,7 +342,7 @@ export class CursorAdapter extends AgentAdapter {
     return {
       sessionId,
       title,
-      cwd,
+      cwd: nativeCwd ?? cwd,
       platform: this.platform,
       createdAt,
       updatedAt,
@@ -362,16 +377,7 @@ export class CursorAdapter extends AgentAdapter {
 
     // The archive key (repoIdentity) prefers the native cwd in the record (a real absolute path);
     // decoding the directory name is lossy, so if recovery fails fall back to the decoded directory name (design doc Key invariant).
-    let nativeCwd: string | undefined;
-
-    for (const rec of records) {
-      if (rec.cwd !== undefined && path.isAbsolute(rec.cwd)) {
-        nativeCwd = rec.cwd;
-        break;
-      }
-    }
-
-    const sessionCwd = nativeCwd ?? cwd;
+    const sessionCwd = records.find(hasAbsoluteCwd)?.cwd ?? cwd;
 
     const messages: Message[] = [];
 
