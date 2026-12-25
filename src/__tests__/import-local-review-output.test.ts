@@ -9,6 +9,7 @@ vi.mock('@teamai/shared/log', () => ({
 
 import { ImportLearnings } from '../import-local.js';
 import { log } from '@teamai/shared/log';
+import { splitFrontmatter } from '../utils/frontmatter.js';
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
@@ -76,6 +77,27 @@ describe('teamai import write-learnings', () => {
 
     expect(result.written).toEqual([path.join(repo, 'rules', `${TODAY}-deploy-rule.md`), path.join(repo, 'learnings', `${TODAY}-pod-startup-timeout.md`)]);
     expect(fs.readFileSync(path.join(repo, 'learnings', `${TODAY}-pod-startup-timeout.md`), 'utf8')).toContain('title: "Pod startup timeout"\n');
+  });
+
+  it('quotes titles and tags so imported YAML remains valid', async () => {
+    const title = 'Error in "fetchUser" call';
+    const target = path.join(repo, 'learnings');
+    const result = await ImportLearnings.writeLearnings({
+      classified: JSON.stringify([{
+        item: { path: '/r/error.md', file: '/r/error.md' },
+        outputs: { type: 'learning', title, summary: 'Retry the call.', tags: ['api', 'say "hi"'], personal: false },
+      }]),
+      reviewed: '',
+      target: repo,
+      byType: 'true',
+    });
+
+    const content = fs.readFileSync(result.written[0], 'utf8');
+    const parsed = splitFrontmatter(content);
+    expect(parsed.valid).toBe(true);
+    expect(parsed.data.title).toBe(title);
+    expect(parsed.data.tags).toEqual(['api', 'say "hi"']);
+    expect(fs.existsSync(target)).toBe(true);
   });
 
   it('writes a second item of the same title and day under a numbered name, beside a file already there', async () => {

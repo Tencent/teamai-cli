@@ -85,9 +85,9 @@ function buildFilename(title: string, n?: number): string {
 
 /** The file an item is written as: its frontmatter, with the `type:` that routes it, and its summary. */
 function buildMarkdown(item: Classified): string {
-  const tagsYaml = item.tags.length > 0 ? `[${item.tags.map((t) => `"${t}"`).join(', ')}]` : '[]';
+  const tagsYaml = JSON.stringify(item.tags);
 
-  return ['---', `title: "${item.title}"`, `type: ${item.type}`, 'author: import', `date: ${todayStr()}`, `tags: ${tagsYaml}`, '---', '', item.summary, ''].join('\n');
+  return ['---', `title: ${JSON.stringify(item.title)}`, `type: ${item.type}`, 'author: import', `date: ${todayStr()}`, `tags: ${tagsYaml}`, '---', '', item.summary, ''].join('\n');
 }
 
 /** The directory of the team repo an item of `type` lands in. */
