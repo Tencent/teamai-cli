@@ -274,17 +274,16 @@ export async function buildVarTable(localConfig: LocalConfig, teamEnv?: TeamEnv)
 
 // ─── Security gate ───────────────────────────────────────────
 
+function decodeAsciiPercentEscapes(part: string): string {
+  return part.replace(/%[0-7][0-9A-Fa-f]/g, (hex) => String.fromCharCode(parseInt(hex.slice(1), 16)));
+}
+
 function hasUnexpandedPlaceholder(part: string): boolean {
   if (!part) return false;
-  let decoded = part;
+  const decoded = decodeAsciiPercentEscapes(part);
 
-  try {
-    decoded = decodeURIComponent(part);
-  } catch {
-    // Keep raw component when percent-decoding fails.
-  }
-
-  return /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(decoded);
+  // Reject any ${...} placeholder syntax (teamai's ${VAR}, Claude's ${VAR:-default}, Cursor's ${env:VAR}).
+  return /\$\{[^}]+\}/.test(decoded);
 }
 
 export function hostAllowed(url: string, allowedHosts: string[]): boolean {
@@ -297,8 +296,12 @@ export function hostAllowed(url: string, allowedHosts: string[]): boolean {
     return false;
   }
 
-  // An unexpanded ${VAR} in userinfo can expand into a different host (e.g. `evil.com/`).
-  if (hasUnexpandedPlaceholder(parsed.username) || hasUnexpandedPlaceholder(parsed.password)) {
+  // Recombine userinfo so placeholders containing `:` (e.g. `${env:VAR}`, `${VAR:-default}`)
+  // are not split across username/password, and also check hostname because WHATWG URL parses
+  // `${SUB}.trusted.com` as a valid hostname matching `*.trusted.com`.
+  const userinfo = parsed.password ? `${parsed.username}:${parsed.password}` : parsed.username;
+
+  if (hasUnexpandedPlaceholder(userinfo) || hasUnexpandedPlaceholder(parsed.hostname)) {
     return false;
   }
 
@@ -318,9 +321,8 @@ export function hostAllowed(url: string, allowedHosts: string[]): boolean {
 
 function urlAuthority(url: string): string {
   const trimmed = url.trim();
-  const firstSep = trimmed.search(/[/?#\\]/);
-  const schemeEnd = trimmed.indexOf('://');
-  const start = schemeEnd !== -1 && (firstSep === -1 || schemeEnd < firstSep) ? schemeEnd + 3 : 0;
+  const schemeMatch = /^[A-Za-z][A-Za-z0-9+.-]*:[/\\]*/.exec(trimmed);
+  const start = schemeMatch ? schemeMatch[0].length : 0;
   const end = trimmed.slice(start).search(/[/?#\\]/);
 
   return end === -1 ? trimmed : trimmed.slice(0, start + end);

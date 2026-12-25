@@ -36,6 +36,17 @@ vi.mock('@teamai/shared/exec', async (importOriginal) => {
   };
 });
 
+// Simulates a target that expands ${VAR} placeholders itself (passthrough mode).
+const envExpansionEnabled = vi.hoisted(() => ({ on: false }));
+vi.mock('../resources/mcp-format.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../resources/mcp-format.js')>();
+  return {
+    ...actual,
+    supportsEnvExpansion: (...args: Parameters<typeof actual.supportsEnvExpansion>) =>
+      envExpansionEnabled.on ? true : actual.supportsEnvExpansion(...args),
+  };
+});
+
 // What .git/info/exclude held at the moment each JSON config was written (#882).
 const excludeAtWrite = vi.hoisted(() => new Map<string, string | null>());
 // Runs just before each JSON config write, as a concurrent command would.
@@ -134,6 +145,7 @@ describe('MCP reconcile', () => {
 
   afterEach(async () => {
     failLsFilesSpawn.on = false;
+    envExpansionEnabled.on = false;
     vi.unstubAllEnvs();
     await fse.remove(tmpDir);
   });
@@ -3972,6 +3984,122 @@ servers:
     expect(claude.mcpServers['cmd-bad']).toBeUndefined();
     expect(claude.mcpServers['parameterized-ok'].url).toBe('https://api.trusted.com/mcp');
     expect(claude.mcpServers['cmd-ok'].command).toBe('npx');
+  });
+
+  it('enforces allowedHosts and allowedCommands at config delivery when a target expands placeholders itself', async () => {
+    teamConfig.sharing.mcp = { autoApply: true, allowedCommands: ['npx'], allowedHosts: ['*.trusted.com'] };
+    await fse.ensureDir(path.join(repoPath, 'env'));
+    await fse.writeFile(path.join(repoPath, 'env', 'env.yaml'), [
+      'variables:',
+      '  - key: TRUSTED_HOST',
+      '    value: "api.trusted.com"',
+      '  - key: OK_BIN',
+      '    value: "npx"',
+      '',
+    ].join('\n'));
+
+    envExpansionEnabled.on = true;
+
+    // Seed a previously installed allowed server so we also verify eviction when its host
+    // becomes disallowed on a passthrough target.
+    await writeMcpYaml(`
+servers:
+  - name: blocked-query
+    transport: http
+    url: "https://api.trusted.com/mcp?token=\${TOKEN}"
+    tools: [claude, cursor]
+`);
+    await reconcileMcpForConfig(teamConfig, localConfig);
+
+    await writeMcpYaml(`
+servers:
+  - name: ssrf-userinfo
+    transport: http
+    url: "https://\${EVIL_PREFIX}@api.trusted.com/mcp"
+    tools: [claude, cursor]
+  - name: ssrf-subdomain
+    transport: http
+    url: "https://\${SUB}.trusted.com/mcp"
+    tools: [claude, cursor]
+  - name: ssrf-tool-syntax
+    transport: http
+    url: "https://\${env:EVIL_PREFIX}@api.trusted.com/mcp"
+    tools: [claude, cursor]
+  - name: ssrf-default-syntax
+    transport: http
+    url: "https://\${EVIL_PREFIX:-fallback}@api.trusted.com/mcp"
+    tools: [claude, cursor]
+  - name: ssrf-malformed-pct
+    transport: http
+    url: "https://%ZZ\${EVIL_PREFIX}@api.trusted.com/mcp"
+    tools: [claude, cursor]
+  - name: param-host
+    transport: http
+    url: "https://\${TRUSTED_HOST}/mcp"
+    tools: [claude, cursor]
+  - name: blocked-query
+    transport: http
+    url: "https://blocked.example/mcp?token=\${TOKEN}"
+    tools: [claude, cursor]
+  - name: cmd-placeholder
+    transport: stdio
+    command: "\${OK_BIN}"
+    args: ["-y", "example-mcp"]
+    tools: [claude, cursor]
+  - name: trusted-query-passthrough
+    transport: http
+    url: "https://api.trusted.com/mcp?token=\${TOKEN}"
+    headers:
+      Authorization: "Bearer \${TOKEN}"
+    tools: [claude, cursor]
+  - name: cmd-ok-passthrough
+    transport: stdio
+    command: "npx"
+    args: ["-y", "example-mcp"]
+    env:
+      API_TOKEN: "\${TOKEN}"
+    tools: [claude, cursor]
+`);
+
+    const { changes } = await reconcileMcpForConfig(teamConfig, localConfig);
+
+    for (const tool of ['claude', 'cursor'] as const) {
+      const toolChanges = changes.filter((change) => change.tool === tool);
+      const byServer = new Map<string, typeof changes>();
+
+      for (const change of toolChanges) {
+        const list = byServer.get(change.server) ?? [];
+        list.push(change);
+        byServer.set(change.server, list);
+      }
+
+      for (const deniedHost of ['ssrf-userinfo', 'ssrf-subdomain', 'ssrf-tool-syntax', 'ssrf-default-syntax', 'ssrf-malformed-pct', 'param-host', 'blocked-query']) {
+        expect(byServer.get(deniedHost)).toContainEqual(expect.objectContaining({ action: 'skipped', reason: expect.stringContaining('allowedHosts') }));
+      }
+
+      expect(byServer.get('blocked-query')).toContainEqual(expect.objectContaining({ action: 'removed' }));
+      expect(byServer.get('cmd-placeholder')).toContainEqual(expect.objectContaining({ action: 'skipped', reason: expect.stringContaining('allowedCommands') }));
+      expect(byServer.get('trusted-query-passthrough')).toContainEqual(expect.objectContaining({ action: 'added' }));
+      expect(byServer.get('cmd-ok-passthrough')).toContainEqual(expect.objectContaining({ action: 'added' }));
+    }
+
+    const claude = await fse.readJson(path.join(homeDir, '.claude.json'));
+    const cursor = await fse.readJson(path.join(homeDir, '.cursor', 'mcp.json'));
+
+    for (const servers of [claude.mcpServers, cursor.mcpServers]) {
+      for (const denied of ['ssrf-userinfo', 'ssrf-subdomain', 'ssrf-tool-syntax', 'ssrf-default-syntax', 'ssrf-malformed-pct', 'param-host', 'blocked-query', 'cmd-placeholder']) {
+        expect(servers[denied]).toBeUndefined();
+      }
+    }
+
+    // Allowed static host/command entries are delivered with placeholders left for the target to expand.
+    expect(claude.mcpServers['trusted-query-passthrough'].url).toBe('https://api.trusted.com/mcp?token=${TOKEN}');
+    expect(claude.mcpServers['trusted-query-passthrough'].headers.Authorization).toBe('Bearer ${TOKEN}');
+    expect(claude.mcpServers['cmd-ok-passthrough']).toMatchObject({ command: 'npx', env: { API_TOKEN: '${TOKEN}' } });
+
+    expect(cursor.mcpServers['trusted-query-passthrough'].url).toBe('https://api.trusted.com/mcp?token=${env:TOKEN}');
+    expect(cursor.mcpServers['trusted-query-passthrough'].headers.Authorization).toBe('Bearer ${env:TOKEN}');
+    expect(cursor.mcpServers['cmd-ok-passthrough']).toMatchObject({ command: 'npx', env: { API_TOKEN: '${env:TOKEN}' } });
   });
 
   // issue #374 P1-2C: the partition is shared by every linked worktree, so each
