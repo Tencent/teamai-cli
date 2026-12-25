@@ -243,7 +243,10 @@ function open({ capMs = WAIT_CAP_MS, zone = memberZone(), kept = [] }: { capMs?:
   return {
     hit({ tool, message, now, on = 'here' }) {
       const earlier = limits.get(keyOf(tool, on));
-      const resetsAt = resetOf(message, { now, zone });
+      const reported = resetOf(message, { now, zone });
+      const pending = earlier?.resetsAt;
+      // A step already in flight can report a shorter limit or a bare 429 for the same tool.
+      const resetsAt = pending !== undefined && pending > now ? Math.max(pending, reported ?? now) : reported;
       // A reset already past, as a server still refusing just after it or a clock behind, is spaced as no reset is.
       const tries = resetsAt !== undefined && resetsAt > now ? 0 : (earlier?.tries ?? -1) + 1;
       const tryAt = resetsAt !== undefined && resetsAt > now ? resetsAt : now + Math.min(FIRST_TRY_MS * 2 ** tries, LONGEST_TRY_MS);

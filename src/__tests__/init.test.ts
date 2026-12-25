@@ -132,6 +132,7 @@ vi.mock('../mcp-reconcile.js', async (importOriginal) => ({
 vi.mock('../local-agent.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../local-agent.js')>()),
   releaseClaudeModelConfig: vi.fn(),
+  releaseCodexModelConfig: vi.fn(),
   initLocalAgentHttp: vi.fn(async () => undefined),
 }));
 vi.mock('../hooks.js', async (importOriginal) => ({
@@ -1564,6 +1565,18 @@ describe('init', () => {
         const warned = vi.mocked(log.warn).mock.calls.map(([m]) => String(m)).join('\n');
         expect(warned).toContain(`Claude Code now syncs to ${moved}`);
         expect(warned).toContain(`under ${relocated} were left in place`);
+      });
+
+      it('releases delivered Codex model config from the previous root', async () => {
+        const oldRoot = path.join(HOME, '.codex-old');
+        vi.mocked(loadLocalConfigForScope).mockResolvedValue(previousConfig({ codex: oldRoot }));
+        const oldSettings = path.join(oldRoot, 'hooks.json');
+        settingsExistsAt(oldSettings);
+        process.env.CODEX_HOME = path.join(HOME, '.codex-new');
+
+        expect(await savedConfig()).toMatchObject({ toolRoots: { codex: path.join(HOME, '.codex-new') } });
+        const { releaseCodexModelConfig } = await import('../local-agent.js');
+        expect(vi.mocked(releaseCodexModelConfig)).toHaveBeenCalledWith(oldRoot);
       });
 
       it('removes the hooks from the default root when a root is recorded for the first time', async () => {

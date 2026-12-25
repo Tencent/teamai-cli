@@ -1,6 +1,10 @@
 import { ruleHarness } from '../test/harness.ts';
 const rule = ruleHarness('teamai/windows-tests', { filename: 'src/__tests__/locate-matrix.test.ts' });
 rule.invalid('rejects a POSIX shell in a Windows-selected test', `spawnSync('bash', ['-c', 'true']);`);
+rule.invalid('rejects an absolute shell executable', `execFileSync('/bin/sh', ['-c', 'true']);`);
+rule.invalid('rejects a shell command under /usr/bin', `execSync('/usr/bin/bash -c true');`);
+rule.valid('allows a different command with a shell name prefix', `spawnSync('bash-language-server', ['start']);`);
+rule.invalid('still rejects a shell with its Windows executable extension', `spawnSync('bash.exe', ['-c', 'true']);`);
 rule.invalid('rejects POSIX fixture shebangs', `const fixture = '#!/usr/bin/env node';`);
 rule.invalid('rejects chmod', `fs.chmodSync(file, 0o755);`);
 rule.invalid('rejects symlinks', `await symlink(source, destination);`);

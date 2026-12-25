@@ -143,6 +143,8 @@
     "teamai/mock-source": "error",
     // parseYaml returns JSON values; yaml's own parse can return a Set, Buffer or Date.
     "teamai/yaml-parse": "error",
+    // gray-matter enables a JavaScript eval() engine by default and caches mutable parse results globally.
+    "teamai/frontmatter-parse": "error",
     "teamai/uncached-entry": "error",
     // Startup and the facts modules load a tool family's facts only; its adapters, launch profiles and schemas load on first use.
     "teamai/family-facts": "error",

@@ -61,7 +61,15 @@ function exitCodeQuestion(node, questions = EXIT_CODE_ANSWERS) {
   const [command, ...rest] = args.slice(at);
   const flags = command === undefined ? undefined : questions.get(command);
 
-  return flags && rest.some((arg) => arg !== undefined && flags.includes(arg)) ? command : undefined;
+  if (!flags) return undefined;
+
+  for (const arg of rest) {
+    if (arg === '--') break;
+
+    if (arg !== undefined && flags.includes(arg)) return command;
+  }
+
+  return undefined;
 }
 
 /** Every question git answers with its exit code alone, quiet ones included. */

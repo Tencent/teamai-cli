@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import diagnostics from 'node:diagnostics_channel';
+import { log } from './log.js';
 import { descendantsOf, identityOf, isSameProcess, mayBeRunning, ownGroups, PROCESS_READ_CHANNEL, recordGroup, signalChild, signalGroup, signalPid, signalStillRunning, stopGroup, stopProcess, stopRecordedGroup } from './process-group.js';
 
 /** Whether this platform tells start times through ps rather than `/proc`, so a fake ps on PATH is what is read. */
@@ -54,6 +55,22 @@ it('takes for gone only a pid no process has, never one another user runs or one
   expect([mayBeRunning(4242), mayBeRunning(4242)]).toEqual([true, false]);
   // teamai may run as pid 1 in a container, and a corrupt record's pid cannot be read: neither is taken for gone.
   expect([0, 1, Number.NaN, -4242, 2.5].map(mayBeRunning)).toEqual([true, true, true, true, true]);
+});
+
+it.skipIf(!READS_PS)('reports an unknown group when the ps probe cannot start at all', async () => {
+  // A host policy can deny the launch synchronously, before execFile ever returns a child: #2324.
+  vi.mocked(execFile).mockImplementationOnce(() => {
+    throw Object.assign(new Error('spawn EPERM'), { code: 'EPERM' });
+  });
+  // The probe stays optional, so the failure is kept in debug.log rather than raised at the caller.
+  const debug = vi.spyOn(log, 'debug').mockImplementation(() => {});
+
+  try {
+    await expect(ownGroups()).resolves.toBeUndefined();
+    expect(debug).toHaveBeenCalledWith(expect.stringContaining('EPERM'));
+  } finally {
+    debug.mockRestore();
+  }
 });
 
 it.skipIf(process.platform === 'win32')('signals the group it is given and no process outside it, then tells the group is gone', async () => {

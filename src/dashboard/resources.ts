@@ -7,7 +7,7 @@
  * each undelivered rule to the channel that dropped it. Metadata only — the
  * dashboard must not return rule bodies or environment values.
  */
-import matter from 'gray-matter';
+import { parseMatter } from '../utils/frontmatter.js';
 import path from 'node:path';
 import { z } from 'zod';
 import { buildRolePullContext, filterRulesByKnowledgeNamespaces, resolveDesiredRules } from '../resources/desired.js';
@@ -41,7 +41,7 @@ async function ruleDescription(sourcePath: string): Promise<string | null> {
   if (raw === null) return null;
 
   try {
-    const { data } = matter(raw);
+    const { data } = parseMatter(raw);
     const description = FrontmatterDescriptionSchema.parse(data).description?.trim();
 
     return description ? description : null;

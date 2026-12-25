@@ -1779,6 +1779,21 @@ describe('local request log', () => {
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0])).toMatchObject({ id: 'current', timestamp: current.timestamp });
   });
+
+  it('reclaims the lock a dead holder left behind, as the events file lock does', async () => {
+    const lockPath = path.join(tmpDir, '.teamai', 'dashboard', 'requests.jsonl.lock');
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+
+    // A reconcile killed mid-run leaves a lock naming its holder, whose pid no
+    // process has any more: exactly the state acquireLock judges stale.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: spawnSync(process.execPath, ['-e', '']).pid ?? 0, startedAt: new Date().toISOString(), owner: 'other' }));
+
+    await reconcileRequestLog([{ id: 'logged-anyway', timestamp: new Date().toISOString(), model: 'claude-sonnet-5', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreationTokens: 0, costMicros: 1, priceVersion: 'v1' }]);
+
+    expect(requestLog()).toHaveLength(1);
+    expect(requestLog()[0]).toMatchObject({ id: 'logged-anyway' });
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
 });
 
 // ─── readLastAssistantOutput ──────────────────────────────

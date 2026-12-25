@@ -36,7 +36,7 @@ const SummaryFile = z.object({
 });
 
 const UpdateLine = z.object({
-  timestamp: z.string().optional().catch(undefined),
+  timestamp: z.union([z.string(), z.number().transform((seconds) => new Date(seconds * 1_000))]).optional().catch(undefined),
   params: z.object({
     update: z.object({
       sessionUpdate: z.enum(['user_message_chunk', 'agent_message_chunk']),
@@ -48,11 +48,11 @@ const UpdateLine = z.object({
   }),
 });
 
-function iso(value: string | undefined): string {
+function iso(value: string | Date | undefined): string {
   if (value === undefined || value === '') return new Date(0).toISOString();
-  const parsed = Date.parse(value.replace(/(\.\d{3})\d+/, '$1'));
+  const date = value instanceof Date ? value : new Date(value.replace(/(\.\d{3})\d+/, '$1'));
 
-  return Number.isNaN(parsed) ? new Date(0).toISOString() : new Date(parsed).toISOString();
+  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
 }
 
 function titleOf(generated: string | undefined, summary: string | undefined, sessionId: string): string {
@@ -71,8 +71,22 @@ function decodeCwd(name: string): string {
   }
 }
 
-function sameDir(a: string, b: string): boolean {
-  return path.resolve(a) === path.resolve(b);
+async function sameDir(a: string, b: string): Promise<boolean> {
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+
+  if (left === right) return true;
+
+  if (process.platform !== 'win32' || left.toLowerCase() !== right.toLowerCase()) return false;
+
+  // Check the filesystem rather than folding case in case-sensitive Windows directories.
+  try {
+    const [realLeft, realRight] = await Promise.all([fs.realpath(left), fs.realpath(right)]);
+
+    return realLeft === realRight;
+  } catch {
+    return false;
+  }
 }
 
 /** Grok CLI sessions, read from `summary.json` and `updates.jsonl`. */
@@ -101,7 +115,7 @@ export class GrokAdapter extends AgentAdapter {
     for (const encoded of workspaces) {
       const cwd = decodeCwd(encoded);
 
-      if (projectPath !== undefined && !sameDir(cwd, projectPath)) continue;
+      if (projectPath !== undefined && !await sameDir(cwd, projectPath)) continue;
       const workspace = path.join(this.storeDir, encoded);
       let sessions: string[];
 
@@ -135,7 +149,7 @@ export class GrokAdapter extends AgentAdapter {
         const sessionId = body?.info?.id ?? id;
         const recordedCwd = body?.info?.cwd ?? cwd;
 
-        if (projectPath !== undefined && !sameDir(recordedCwd, projectPath)) continue;
+        if (projectPath !== undefined && !await sameDir(recordedCwd, projectPath)) continue;
 
         found.push({
           id: sessionId,
@@ -179,13 +193,7 @@ export class GrokAdapter extends AgentAdapter {
 
     if (!summary) throw new Error(`grok session ${ref.sessionId} was not found`);
     const file = ref.filePath ?? path.join(summary.dir, 'updates.jsonl');
-    let raw = '';
-
-    try {
-      raw = await readRegularFile(file, 'utf8');
-    } catch {
-      raw = '';
-    }
+    const raw = await readRegularFile(file, 'utf8');
 
     return {
       sessionId: summary.id,

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { defineRule } from '@oxlint/plugins';
 
 import { importVisitors } from '../imports.js';
-import { FAMILY, PROCESS_STARTERS, isTestSupportPath, lintedPath, manifest, workspaceRoot } from '../utils.js';
+import { FAMILY, PROCESS_STARTERS, isTestSupportPath, lintedPath, manifest, resolveFrom, workspaceRoot } from '../utils.js';
 
 /** @type {Map<string, Map<string, string>>} */
 const packageNames = new Map();
@@ -140,7 +140,7 @@ export default defineRule({
         }
 
         if (specifier.startsWith('.')) {
-          const to = path.posix.relative(root, path.posix.resolve(path.posix.dirname(file), specifier));
+          const to = path.posix.relative(root, resolveFrom(path.posix.dirname(file), specifier));
           const target = packageFolder(to);
 
           if (!isTestSupport && isTestSupportPath(to)) {
@@ -178,7 +178,11 @@ export default defineRule({
             context.report({ node, message: `Only @teamai/tool-definitions imports a tool family: the app reads tools through it, and a family depends on tool-core alone. ${from} -> ${specifier}.` });
           }
 
-          if (PROVIDER.test(folder) && own !== PROVIDER_DEFINITIONS && own !== folder) {
+          // During the provider migration (#1722) the app's registry still lives in src/providers/ and so reaches the
+          // moved provider packages; @teamai/provider-definitions takes that import once the last provider moves.
+          const registrySide = from.startsWith('src/providers/');
+
+          if (PROVIDER.test(folder) && !registrySide && own !== PROVIDER_DEFINITIONS && own !== folder) {
             context.report({ node, message: `Only @teamai/provider-definitions imports a provider package: the app reads providers through it, and a provider depends on provider-core alone. ${from} -> ${specifier}.` });
           }
 

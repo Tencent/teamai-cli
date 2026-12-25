@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { describeFamily, fixtureText } from '@teamai/tool-testing/conformance';
@@ -34,6 +36,29 @@ describeFamily('tool-grok', family, {
     },
   },
   versions: { grok: { command: 'grok', stdout: 'grok 1.0.77\n', version: '1.0.77' } },
+});
+
+describe('grok session reads', () => {
+  it.each(['missing', 'not a file'])('rejects a listed session whose transcript is %s', async (state) => {
+    const store = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-grok-session-'));
+    const cwd = path.join(store, 'project');
+    const sessionId = 'ae0cbf69-01ad-4d7f-9027-1d437599eca3';
+    const dir = path.join(store, encodeURIComponent(cwd), sessionId);
+    const transcript = path.join(dir, 'updates.jsonl');
+
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'summary.json'), JSON.stringify({ info: { id: sessionId, cwd }, num_chat_messages: 1 }));
+      if (state === 'not a file') await fs.mkdir(transcript);
+
+      const adapter = family.platforms.grok.adapter(store);
+
+      expect(await adapter.listConversations(cwd)).toMatchObject([{ sessionId, filePath: transcript }]);
+      await expect(adapter.readSession({ sessionId, projectPath: cwd, filePath: transcript })).rejects.toThrow('updates.jsonl');
+    } finally {
+      await fs.rm(store, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('grok headless prompt', () => {

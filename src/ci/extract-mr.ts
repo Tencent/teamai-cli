@@ -169,6 +169,7 @@ async function writeKnowledgeToRepo(
       log.success('Pushed to the team repo');
     } catch (err) {
       log.warn(`Push failed: ${err instanceof Error ? err.message : String(err)}; the files are written locally`);
+      process.exitCode = 1;
     }
   }
 }

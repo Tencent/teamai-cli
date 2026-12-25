@@ -218,7 +218,8 @@ export async function seedSelfModeToolDirs(
 
     if (!selfMode && !isCustom) continue;
 
-    const fallbackSkills = KNOWN_AGENTS.find((a) => a.id === id)?.skillsPath;
+    // A known agent that is not a tool teamai ships gets nothing from pull until toolPaths names it, so its default root would stay empty.
+    const fallbackSkills = toolOf(id) !== undefined ? KNOWN_AGENTS.find((a) => a.id === id)?.skillsPath : undefined;
     const agentsDir = ownOf(await locate(id, 'agents', install))?.path ?? null;
     let ensured = await seedToolRoots(id, baseDir, configured[id], agentsDir, fallbackSkills, localConfig.toolRoots);
 

@@ -15,11 +15,11 @@ TGit's `gf` CLI is the exception: it supports only macOS / Linux, and its path i
 
 ## Steps
 
-A provider is a TypeScript interface (see [`src/providers/types.ts`](../../src/providers/types.ts)). Adding a provider with platform API support (GitLab, Bitbucket, Gitea and the like) takes:
+A provider is the `Provider` interface in [`packages/provider-core/src/contract.ts`](../../packages/provider-core/src/contract.ts), and since #1722 each one lives in its own private workspace package under `packages/provider-<name>` (the generic `git` provider is the first moved). Adding a provider with platform API support (Bitbucket, Gitea and the like) takes:
 
-1. A new `src/providers/<name>/` directory
-2. An implementation of the `GitProvider` interface: `parseRepoInput` / `authenticate` / `cloneRepo` / `createRepo` / `createPullRequest` / `getDefaultEmailDomain`
-3. Registration in `HOST_MAP` and `PROVIDERS` in [`src/providers/registry.ts`](../../src/providers/registry.ts)
-4. Unit tests, modeled on [`src/__tests__/github-provider.test.ts`](../../src/__tests__/github-provider.test.ts)
+1. A new `packages/provider-<name>/` with a `package.json` (`@teamai/provider-<name>`, `private: true`, `exports: { ".": "./src/index.ts" }`) and `src/index.ts`
+2. An implementation of `Provider`, plus `export const provider = { name, hosts, defaultEligible, create } as const satisfies ProviderDefinition` (import `ProviderDefinition` from `@teamai/provider-core/registry`)
+3. Registration: add its definition to the registry list in [`src/providers/registry.ts`](../../src/providers/registry.ts) (until `packages/provider-definitions` replaces that list, `src/providers/` is the one place allowed to import a provider package)
+4. Unit tests beside the package's `src/index.ts`, modeled on [`packages/provider-git/src/index.test.ts`](../../packages/provider-git/src/index.test.ts)
 
 The [GitCode provider design](../designs/gitcode-provider.md) is a worked example. PRs are welcome.

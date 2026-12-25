@@ -2,7 +2,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import chalk from 'chalk';
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 
 import { autoDetectInit } from './config.js';
 import { publishTeamwikiViaMR, refreshTeamwikiIndexes } from './import-codebase.js';
@@ -62,7 +62,7 @@ export async function upgradeCodebaseWiki(opts: UpgradeCodebaseWikiOptions): Pro
 
     try {
       const content = await readRegularFile(filePath, 'utf-8');
-      const parsed = matter(content);
+      const parsed = parseMatter(content);
       const source = parsed.data['source'] ?? parsed.data['repo_url'];
 
       if (!source) {

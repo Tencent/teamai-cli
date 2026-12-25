@@ -94,7 +94,11 @@ describe('benchmark arm team', () => {
   }, 240_000);
 
   it("gives an arm that names another revision of the team repo that revision's resources", async () => {
-    const { fixture, first, pulled } = await twoRevisions((before) => `arms:\n  - name: now\n  - name: before\n    team: ${before}\n`);
+    const { fixture, first, pulled } = await twoRevisions(
+      (before) => `arms:\n  - name: now\n  - name: before\n    team: ${before}\n`,
+      { 'skills/fixer/résumé.md': 'Notes for the fixer.' },
+    );
+    git(fixture.teamClone, ['config', 'core.quotePath', 'true']);
 
     const runId = await endedRun(fixture);
 
@@ -103,7 +107,7 @@ describe('benchmark arm team', () => {
       { kind: 'pulled', revision: pulled },
       { kind: 'ref', ref: first, revision: first },
     ]);
-    expect(record.skillChanges).toEqual([{ arm: 'before', defaults: 'now', skills: [{ name: 'newer', change: 'removed' }] }]);
+    expect(record.skillChanges).toEqual([{ arm: 'before', defaults: 'now', skills: [{ name: 'fixer', change: 'changed' }, { name: 'newer', change: 'removed' }] }]);
     expect(skillsByArm(fixture, runId)).toEqual({ now: ['fixer', 'helper', 'newer'], before: ['fixer', 'helper'] });
   }, 240_000);
 

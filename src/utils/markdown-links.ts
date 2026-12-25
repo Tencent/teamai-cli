@@ -71,6 +71,7 @@ function withoutCode(markdown: string): string {
   let fenceListIndent: number | null = null;
   let previousQuoted = false;
   let inCommentBlock = false;
+  let quotedFence: { marker: string; depth: number; listIndent: number } | null = null;
   const blocks: string[][] = [[]];
 
   const startBlock = (): void => {
@@ -82,6 +83,35 @@ function withoutCode(markdown: string): string {
   };
 
   for (const line of markdown.split(/\r?\n/)) {
+    let quotedContent = line;
+    let quoteDepth = 0;
+    let quote = /^ {0,3}>[ \t]?/.exec(quotedContent);
+
+    while (quote) {
+      quoteDepth++;
+      quotedContent = quotedContent.slice(quote[0].length);
+      quote = /^ {0,3}>[ \t]?/.exec(quotedContent);
+    }
+
+    if (quotedFence && (quoteDepth < quotedFence.depth || (quotedContent.trim() !== '' && indentOf(quotedContent) < quotedFence.listIndent))) quotedFence = null;
+
+    if (quotedFence) {
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(quotedContent.slice(quotedFence.listIndent))?.[1];
+
+      if (quoteDepth === quotedFence.depth && closing?.[0] === quotedFence.marker[0] && closing.length >= quotedFence.marker.length) quotedFence = null;
+
+      continue;
+    }
+
+    const listMarker = LIST_MARKER.exec(quotedContent)?.[0] ?? '';
+    const quotedOpener = quoteDepth > 0 ? /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(quotedContent.slice(listMarker.length)) : null;
+
+    if (fence === null && !inCommentBlock && quotedOpener && (quotedOpener[1]?.[0] !== '`' || !quotedOpener[2]?.includes('`'))) {
+      quotedFence = { marker: quotedOpener[1]!, depth: quoteDepth, listIndent: listMarker.length };
+      startBlock();
+      continue;
+    }
+
     // A line that starts with `<!--` opens an HTML block that runs to its `-->`;
     // what it holds, a fence included, is comment text the final pass removes.
     if (fence === null && (inCommentBlock || /^ {0,3}<!--/.test(line))) {
@@ -184,13 +214,14 @@ function withoutSpansAndComments(text: string): string {
   let blockEnd = -1;
 
   for (let match = opener.exec(text); match !== null; match = opener.exec(text)) {
-    // A backslash escapes the first backtick of a run; the rest may still open a span.
+    // A backslash escapes the less-than sign of a comment or the first backtick of a run.
     let escapedBackslashes = 0;
 
     while (text.charAt(match.index - 1 - escapedBackslashes) === '\\') escapedBackslashes++;
-    const escaped = match[0] !== '<!--' && escapedBackslashes % 2 === 1;
+    const escaped = escapedBackslashes % 2 === 1;
 
     if (match[0] === '<!--') {
+      if (escaped) continue;
       const close = text.indexOf('-->', match.index + 4);
       kept += text.slice(at, match.index);
       at = close < 0 ? text.length : close + 3;

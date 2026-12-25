@@ -31,17 +31,15 @@ import {
 } from './wiki-engine/adapters/index.js';
 import type { CodeFact, InterfaceInventory, CallChain } from './wiki-engine/adapters/index.js';
 import type { CodeCollectedFile, SourceManifest } from './wiki-engine/code-knowledge/code-collector.js';
-import { CODE_COLLECTION_VERSION, SourceManifestSchema, gitCommit } from './wiki-engine/code-knowledge/code-collector.js';
+import { CODE_COLLECTION_VERSION, SourceManifestSchema, gitCommit, isWorkingTreeClean } from './wiki-engine/code-knowledge/code-collector.js';
 import type { ExtractorContext } from './wiki-engine/code-knowledge/extractors/index.js';
 import { SCALA_DECL_PREFIX, SCALA_WILDCARD_PREFIX } from './wiki-engine/code-knowledge/extractors/index.js';
 import { isMetadataRelation } from './wiki-engine/code-knowledge/code-extractors.js';
 import {
   loadFactsCache,
   saveFactsCache,
-  loadInterfacesCache,
   saveInterfacesCache,
   pruneFactsByFiles,
-  mergeInterfaceInventories,
 } from './wiki-engine/code-knowledge/code-incremental.js';
 import { writeIfChanged } from './utils/fs.js';
 import { createGit, redactGitCredentials, repoIdentity, resolveAnchors, type RepoAnchors } from './utils/git.js';
@@ -669,6 +667,7 @@ interface SourceRepositoryMetadata {
 /** source-manifest.json as an import writes it. */
 interface WrittenSourceManifest {
   version: number;
+  cleanCheckout: boolean;
   lastScan: string;
   project: string;
   files: Array<{ relativePath: string; sha256: string; language?: string }>;
@@ -849,6 +848,7 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
 
   let changedFiles: string[] | undefined;
   let deletedFiles: string[] = [];
+  const cleanCheckout = await isWorkingTreeClean(root);
 
   if (opts.incremental && incrementalBaselineMatches) {
     try {
@@ -858,6 +858,7 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
         project,
         maxFiles,
         sourceRepo.sourceSubdir,
+        cleanCheckout,
       );
 
       if (changes.added.length === 0 && changes.changed.length === 0 && changes.deleted.length === 0) {
@@ -991,12 +992,10 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
 
   // 增量模式：加载缓存 → 剪除 → 合并
   let facts: CodeFact[];
-  let interfaceInventory: InterfaceInventory;
 
   if (changedFiles !== undefined) {
     // 增量模式（含 changedFiles=[] 即仅删除场景）
     const oldFacts = cachedFacts ?? (await loadFactsCache(indicesDir));
-    const oldInterfaces = await loadInterfacesCache(indicesDir);
 
     // 剪除已变更/删除的旧数据
     const filesToRemove = new Set([...changedFiles, ...deletedFiles]);
@@ -1020,16 +1019,14 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
         }
       }
     }
-
-    // 合并 interfaces（按 component+type 去重，新覆盖旧）
-    const newInterfaces = files.length > 0 ? await scanInterfaces(files) : { entries: [], scannedAt: '' };
-    interfaceInventory = mergeInterfaceInventories(oldInterfaces, newInterfaces);
   } else {
     // 全量模式
     facts = newFacts;
-    interfaceInventory = await scanInterfaces(files);
   }
 
+  // Aggregate interface counts cannot subtract a changed file's previous contribution.
+  const interfaceFiles = changedFiles !== undefined ? (await collectCode({ root, maxFiles })).files : files;
+  const interfaceInventory = await scanInterfaces(interfaceFiles);
 
   // AST track (web-tree-sitter WASM): resolve precise import/call edges for
   // TS/JS/Python/Go/Swift. Runs alongside the regex heuristic track; AST facts win
@@ -1282,6 +1279,7 @@ export async function extractCodebase(opts: ExtractCodebaseOptions): Promise<boo
 
   const manifestObject: WrittenSourceManifest = {
     version: CODE_COLLECTION_VERSION,
+    cleanCheckout,
     lastScan: new Date().toISOString(),
     project,
     files: allManifestFiles,

@@ -878,7 +878,7 @@ const SHIPPED_DEFINITION = /^#\s*drivers\/([A-Za-z0-9._-]+\.yaml)(?:, shipped wi
 // Every definition teamai ships parses, and a guide block that says it shows one shows it as it is: word for word in
 // English, and as the same YAML on a page whose comments are translated.
 await check('every shipped driver definition parses, and a guide block naming it as shipped equals it', () => {
-  const shipped = new Map(fs.readdirSync(path.join(ROOT, 'drivers')).filter((file) => file.endsWith('.yaml')).map((file) => [file, fs.readFileSync(path.join(ROOT, 'drivers', file), 'utf8')]));
+  const shipped = new Map(fs.readdirSync(path.join(ROOT, 'drivers')).filter((file) => file.endsWith('.yaml')).map((file) => [file, readMarkdown(path.join(ROOT, 'drivers', file))]));
 
   const unparsed = [...shipped].flatMap(([file, source]) => {
     const parsed = parseDriverDefinition(`drivers/${file}`, source);

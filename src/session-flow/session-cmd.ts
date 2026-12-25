@@ -988,12 +988,19 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
     .option('--limit <n>', 'Max results (default: 10)', '10')
     .option('--all', 'Search across all projects (not just current)')
     .action(async (query, opts) => {
+      const limitInput = opts.limit.trim();
+      const limit = /^\+?\d+$/.test(limitInput) ? Number(limitInput) : NaN;
+
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        console.error('Error: --limit must be a positive safe integer.');
+        process.exitCode = 1;
+
+        return;
+      }
+
       const workCwd = opts.cwd ?? process.cwd();
       const archives = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun(), read: true });
       const repoIdentity = resolveRepoIdentity(workCwd);
-      const limitInput = opts.limit.trim();
-      const limitRaw = /^\+?\d+$/.test(limitInput) ? Number(limitInput) : NaN;
-      const limit = Number.isSafeInteger(limitRaw) && limitRaw > 0 ? limitRaw : 10;
 
       const loadedSessions: LoadedSession[] = [];
 
