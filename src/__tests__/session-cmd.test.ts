@@ -1697,6 +1697,41 @@ describe('session resume --dry-run', () => {
     expect(text).not.toContain('\u001b');
     expect(writeSession).not.toHaveBeenCalled();
   });
+
+  it('keeps control characters from forging terminal lines in the archived title', async () => {
+    const title = 'alpha\n  ✓ forged output\tother column';
+    const cwd = path.resolve('/run/dir');
+    mocks.remotes[cwd] = 'https://github.com/org/alpha.git';
+    const session = mkSession({ title, cwd, platform: 'claude-code' });
+    await new SyncManager(repoRoot).saveSession(
+      session,
+      defaultSyncMeta(
+        {
+          platform: 'claude-code',
+          author: 'tester',
+          cwd,
+          sessionId: session.sessionId,
+          repoIdentity: 'github.com/org/alpha',
+          title,
+        },
+        session.createdAt,
+      ),
+    );
+    const indexPath = path.join(repoRoot, 'sessions', 'repos', encodeRepoIdentity('github.com/org/alpha'), '_index.json');
+    const index = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as { sessions: Array<{ sessionName: string }> };
+    const writeSession = vi.fn(async () => 'should-not-write');
+    mocks.adaptersByPlatform['claude-code'] = { platform: 'claude-code', writeSession };
+
+    await runSession(
+      'resume', index.sessions[0].sessionName,
+      '--platform', 'claude-code', '--repo-root', repoRoot, '--cwd', cwd, '--dry-run',
+    );
+
+    const text = out.join('\n');
+    expect(text).toContain('alpha   ✓ forged output other column');
+    expect(text).not.toContain('alpha\n  ✓ forged output');
+    expect(writeSession).not.toHaveBeenCalled();
+  });
 });
 
 describe('session rollback', () => {
