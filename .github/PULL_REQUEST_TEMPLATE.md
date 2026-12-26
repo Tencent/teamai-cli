@@ -23,7 +23,7 @@ For UI changes, include clear before/after screenshots. Include a short recordin
 when motion, timing, transitions, or interaction details are needed to demonstrate
 the change. Upload evidence to GitHub and embed or link it here. Never commit PR-only assets. -->
 
-- [ ] `npx tsc --noEmit` passes
+- [ ] `npm run typecheck` passes
 - [ ] `npm run lint` passes
 - [ ] The test files that cover what I changed pass (`npx vitest run <test files>`); the full `npx vitest run` passes if the change touches `src/__tests__/helpers/`, a `vitest*.config.ts`, `package.json` or `package-lock.json`. CI runs the full suite on every push to a PR.
 - [ ] Added/updated tests for the change
