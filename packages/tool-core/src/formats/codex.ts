@@ -1037,16 +1037,6 @@ export class CodexAdapter extends AgentAdapter {
     let lastAgentMessage: string | undefined;
     let userItemEmitted = false;
 
-    // The first UserMessage item decides title and list preview. If the session has no real
-    // (all injected metadata), write a fallback note or the session has no preview and stays invisible.
-    const fallbackUserText = session.messages.some(
-      (m) =>
-        m.role === 'user' &&
-        m.content.some((b) => b.type === 'text' && isRenderableText(visibleUserText(b.text))),
-    )
-      ? null
-      : `Migrated session from ${session.platform || 'external agent'}`;
-
     // Insert position for the fallback item (after the first turn's turn_context)
     let firstTurnInsertAt = -1;
     let firstTurnId = '';
@@ -1109,7 +1099,7 @@ export class CodexAdapter extends AgentAdapter {
 
       // Write each content block of the message
       for (const block of msg.content) {
-        const rec = this.blockToResponseItem(msg.role, block, msgTs);
+        const rec = this.blockToResponseItem(msg.role, block, msgTs, turnId);
 
         if (rec) records.push(rec);
 
@@ -1118,9 +1108,7 @@ export class CodexAdapter extends AgentAdapter {
         if (block.type !== 'text') continue;
 
         if (msg.role === 'user') {
-          // Injected metadata (<user_info>/<rules>/<additional_data>/...) and attachment paths
-          // (@image:/path) are not real input; what remains becomes the title/preview text.
-          // Skip when the whole block is metadata.
+          if (msg.metadata?.isMeta || msg.metadata?.synthetic) continue;
           const userText = visibleUserText(block.text);
 
           if (!isRenderableText(userText)) continue;
@@ -1148,14 +1136,14 @@ export class CodexAdapter extends AgentAdapter {
     }
 
     // With no real user input at all, write a fallback UserMessage so the session has a title/preview.
-    if (!userItemEmitted && fallbackUserText && firstTurnInsertAt >= 0) {
+    if (!userItemEmitted && firstTurnInsertAt >= 0) {
       const fallbackRecord = buildItemCompletedRecord({
         timestamp: tsIso,
         sessionId,
         turnId: firstTurnId,
         itemId: 'item-0',
         itemType: 'UserMessage',
-        text: fallbackUserText,
+        text: `Migrated session from ${session.platform || 'external agent'}`,
       });
 
       records.splice(firstTurnInsertAt, 0, fallbackRecord);
@@ -1348,24 +1336,24 @@ export class CodexAdapter extends AgentAdapter {
     });
   }
 
-  private blockToResponseItem(role: string, block: ContentBlock, timestamp?: string): CodexWrittenLine | null {
-    const ts = timestamp ?? new Date().toISOString();
-
+  private blockToResponseItem(role: string, block: ContentBlock, ts: string, turnId: string): CodexWrittenLine | null {
     switch (block.type) {
       case 'text': {
         const contentType = role === 'user' ? 'input_text' : 'output_text';
 
+        const payload = {
+          type: 'message',
+          // Codex requires a msg_<uuid> id to replay the line on resume.
+          id: `msg_${generateUuidV7()}`,
+          role,
+          content: [{ type: contentType, text: block.text }],
+        };
+
         return {
           timestamp: ts,
           type: 'response_item',
-          payload: {
-            type: 'message',
-            // Current Codex ResponseItem::Message requires an id (msg_<uuid> form);
-            // missing it fails the line and resume replays 0 items (blank UI).
-            id: `msg_${generateUuidV7()}`,
-            role,
-            content: [{ type: contentType, text: block.text }],
-          },
+          // Match a typed prompt to its turn even if an earlier injection has identical text.
+          payload: role === 'user' ? { ...payload, internal_chat_message_metadata_passthrough: { turn_id: turnId } } : payload,
         };
       }
 
