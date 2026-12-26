@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { builtinHookDefs, builtinHookForm, applyBuiltinOverride, recognisedBuiltinHookDefs, _resetShellCache } from '../builtin-hooks.js';
 import { getAgentVersion } from '../agent-version.js';
 import { channelsOf } from '../tool-registry.js';
+import * as bundledRuntime from '../bundled-runtime.js';
 
 vi.mock('../agent-version.js', () => ({ getAgentVersion: vi.fn(async () => '') }));
 
@@ -243,8 +244,24 @@ describe('builtinHookForm', () => {
     expect(await builtinHookForm('claude', 'user')).toEqual({ unwaited, loginDeferred: false });
   });
 
-  it('keeps the member\'s own file waited on Windows past the floor, and starts no tool to read its version', async () => {
+  it('defers the Claude login shell on Windows when Git Bash is available, without starting the tool', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(bundledRuntime, 'findGitBashWindows').mockReturnValue('C:/Program Files/Git/bin/bash.exe');
+    await withFacts({ unwaitedSince: '2.1.119', loginDeferrable: true });
+    vi.mocked(getAgentVersion).mockResolvedValue('2.1.322');
+
+    const form = await builtinHookForm('claude', 'user');
+    expect(form).toEqual({ unwaited: false, loginDeferred: true });
+    const postToolUse = builtinHookDefs('claude', form).find((def) => def.event === 'PostToolUse');
+    expect(postToolUse?.command).toContain('TEAMAI_HOOK_LOGIN=deferred');
+    expect(postToolUse?.command).toContain('TEAMAI_HOOK_BASH="C:/Program Files/Git/bin/bash.exe"');
+    expect(postToolUse?.async).toBeUndefined();
+    expect(getAgentVersion).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Windows Claude form waited when Git Bash is unavailable', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(bundledRuntime, 'findGitBashWindows').mockReturnValue(null);
     await withFacts({ unwaitedSince: '2.1.119', loginDeferrable: true });
     vi.mocked(getAgentVersion).mockResolvedValue('2.1.322');
 
@@ -252,12 +269,11 @@ describe('builtinHookForm', () => {
     expect(getAgentVersion).not.toHaveBeenCalled();
   });
 
-  it('defers the login shell in the member\'s own file on POSIX only', async () => {
+  it('defers the login shell in the member\'s own file on POSIX', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     await withFacts({ loginDeferrable: true });
 
-    expect(await builtinHookForm('claude', 'user')).toEqual({ unwaited: false, loginDeferred: process.platform !== 'win32' });
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    expect(await builtinHookForm('claude', 'user')).toEqual({ unwaited: false, loginDeferred: false });
+    expect(await builtinHookForm('claude', 'user')).toEqual({ unwaited: false, loginDeferred: true });
   });
 
   it('keeps a project file a repository may commit in the waited login-shell form, whatever the facts and the version', async () => {

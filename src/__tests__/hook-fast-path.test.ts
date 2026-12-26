@@ -3,7 +3,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { argvVerdict, ATTEMPT_ENV, childPayload, FOREGROUND_PAYLOAD_KEYS, HTTP_ENDPOINT_ENVS, isHttpEnrolled, LAUNCHED_BY_ENV, promptAnswersInForeground, recordLoginEnrolment, runHookFastPath } from '../hook-fast-path.js';
+import { Readable } from 'node:stream';
+import { argvVerdict, ATTEMPT_ENV, childPayload, FOREGROUND_PAYLOAD_KEYS, HTTP_ENDPOINT_ENVS, isHttpEnrolled, LAUNCHED_BY_ENV, LOGIN_DEFERRED_BASH_ENV, LOGIN_DEFERRED_ENV, promptAnswersInForeground, recordLoginEnrolment, runHookFastPath, runLoginDeferredHook } from '../hook-fast-path.js';
 import { takePendingHint, writeContributeState } from '../contribute-check.js';
 import { takePendingPackageHint } from '../pkg/pkg-hint.js';
 import { takePendingMrHint } from '../mr-hint.js';
@@ -14,6 +15,13 @@ import { GIT_HOOK_TOOL } from '../git-hook.js';
 import { getSessionStateDir } from '../types.js';
 import { TOOL_IDS, TOOLS } from '../tools.js';
 import { INSTANCE_BASES } from '../tool-registry.js';
+
+vi.mock('../utils/wmi-detached.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../utils/wmi-detached.js')>(),
+  trySpawnDetachedViaWmi: vi.fn(),
+}));
+
+import { trySpawnDetachedViaWmi } from '../utils/wmi-detached.js';
 
 const READ = ['hook-dispatch', 'post-tool-use', '--tool', 'claude'];
 const PAYLOAD = { kind: 'payload', hook: { event: 'post-tool-use', tool: 'claude', matcher: '*' } };
@@ -116,6 +124,60 @@ describe('runHookFastPath', () => {
     const stdin = () => { throw new Error('stdin opened'); };
 
     expect(await runHookFastPath(READ, { env: {}, platform: 'win32', stdin, entry: 'unused' })).toBe('full');
+  });
+});
+
+describe('runLoginDeferredHook on Windows', () => {
+  let home: string;
+
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-login-deferred-windows-'));
+    vi.stubEnv('HOME', home);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('moves the login shell behind a WMI-escaped background pass and returns at once', async () => {
+    const shell = 'C:/Program Files/Git/bin/bash.exe';
+    const payload = JSON.stringify({ session_id: 's-1', tool_name: 'Read' });
+    vi.mocked(trySpawnDetachedViaWmi).mockResolvedValue(true);
+
+    const status = await runLoginDeferredHook(READ, {
+      env: { HOME: home, [LOGIN_DEFERRED_ENV]: 'deferred', [LOGIN_DEFERRED_BASH_ENV]: shell },
+      platform: 'win32',
+      stdin: () => Readable.from([Buffer.from(payload)]),
+    });
+
+    expect(status).toBe(0);
+    expect(trySpawnDetachedViaWmi).toHaveBeenCalledWith(
+      shell,
+      ['-lc', 'exec teamai "$@"', 'teamai', ...READ, '--bg-only'],
+      expect.objectContaining({
+        cwd: process.cwd(),
+        stdin: payload,
+        env: expect.objectContaining({ HOME: home }),
+        platform: 'win32',
+      }),
+    );
+    const options = vi.mocked(trySpawnDetachedViaWmi).mock.calls[0]?.[2];
+    expect(options?.env).not.toHaveProperty(LOGIN_DEFERRED_ENV);
+    expect(options?.env).not.toHaveProperty(LOGIN_DEFERRED_BASH_ENV);
+    expect(fs.readFileSync(path.join(home, '.teamai', 'debug.log'), 'utf8')).toContain('[hook-dispatch] post-tool-use/claude fast path');
+  });
+
+  it('does not open stdin for a Windows command the fast path cannot take', async () => {
+    const stdin = () => { throw new Error('stdin opened'); };
+    vi.mocked(trySpawnDetachedViaWmi).mockResolvedValue(true);
+
+    await expect(runLoginDeferredHook(
+      ['hook-dispatch', 'session-start', '--tool', 'claude'],
+      { env: { HOME: home, [LOGIN_DEFERRED_ENV]: 'deferred', [LOGIN_DEFERRED_BASH_ENV]: 'C:/Git/bin/bash.exe' }, platform: 'win32', stdin },
+    )).resolves.toBe(127);
+    expect(trySpawnDetachedViaWmi).not.toHaveBeenCalled();
   });
 });
 

@@ -8,7 +8,7 @@ import { isCodexTool } from './utils/tool-names.js';
 import type { HookDef } from './types.js';
 import { type HookAdapterId, type HooksChannels } from '@teamai/tool-core/definition';
 import { baseToolOf, channelsOf, hookFormatOf } from './tool-registry.js';
-import { LOGIN_DEFERRED_ENV } from './hook-fast-path.js';
+import { LOGIN_DEFERRED_BASH_ENV, LOGIN_DEFERRED_ENV } from './hook-fast-path.js';
 import { getUserHome } from '@teamai/shared/home';
 import { log } from '@teamai/shared/log';
 import { bundledShellFor, findGitBashWindows, resetBundledRuntimeCache, resolveCodebuddyNode, resolveWorkbuddyNode } from './bundled-runtime.js';
@@ -307,8 +307,10 @@ export function getDispatchCommand(event: string, tool: string, matcher?: string
 function getLoginDeferredDispatchCommand(event: string, tool: string): string {
   const wrapper = `"$HOME/${TEAMAI_BIN_DIR}/${WRAPPER_NAME}"`;
   const today = getDispatchCommand(event, tool).replace(/ \|\| true$/, '');
+  const gitBash = process.platform === 'win32' ? findGitBashWindows() : null;
+  const windowsShell = gitBash ? ` ${LOGIN_DEFERRED_BASH_ENV}="${gitBash.split(path.sep).join('/')}"` : '';
 
-  return `if [ -x ${wrapper} ]; then ${LOGIN_DEFERRED_ENV}=deferred ${wrapper} hook-dispatch ${event} --tool ${tool} 2>/dev/null; else ${today}; fi || true`;
+  return `if [ -x ${wrapper} ]; then ${LOGIN_DEFERRED_ENV}=deferred${windowsShell} ${wrapper} hook-dispatch ${event} --tool ${tool} 2>/dev/null; else ${today}; fi || true`;
 }
 
 /**
@@ -560,18 +562,25 @@ export const BUILTIN_HOOK_FORMS: readonly BuiltinHookForm[] = [false, true]
  * The form of `tool`'s built-ins in its hook file at `destination`: the member's own (`user`), or a project file a
  * repository may commit (`project`), which members with other tool versions and homes share, so it keeps the waited
  * login-shell form. `unwaited` needs the version `unwaitedVersionOf` names at or above the tool's `unwaitedSince`: a
- * version that cannot be read keeps the hook waited. Windows uses commandWindows, so Codex can run PostToolUse
- * asynchronously there too, but the POSIX login shell optimization does not apply.
+ * version that cannot be read keeps the hook waited. `loginDeferred` needs the tool's `loginDeferrable`. On Windows,
+ * Claude Code's own file can defer the login shell through the POSIX shim when Git Bash is available; Codex can keep
+ * its version-gated unwaited PostToolUse form, and no tool is started to read a version here.
  */
 export async function builtinHookForm(tool: string, destination: 'user' | 'project'): Promise<BuiltinHookForm> {
   if (destination === 'project') return WAITED_LOGIN_FORM;
-  const { unwaitedSince, unwaitedVersionOf, loginDeferrable } = channelsOf(tool).hooks;
-  const windows = process.platform === 'win32';
 
-  if (windows && unwaitedVersionOf !== 'codex-builds') return WAITED_LOGIN_FORM;
-  const loginDeferred = !windows && loginDeferrable === true;
+  const windows = process.platform === 'win32';
+  const base = baseToolOf(tool);
+  const windowsClaude = windows && base === 'claude' && findGitBashWindows() !== null;
+  const { unwaitedSince, unwaitedVersionOf, loginDeferrable } = channelsOf(tool).hooks;
+
+  if (windows && !windowsClaude && unwaitedVersionOf !== 'codex-builds') return WAITED_LOGIN_FORM;
+  const loginDeferred = loginDeferrable === true && (!windows || windowsClaude);
+
+  if (windowsClaude) return { unwaited: false, loginDeferred };
 
   if (unwaitedSince === undefined) return { unwaited: false, loginDeferred };
+
   const version = await unwaitedFloorVersion(tool, unwaitedVersionOf);
 
   return { unwaited: version !== null && semver.gte(version, unwaitedSince), loginDeferred };

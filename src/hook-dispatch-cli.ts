@@ -21,11 +21,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { resolveCliEntry } from './builtin-hooks.js';
-import { captureTail } from '@teamai/shared/exec';
 import { createDispatcher, HookStdinSchema, stdinString, type Dispatcher, type HookStdin } from './hook-dispatch.js';
 import { buildHandlerRegistry, filterHandlersForConfig } from './hook-handlers.js';
 import { resolveHookCwd } from './utils/hook-cwd.js';
-import { windowsPowerShell } from './utils/powershell.js';
 import { log, setSilent, setStderrOnly } from '@teamai/shared/log';
 import { clearGitHookRepositoryEnv, GIT_HOOK_TOOL } from './git-hook.js';
 import { deriveDispatchSessionId } from './utils/session-id.js';
@@ -37,8 +35,11 @@ import { channelsOf, toolOf } from './tool-registry.js';
 import { readStdin, takeHandedOffHookStdin } from './utils/hook-stdin.js';
 import { isSelfMode } from './types.js';
 import { findGitBashWindows } from './bundled-runtime.js';
+import { PAYLOAD_FILE_PREFIX, trySpawnDetachedViaWmi } from './utils/wmi-detached.js';
 
 export { claudeHookRunsInAnotherHost };
+
+export { trySpawnDetachedViaWmi } from './utils/wmi-detached.js';
 
 /**
  * Start the detached child that re-runs this same dispatch for background-only
@@ -59,7 +60,13 @@ async function spawnBackground(
     args.push('--matcher', matcher);
   }
 
-  if (await trySpawnDetachedViaWmi(process.execPath, args, { cwd, stdin: raw })) return;
+  if (await trySpawnDetachedViaWmi(process.execPath, args, {
+    cwd,
+    stdin: raw,
+    onUnavailable: (detail, workingDir) => {
+      log.debug(`hook-dispatch: WMI escape unavailable (${detail}) with cwd=${workingDir} - falling back to the plain detached spawn`);
+    },
+  })) return;
   await spawnPlainDetached(process.execPath, args, raw, cwd);
 }
 
@@ -157,155 +164,8 @@ export function salvageStdinFields(raw: string): Partial<Record<SalvageableStdin
   return salvaged;
 }
 
-/** Name a hook payload handed over as a temp file, so a sweep can tell it apart. */
-const PAYLOAD_FILE_PREFIX = 'teamai-hook-';
-
 /** Past this age a payload file has no live reader; well beyond any hook run. */
 const STALE_PAYLOAD_AGE_MS = 10 * 60 * 1000;
-
-/**
- * Create a detached child through the WMI service instead of CreateProcess.
- *
- * Windows hosts (WorkBuddy/CodeBuddy) run hook commands inside a job object and
- * terminate that job the moment the hook's direct child exits, so a child of
- * ours — even a `detached: true` one, which only gets DETACHED_PROCESS and
- * CREATE_NEW_PROCESS_GROUP — dies with the hook. Leaving a job requires
- * CREATE_BREAKAWAY_FROM_JOB, which node never passes; a process created by the
- * WMI service is outside our job by construction. Costs ~0.3s (PowerShell
- * startup + the provider round trip), overlapped with the foreground pass.
- *
- * Two details this depends on:
- *   - Win32_ProcessStartup.ShowWindow = 0 hides the new console AT CREATION.
- *     `-WindowStyle Hidden` only hides it once PowerShell has started (the
- *     window still flashes), and the provider rejects CREATE_NO_WINDOW with
- *     ReturnValue 21.
- *   - the creating PowerShell runs with `windowsHide` (CREATE_NO_WINDOW), so not
- *     even it flashes.
- *
- * WMI has no STDIN pipe, so `stdin` travels as a temp file named on the command
- * line (`--stdin-file`); the child removes it as soon as it reads it, and on any
- * other exit.
- *
- * @returns true when the child was created; false when WMI refused or failed —
- *   the caller then falls back to the plain detached spawn.
- */
-export async function trySpawnDetachedViaWmi(
-  command: string,
-  args: string[],
-  options: { cwd?: string; stdin?: string; platform?: NodeJS.Platform } = {},
-): Promise<boolean> {
-  // The platform is injectable for the same reason resolveCliPath's is: CI runs
-  // ubuntu and macos only, so a hardcoded check would leave this entire path —
-  // quoting, script assembly, refusal handling — untested everywhere.
-  const { cwd, stdin, platform = process.platform } = options;
-
-  if (platform !== 'win32') return false;
-  // No STDIN (a caller that only needs the escape, not a payload hand-off).
-  let payloadFile: string | undefined;
-
-  if (stdin !== undefined) {
-    payloadFile = path.join(os.tmpdir(), `${PAYLOAD_FILE_PREFIX}${process.pid}-${Date.now()}.json`);
-
-    try {
-      fs.writeFileSync(payloadFile, stdin, 'utf8');
-    } catch {
-      return false;
-    }
-
-    args = [...args, '--stdin-file', payloadFile];
-  }
-
-  // ShowWindow alone still hands the console to Windows Terminal. Give the
-  // escaped child a headless console that its descendants can share instead.
-  const conhost = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'conhost.exe');
-  const commandLine = [conhost, '--headless', command, ...args].map(quoteWindowsArg).join(' ');
-  // The provider rejects an empty CurrentDirectory with ReturnValue 21, and a
-  // hook payload need not carry one (a session-start event often has no cwd).
-  // Falls back to the temp dir, which always exists — the child re-resolves its
-  // own working directory from the same payload anyway.
-  const workingDir = cwd && fs.existsSync(cwd) ? cwd : os.tmpdir();
-  const dirArg = psLiteral(workingDir);
-
-  // Two spellings of the same provider call. The type accelerator is the fast
-  // one (~0.3s); the cmdlet form is the fallback for hosts whose PowerShell
-  // policy or language mode rejects the accelerator itself.
-  //
-  // Both spellings need the same two facts: ShowWindow is uint16 on the class
-  // (an int is accepted without complaint but never reaches the provider as a
-  // value it acts on — the created console window comes back), and a provider
-  // refusal exits 3 so the retry rule can tell it from a script that failed.
-  const refusal = 'if ($r.ReturnValue -ne 0) { Write-Output ("ReturnValue=" + $r.ReturnValue); exit 3 }';
-  const commandArg = psLiteral(commandLine);
-
-  const attempt = (startup: string, create: string) =>
-    [startup, '$s.ShowWindow = [uint16]0', create, refusal].join('; ');
-
-  const attempts = [
-    attempt(
-      "$s = ([wmiclass]'Win32_ProcessStartup').CreateInstance()",
-      `$r = ([wmiclass]'Win32_Process').Create(${commandArg}, ${dirArg}, $s)`,
-    ),
-    attempt(
-      '$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }',
-      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${commandArg}; CurrentDirectory = ${dirArg}; ProcessStartupInformation = $s }`,
-    ),
-  ];
-
-  let lastDetail = 'no attempt made';
-
-  for (const script of attempts) {
-    const { code, tail } = await runPowerShell(script);
-
-    if (code === 0) return true;
-    lastDetail = `exit ${code}${tail ? `: ${tail}` : ''}`;
-
-    // Exit 3 is the provider refusing the call: the other spelling would be
-    // refused the same way. Any other failure is the script's own — exactly
-    // what the second spelling exists to work around.
-    if (code === 3) break;
-  }
-
-  if (payloadFile) fs.rmSync(payloadFile, { force: true });
-  // Loud on purpose: a silent fallback here is exactly how the bug this path
-  // exists for looked in the field (work never ran, nothing was logged).
-  log.debug(`hook-dispatch: WMI escape unavailable (${lastDetail}) with cwd=${workingDir} - falling back to the plain detached spawn`);
-
-  return false;
-}
-
-/** Run one PowerShell attempt; `code` is its exit status, `tail` its last output. */
-async function runPowerShell(script: string): Promise<{ code: number | null; tail: string }> {
-  // NOT detached: measured, a detached helper gets a 0 ReturnValue from the
-  // provider while the process it claims to have created never runs at all.
-  // `windowsHide` (CREATE_NO_WINDOW) is what keeps this helper invisible.
-  const ps = spawn(
-    windowsPowerShell(),
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
-    { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-
-  const readTail = captureTail(ps, TAIL_CHARS);
-
-  return new Promise((resolve) => {
-    ps.on('error', (e) => resolve({ code: null, tail: e.message }));
-    // 'close', not 'exit': the last output chunks can arrive after the process
-    // is gone, and this tail is what the log line reports.
-    ps.on('close', (code) => resolve({ code, tail: readTail() }));
-  });
-}
-
-/** Output kept from a failed attempt, for its log line. */
-const TAIL_CHARS = 200;
-
-/** Encode a value as a PowerShell single-quoted literal. */
-function psLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-/** Quote one CreateProcess argument, leaving plain paths and flags untouched. */
-function quoteWindowsArg(arg: string): string {
-  return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg;
-}
 
 /**
  * Read the STDIN payload a parent could not pipe, and remove it. The Windows/WMI

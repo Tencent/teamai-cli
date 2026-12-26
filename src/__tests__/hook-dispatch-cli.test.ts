@@ -889,4 +889,59 @@ describe('trySpawnDetachedViaWmi', () => {
 
     expect(mockSpawn).toHaveBeenCalledTimes(2); // both attempts tried
   });
+
+  it('restores the hook environment through a WMI bootstrap without putting values on the command line', async () => {
+    const secret = 'value with spaces & symbols';
+
+    await expect(trySpawnDetachedViaWmi(
+      'C:\\Program Files\\Git\\bin\\bash.exe',
+      ['-lc', 'exec teamai "$@"', 'teamai', 'hook-dispatch', 'post-tool-use', '--tool', 'claude', '--bg-only'],
+      {
+        platform: 'win32',
+        stdin: '{"session_id":"abc"}',
+        env: { HOME: 'C:\\Users\\member', TEAMAI_SECRET: secret },
+      },
+    )).resolves.toBe(true);
+
+    const script = (mockSpawn.mock.calls[0][1] as string[]).at(-1)!;
+    expect(script).not.toContain(secret);
+
+    // The mocked WMI call still writes files in the test host's temp directory.
+    const launcherName = /teamai-hook-bootstrap-\d+-\d+\.cjs/.exec(script)?.[0];
+    expect(launcherName).toBeTruthy();
+    const launcherFile = path.join(os.tmpdir(), launcherName!);
+    expect(script).toContain(launcherFile);
+    createdPayloads.push(launcherFile);
+
+    const launcher = fs.readFileSync(launcherFile, 'utf8');
+    const dataLiteral = /const dataFile = (".*?");/.exec(launcher)?.[1];
+    expect(dataLiteral).toBeTruthy();
+    const dataFile = JSON.parse(dataLiteral!) as string;
+    createdPayloads.push(dataFile);
+
+    const data = JSON.parse(fs.readFileSync(dataFile!, 'utf8')) as {
+      command: string;
+      args: string[];
+      env: Record<string, string>;
+      cwd: string;
+    };
+    expect(data.command).toBe('C:\\Program Files\\Git\\bin\\bash.exe');
+    expect(data.env).toEqual({ HOME: 'C:\\Users\\member', TEAMAI_SECRET: secret });
+    expect(data.cwd).toBe(os.tmpdir());
+    expect(data.args).toEqual([
+      '-lc',
+      'exec teamai "$@"',
+      'teamai',
+      'hook-dispatch',
+      'post-tool-use',
+      '--tool',
+      'claude',
+      '--bg-only',
+      '--stdin-file',
+      expect.any(String),
+    ]);
+    const payload = data.args.at(-1)!;
+    createdPayloads.push(payload);
+    expect(fs.readFileSync(payload, 'utf8')).toBe('{"session_id":"abc"}');
+  });
 });
