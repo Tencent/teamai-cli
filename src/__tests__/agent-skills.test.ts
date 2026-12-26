@@ -381,12 +381,13 @@ describe('scanAgentSkills', () => {
     const storage = path.join(fx.tmpDir, 'source-storage');
     await makeSkill(storage, 'child', 'symlinked source');
     await fse.ensureDir(claudeDir);
-    await fse.ensureSymlink(storage, path.join(claudeDir, 'group'), 'dir');
+    await fse.ensureSymlink(storage, path.join(claudeDir, 'group'), process.platform === 'win32' ? 'junction' : 'dir');
+    const installed = path.join('.claude', 'skills', 'group', 'child');
     await fse.outputJson(getSourceManifestPath('partner', fx.localConfig), {
       lastPull: '2026-01-01T00:00:00Z', destinationRoot: fx.homeDir,
       installedSkills: ['group/child'],
-      installedPaths: { 'group/child': ['.claude/skills/group/child'] },
-      installedPhysicalPaths: { '.claude/skills/group/child': path.join(storage, 'child') },
+      installedPaths: { 'group/child': [installed] },
+      installedPhysicalPaths: { [installed]: path.join(storage, 'child') },
     });
     const views = await scanInstalledAgents(fx.localConfig, fx.teamConfig);
     expect(views.find((view) => view.agent.id === 'claude')?.skills).toEqual([
