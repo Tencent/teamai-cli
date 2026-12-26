@@ -289,7 +289,8 @@ export async function importCmd(opts: ImportOptions): Promise<void> {
       });
     } else {
       // 默认：未指定来源，提示用户
-      log.info('Please specify import source: --dir <path>, --from-repo <url>, --from-repo-list <yaml>, --from-org <org>, --from-mr <url>, --from-tools, or --from-iwiki <id>');
+      log.info('Please specify import source: --dir <path>, --from-repo <url>, --from-repo-list <yaml>, --from-org <org>, --from-mr <url>, --from-tools (or --from-claude), or --from-iwiki <id>');
+      process.exitCode = 1;
 
       return;
     }
