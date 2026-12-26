@@ -609,6 +609,11 @@ export async function judgeCopy(previous: DeliveredHashes | undefined, item: Res
   if (target.origin?.shipped !== undefined && await fileHash(target.dest) === contentHash(target.origin.shipped)) return { kind: 'write' };
   const verdict = classifyCopy(await withDisk(previous, await nextHashes(previous, item, target)));
 
+  // A recorded agent copy whose edit the team already holds, in other bytes than pull writes (#2538).
+  if (verdict.kind === 'keep' && target.holdsTeamVersion !== undefined && await holdsTeamVersion(target.dest, target.holdsTeamVersion)) {
+    return { kind: 'write' };
+  }
+
   // A recorded skill the member added a file to, at a path the team now delivers too, is kept
   // whole like an edited one: writing would replace the member's file (#993).
   if (verdict.kind === 'write' && recordedUnder(previous, target.dest).length > 0 && await overwritesMembersFile(previous, item, target)) {
@@ -616,6 +621,15 @@ export async function judgeCopy(previous: DeliveredHashes | undefined, item: Res
   }
 
   return verdict;
+}
+
+/** Whether the file at `dest` holds the team version, as `holds` judges it; never a file that cannot be read. */
+async function holdsTeamVersion(dest: string, holds: (copy: string) => boolean): Promise<boolean> {
+  try {
+    return holds((await readRegularFile(dest)).toString('utf-8'));
+  } catch {
+    return false;
+  }
 }
 
 /**
