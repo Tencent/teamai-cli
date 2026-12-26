@@ -331,16 +331,24 @@ export class ZCodeAdapter extends AgentAdapter {
       const filePath = this.file(sessionId);
 
       if (!sessionId || !fs.existsSync(filePath) || (wanted && resolveRealCwd(row.directory) !== wanted)) return [];
-      const parsed = parseZCodeFile(filePath);
       const createdAt = isoMillis(row.time_created);
       const updatedAt = isoMillis(row.time_updated);
 
-      if (!parsed || !createdAt || !updatedAt) return [];
+      if (!createdAt || !updatedAt) return [];
+      let parsed: ParsedZCode | undefined;
+      let sizeBytes: number | undefined;
+
+      try {
+        parsed = parseZCodeFile(filePath);
+        sizeBytes = fs.statSync(filePath).size;
+      } catch {
+        // Keep the reference so a later read can report why this rollout is unreadable.
+      }
 
       return [{
-        sessionId, title: row.title || titleOf(parsed.messages, sessionId), cwd: row.directory,
-        platform: 'zcode', createdAt, updatedAt, messageCount: parsed.messages.length,
-        filePath, sizeBytes: fs.statSync(filePath).size,
+        sessionId, title: row.title || titleOf(parsed?.messages ?? [], sessionId), cwd: row.directory,
+        platform: 'zcode', createdAt, updatedAt, messageCount: parsed?.messages.length,
+        filePath, sizeBytes,
       }];
     });
   }
@@ -348,12 +356,14 @@ export class ZCodeAdapter extends AgentAdapter {
   async readSession(ref: SessionReadRef): Promise<Session> {
     const [row] = await this.sessions(ref.sessionId, true);
     const filePath = ref.filePath ?? this.file(ref.sessionId);
-    const parsed = parseZCodeFile(filePath);
 
-    if (!row || parsed?.sessionId !== ref.sessionId ||
-      (ref.projectPath && resolveRealCwd(row.directory) !== resolveRealCwd(ref.projectPath))) {
+    if (!row || (ref.projectPath && resolveRealCwd(row.directory) !== resolveRealCwd(ref.projectPath))) {
       throw new Error(`No ZCode session ${ref.sessionId}${ref.projectPath ? ` in ${ref.projectPath}` : ''}.`);
     }
+
+    const parsed = parseZCodeFile(filePath);
+
+    if (parsed?.sessionId !== ref.sessionId) throw new Error(`No readable records for ZCode session ${ref.sessionId} in ${filePath}.`);
 
     const createdAt = isoMillis(row.time_created);
     const updatedAt = isoMillis(row.time_updated);
