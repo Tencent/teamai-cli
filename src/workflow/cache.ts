@@ -1177,8 +1177,36 @@ function checkReferences(
     return version === 'kept' ? kept.get(workflow)?.definition ?? null : null;
   };
 
-  // A name no team version is chosen for runs teamai's default of that name, as `loadCachedWorkflow` resolves it.
-  const runs = (workflow: string): WorkflowDefinition | null => own(workflow) ?? shipped.get(workflow)?.definition ?? null;
+  // The chosen workflow each alias points at, recomputed as versions fall back: a name always wins over an
+  // alias, a unique alias runs that workflow, and a duplicated alias runs neither (`loadCachedWorkflow`).
+  let aliases = new Map<string, WorkflowDefinition>();
+
+  const indexAliases = (): void => {
+    aliases = new Map();
+
+    for (const stem of chosen.keys()) {
+      const definition = own(stem);
+
+      if (definition?.alias !== undefined && !aliases.has(definition.alias)) aliases.set(definition.alias, definition);
+    }
+  };
+
+  const runs = (workflow: string): WorkflowDefinition | null => {
+    const named = own(workflow);
+
+    if (named) return named;
+
+    const providers = [...chosen.keys()].filter((stem) => own(stem)?.alias === workflow);
+
+    if (providers.length > 1) return null;
+
+    const aliased = aliases.get(workflow);
+
+    if (aliased !== undefined) return aliased;
+
+    // A name no team version is chosen for runs teamai's default of that name, as `loadCachedWorkflow` resolves it.
+    return shipped.get(workflow)?.definition ?? null;
+  };
 
   // Every workflow a file runs at its version, directly or not; the file itself when it runs in a cycle.
   const reach = (stem: string): Set<string> => {
@@ -1186,9 +1214,13 @@ function checkReferences(
 
     const visit = (definition: WorkflowDefinition | null): void => {
       for (const { workflow } of definition ? workflowsRunBy(definition) : []) {
-        if (found.has(workflow)) continue;
-        found.add(workflow);
-        visit(runs(workflow));
+        const target = runs(workflow);
+        // Mark the workflow the reference actually runs, so an alias and the name it points at are one node.
+        const name = target?.name ?? workflow;
+
+        if (found.has(name)) continue;
+        found.add(name);
+        visit(target);
       }
     };
 
@@ -1208,7 +1240,8 @@ function checkReferences(
       const definition = runs(workflow);
 
       for (const { workflow: next } of definition ? workflowsRunBy(definition) : []) {
-        const cycle = walk(next, [...through, workflow]);
+        const target = runs(next);
+        const cycle = walk(target?.name ?? next, [...through, workflow]);
 
         if (cycle) return cycle;
       }
@@ -1223,7 +1256,7 @@ function checkReferences(
     const files: WorkflowFiles = { runnable: runs, cycle: (workflow) => cycleBack(workflow, stem) };
 
     if (roles) files.roles = roles;
-    files.isRunByName = [...chosen.keys()].some((other) => other !== stem && workflowsRunBy(runs(other) ?? { steps: [] }).some(({ workflow }) => workflow === stem));
+    files.isRunByName = [...chosen.keys()].some((other) => other !== stem && workflowsRunBy(runs(other) ?? { steps: [] }).some(({ workflow }) => (runs(workflow)?.name ?? workflow) === stem));
     const parsed = parseWorkflow(version.relativePath, version.content, files);
     const diagnostics = parsed.ok ? [] : parsed.diagnostics;
 
@@ -1270,6 +1303,8 @@ function checkReferences(
   };
 
   for (;;) {
+    indexAliases();
+
     const failing = [...chosen.keys()].flatMap((stem) => {
       const problems = problemsAt(stem);
 

@@ -441,12 +441,29 @@ function addModelProtocol(groups: ModelGroup[], models: string[], protocol: Mode
     // Before its old group only if it led that group; otherwise after it.
     const position = !source ? updated.length : source.models[0] === model ? sourceIndex : sourceIndex + 1;
 
+    const ledSource = source !== undefined && source.models[0] === model;
+    const keepsModels = source === undefined || source.models.some((item) => item !== model);
+
     if (source) source.models = source.models.filter((item) => item !== model);
     let target = updated.find((group) => sameProtocols(group.protocols, protocols));
 
     if (!target) {
       target = { protocols, models: [] };
       updated.splice(position, 0, target);
+    } else if (ledSource && keepsModels) {
+      // The old group's lead moved out but the group lives on, so the group it joins takes the place the old
+      // one left, and the model leads it there: otherwise the model the old group now starts with becomes the
+      // catalog's default, and adding a protocol was not meant to change it (#2153).
+      const at = updated.indexOf(target);
+
+      if (at !== sourceIndex) {
+        updated.splice(at, 1);
+        updated.splice(Math.min(sourceIndex, updated.length), 0, target);
+      }
+
+      target.models.unshift(model);
+
+      continue;
     }
 
     target.models.push(model);
