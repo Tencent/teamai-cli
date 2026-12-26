@@ -667,7 +667,11 @@ function enterFinalizing(run: RunState, { outcome, end, failure }: WorkflowResul
   run.finalizing = { ...ending, since: now, until };
   // A run a retry reopened ran them before; they run again, and what those ran stays in the archive.
   archiveSteps(run, new Set(steps.map((step) => step.id)));
-  run.steps = [...run.steps, ...steps.map((step): StepState => ({ id: step.id, status: 'pending' }))];
+  run.steps = [...run.steps, ...steps.map(({ id }): StepState => {
+    const pass = firstPass(run, id);
+
+    return { id, status: 'pending', ...(pass > 1 && { pass }) };
+  })];
 
   return true;
 }
