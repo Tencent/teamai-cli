@@ -457,14 +457,14 @@ function codexStdout(stdout: string): ToolReport | null {
 }
 
 /**
- * The error event `opencode run --format json` prints, on stdout: `error` is a kind and a message in 2.x
- * (`{"type":"provider.rate-limit","message":…}`), and a name with `data.message` in 1.x.
+ * An error from `opencode run --format json` carries `error.data.message` in 1.x and `error.message` in 2.x.
+ * Some 2.x versions also give the kind in `error.type`, such as `provider.rate-limit`.
  */
-const OpenCodeError = z.object({
+export const OpenCodeError = z.object({
   type: z.literal('error'),
   error: z.union([
     z.string().transform((message) => ({ message, kind: undefined })),
-    z.object({ type: z.string(), message: z.string() }).transform(({ type, message }) => ({ message, kind: type })),
+    z.object({ type: Label, message: z.string() }).transform(({ type, message }) => ({ message, kind: type })),
     z.object({ data: z.object({ message: z.string() }) }).transform(({ data }) => ({ message: data.message, kind: undefined })),
   ]),
 });

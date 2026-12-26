@@ -234,24 +234,20 @@ describe('readTokenUsage — session totals', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('retries CodeBuddy index.json until usage is flushed after Stop', async () => {
-    // CodeBuddy writes requests[].usage a moment AFTER firing the Stop hook, so the
-    // first read sees zero usage. The scanner must retry until usage appears —
-    // otherwise single-turn sessions would record 0 tokens permanently.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-cb-race-'));
-    const p = path.join(dir, 'index.json');
+  it.each([false, true])('waits for the latest CodeBuddy request after Stop (earlier usage: %s)', async (resumed) => {
+    const p = path.join(tmpDir, 'index.json');
     const messages = [{ id: 'a', role: 'user' }];
-    // Initial snapshot: message present, usage not yet flushed (all zero).
-    fs.writeFileSync(p, JSON.stringify({ messages, requests: [{ usage: { inputTokens: 0, outputTokens: 0 } }] }));
-    // Flush real usage shortly after the scan starts (mimics CodeBuddy's late write).
-    const timer = setTimeout(() => {
-      fs.writeFileSync(p, JSON.stringify({ messages, requests: [{ usage: { inputTokens: 1200, outputTokens: 88 } }] }));
-    }, 300);
+    const earlier = resumed ? [{ usage: { inputTokens: 100, outputTokens: 12 } }] : [];
+    const write = (inputTokens: number, outputTokens: number) => {
+      fs.writeFileSync(p, JSON.stringify({ messages, requests: [...earlier, { usage: { inputTokens, outputTokens } }] }));
+    };
+
+    write(0, 0);
+    const timer = setTimeout(() => write(1200, 88), 300);
 
     const { tokens } = await readTokenUsage('codebuddy', { transcriptPath: p, sessionId: 's' });
     clearTimeout(timer);
-    expect(tokens).toEqual({ input: 1200, output: 88, cacheRead: 0, cacheCreation: 0 });
-    fs.rmSync(dir, { recursive: true, force: true });
+    expect(tokens).toEqual({ input: resumed ? 1300 : 1200, output: resumed ? 100 : 88, cacheRead: 0, cacheCreation: 0 });
   });
 
   it('falls back to requestId for dedup when message.id is missing', async () => {

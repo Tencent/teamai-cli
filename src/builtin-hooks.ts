@@ -563,25 +563,21 @@ export const BUILTIN_HOOK_FORMS: readonly BuiltinHookForm[] = [false, true]
  * repository may commit (`project`), which members with other tool versions and homes share, so it keeps the waited
  * login-shell form. `unwaited` needs the version `unwaitedVersionOf` names at or above the tool's `unwaitedSince`: a
  * version that cannot be read keeps the hook waited. `loginDeferred` needs the tool's `loginDeferrable`. On Windows,
- * Claude Code's own file can defer the login shell through the POSIX shim when Git Bash is available; its unwaited
- * form remains version-gated elsewhere, and no tool is started to read that version here.
+ * Claude Code's own file can defer the login shell through the POSIX shim when Git Bash is available; Codex can keep
+ * its version-gated unwaited PostToolUse form, and no tool is started to read a version here.
  */
 export async function builtinHookForm(tool: string, destination: 'user' | 'project'): Promise<BuiltinHookForm> {
   if (destination === 'project') return WAITED_LOGIN_FORM;
 
   const windows = process.platform === 'win32';
   const base = baseToolOf(tool);
-
-  const windowsClaude = windows
-    && base === 'claude'
-    && findGitBashWindows() !== null;
-
-  if (windows && !windowsClaude) return WAITED_LOGIN_FORM;
-
+  const windowsClaude = windows && base === 'claude' && findGitBashWindows() !== null;
   const { unwaitedSince, unwaitedVersionOf, loginDeferrable } = channelsOf(tool).hooks;
-  const loginDeferred = loginDeferrable === true;
 
-  if (windows) return { unwaited: false, loginDeferred };
+  if (windows && !windowsClaude && unwaitedVersionOf !== 'codex-builds') return WAITED_LOGIN_FORM;
+  const loginDeferred = loginDeferrable === true && (!windows || windowsClaude);
+
+  if (windowsClaude) return { unwaited: false, loginDeferred };
 
   if (unwaitedSince === undefined) return { unwaited: false, loginDeferred };
 
