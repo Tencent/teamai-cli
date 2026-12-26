@@ -519,9 +519,11 @@ describe('the fleet', () => {
 
   it('runs a step on a member while the owner runs what needs nothing of it, and collects it once the owner comes back', async () => {
     let alicePid = 0;
+    const before = new Set(offeredRuns());
+    const fresh = (): string | undefined => offeredRuns().find((name) => !before.has(name));
     const started = teamai('alice', ['workflow', 'start', 'split', '--driver', 'build-fleet'], (pid) => { alicePid = pid; });
-    await waitOn(() => offeredRuns().length > 0, 60_000, () => alicePid, started);
-    const [run = ''] = offeredRuns();
+    await waitOn(() => fresh() !== undefined, 60_000, () => alicePid, started);
+    const run = fresh() ?? '';
     // `here` needs nothing of `remote`, so it ran on Alice's tools, a prompt step in her teamai, while the offer waited for a member.
     await waitOn(() => runStateOf('alice', run).steps.find((step) => step.id === 'here')?.status === 'succeeded', 60_000, () => alicePid, started);
     expect(fs.readFileSync(launchesOf('alice'), 'utf8').trim().split('\n')).toHaveLength(1);

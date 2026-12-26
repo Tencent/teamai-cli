@@ -539,7 +539,9 @@ describe.skipIf(process.platform === 'win32')('doctor, pull --dry-run and backgr
       expect(status(m, app)).toEqual([]);
       expect(pulled.output.split(unreadable)).toHaveLength(2);
 
-      expect(m.teamai(['pull', '--dry-run'], app)).toContain(`[dry-run] ${unreadable}`);
+      const preview = m.run(process.execPath, [CLI, 'pull', '--dry-run'], app);
+      expect(preview.code).toBe(1);
+      expect(preview.output).toContain(`[dry-run] ${unreadable}`);
       expect(read(exclude)).toBe(listed);
 
       const doctor = m.teamai(['doctor'], app);

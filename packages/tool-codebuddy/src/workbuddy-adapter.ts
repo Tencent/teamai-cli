@@ -25,9 +25,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AgentAdapter, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
 import { z } from 'zod';
-import type { Session, SessionMetadata, Message, ContentBlock, ThinkingBlock, ToolArguments, ToolCallBlock, ToolResultBlock } from '@teamai/tool-core/sessions/ir';
+import type { Session, SessionMetadata, Message, ContentBlock, ThinkingBlock, ToolArguments, ToolCallBlock } from '@teamai/tool-core/sessions/ir';
 import { imagePlaceholderText, MessageMetadataSchema, toolArgumentsFrom } from '@teamai/tool-core/sessions/ir';
-import { CbContentItemSchema, cbRecords, type CbFunctionCallProviderData, type CbRecord, type CbWrittenLine } from './codebuddy-adapter.js';
+import { CbContentItemSchema, cbRecords, cbToolResult, type CbFunctionCallProviderData, type CbRecord, type CbWrittenLine } from './codebuddy-adapter.js';
 import {
   encodeCwdCodeBuddy,
   decodeCwdGeneric,
@@ -453,12 +453,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
           messages.push({ role: 'assistant', content: [block] });
         }
       } else if (rtype === 'function_call_result') {
-        const callId = String(rec.callId ?? '');
-        const contentStr = rec.output?.text ?? '';
-
-        const status = String(rec.status ?? 'completed');
-        const isError = status === 'failed' || status === 'error';
-        const block: ToolResultBlock = { type: 'tool_result', callId, content: contentStr, isError };
+        const block = cbToolResult(rec);
 
         if (messages.length > 0 && messages[messages.length - 1].role === 'user') {
           messages[messages.length - 1].content.push(block);

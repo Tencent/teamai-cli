@@ -62,7 +62,8 @@ export default defineRule({
 
         if (callee.property.type !== 'Identifier' || !['mock', 'doMock'].includes(callee.property.name)) return;
 
-        const specifier = stringLiteralValue(node.arguments[0]);
+        const argument = node.arguments[0];
+        const specifier = stringLiteralValue(argument?.type === 'ImportExpression' ? argument.source : argument);
 
         if (specifier === undefined || !specifier.startsWith('.')) return;
         const mockedFile = sourceFile(dir, specifier);

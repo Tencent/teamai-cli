@@ -85,6 +85,17 @@ describe('parseGenericGitRepoInput', () => {
     ).httpsUrl).toBe('git@code.qschou.com:Enterprise/arb-workflow-kit.git');
   });
 
+  it.each([
+    '--upload-pack=sh@code.qschou.com:Enterprise/arb-workflow-kit.git',
+    '-oProxyCommand=sh@code.qschou.com:Enterprise/arb-workflow-kit.git',
+    'git@-oProxyCommand=sh:Enterprise/arb-workflow-kit.git',
+    'foo/bar@code.qschou.com:Enterprise/arb-workflow-kit.git',
+    'ssh://-oProxyCommand=sh@code.qschou.com/Enterprise/arb-workflow-kit.git',
+    'ssh://git@-oProxyCommand=sh/Enterprise/arb-workflow-kit.git',
+  ])('rejects option-like SSH users/hosts and slash-prefixed SCP users: %s', (input) => {
+    expect(() => parseGenericGitRepoInput(input)).toThrow(/Invalid Git repo URL/);
+  });
+
   it('rejects insecure HTTP and does not echo query-string secrets', () => {
     expect(() => parseGenericGitRepoInput(
       'http://code.qschou.com/Enterprise/arb-workflow-kit.git',

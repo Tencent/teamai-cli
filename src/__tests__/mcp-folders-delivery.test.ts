@@ -259,6 +259,22 @@ describe('an MCP server folder in a workspace bound to a team repo', () => {
     expect(execFileSync(server.command, server.args, { encoding: 'utf8' }).trim()).toBe('jira');
   });
 
+  // #2595: with its record, an entry the member changed was taken out with the team's removal, and its folder after it.
+  it('keeps the folder of a server the team drops while the member\'s changed entry still starts it', async () => {
+    await write('team', { 'mcp/jira-lite/MCP.yaml': SERVER, 'mcp/jira-lite/server.mjs': 'console.log("jira")\n' });
+    await reconcileMcpForConfig(teamConfig(), workspace('team', 'app'));
+    const file = path.join(sandbox, 'app', '.mcp.json');
+    const config: { mcpServers: Record<string, Record<string, unknown>> } = await fse.readJson(file);
+    config.mcpServers['jira-lite'] = { ...config.mcpServers['jira-lite'], env: { JIRA_TOKEN: 'mine' } };
+    await fse.writeJson(file, config);
+
+    await fse.remove(path.join(sandbox, 'team', 'mcp', 'jira-lite'));
+    await reconcileMcpForConfig(teamConfig(), workspace('team', 'app'));
+    const server = await claudeServer('app', 'jira-lite') as { command: string; args: string[]; env: Record<string, string> };
+
+    expect([server.env, execFileSync(server.command, server.args, { encoding: 'utf8' }).trim()]).toEqual([{ JIRA_TOKEN: 'mine' }, 'jira']);
+  });
+
   it('keeps the installed server and its folder when the team repo makes the folder invalid', async () => {
     await write('team', { 'mcp/jira-lite/MCP.yaml': SERVER, 'mcp/jira-lite/server.mjs': 'console.log("jira")\n' });
     await reconcileMcpForConfig(teamConfig(), workspace('team', 'app'));

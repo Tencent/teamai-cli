@@ -50,6 +50,12 @@ vi.mock('@teamai/shared/log', () => ({
 }));
 
 vi.mock('../source.js', () => ({ pullSources: vi.fn().mockResolvedValue(undefined) }));
+// A test holds an agent back as a workspace does when two children ship it differently (#913).
+vi.mock('../resources/desired.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../resources/desired.js')>();
+
+  return { ...actual, resolveDesiredAgents: vi.fn(actual.resolveDesiredAgents) };
+});
 vi.mock('../hooks.js', () => ({
   injectHooksToAllTools: vi.fn().mockResolvedValue(undefined),
   reconcileTeamHooksForConfig: vi.fn().mockResolvedValue({ ok: true, defs: [] }),
@@ -73,6 +79,7 @@ vi.mock('../update.js', () => ({
 }));
 
 import { pull } from '../pull.js';
+import { resolveDesiredAgents } from '../resources/desired.js';
 import { detectProjectConfig, loadLocalConfigForScope, loadStateForScope, loadTeamConfig, saveStateForScope } from '../config.js';
 import { getHeadRev } from '../utils/git.js';
 import { log } from '@teamai/shared/log';
@@ -887,6 +894,104 @@ describe('pull: recorded agent models on an unchanged team revision', () => {
       await pull({ silent: true });
 
       expect(logged('warn', /sets model: reviewer, which is no longer a model alias.*claude received "opus" at the last pull/)).toBe(true);
+    });
+  });
+
+  describe('an agent the team deletes from the repo with a plain commit (#2449)', () => {
+    async function deliverTwoThenDeleteOne(): Promise<void> {
+      await writeAliases(STRONG);
+      await writeAgent(IMPLEMENTER);
+      await writeAgent({ ...IMPLEMENTER, name: 'reviewer' });
+      await pullOnce();
+      expect(await fse.pathExists(claudeFile('reviewer'))).toBe(true);
+      await fse.remove(path.join(repoPath, 'agents', 'reviewer.yaml'));
+      vi.mocked(getHeadRev).mockResolvedValue('def5678');
+    }
+
+    it('removes the copies teamai delivered, and their records, on the next pull', async () => {
+      await deliverTwoThenDeleteOne();
+
+      await pull({ silent: true });
+
+      expect(await fse.pathExists(claudeFile('reviewer'))).toBe(false);
+      expect(await fse.pathExists(codexFile('reviewer'))).toBe(false);
+      expect(await fse.pathExists(claudeFile())).toBe(true);
+      expect(await fse.pathExists(codexFile())).toBe(true);
+      const record = await homeRecord();
+      expect(Object.keys(record?.delivered ?? {}).filter((file) => file.includes('reviewer'))).toEqual([]);
+      expect(Object.keys(record?.agentModels ?? {})).toEqual(['implementer']);
+    });
+
+    it('keeps a copy the member changed, and says so', async () => {
+      await deliverTwoThenDeleteOne();
+      const edited = `${await fse.readFile(claudeFile('reviewer'), 'utf-8')}\nMy own note.\n`;
+      await fse.writeFile(claudeFile('reviewer'), edited);
+
+      await pull({ silent: true });
+
+      expect(await fse.readFile(claudeFile('reviewer'), 'utf-8')).toBe(edited);
+      expect(logged('warn', /Kept .*reviewer\.md: teamai no longer delivers reviewer here, but you changed this copy/)).toBe(true);
+      expect(await fse.pathExists(codexFile('reviewer'))).toBe(false);
+      expect(Object.keys((await homeRecord())?.agentModels?.['reviewer'] ?? {})).toEqual(['claude']);
+    });
+
+    it('forgets a kept copy once the member deletes it', async () => {
+      await deliverTwoThenDeleteOne();
+      await fse.writeFile(claudeFile('reviewer'), `${await fse.readFile(claudeFile('reviewer'), 'utf-8')}\nMy own note.\n`);
+      await pull({ silent: true });
+      expect(Object.keys((await homeRecord())?.agentModels?.['reviewer'] ?? {})).toEqual(['claude']);
+      await fse.remove(claudeFile('reviewer'));
+
+      await pull({ silent: true, force: true });
+
+      const record = await homeRecord();
+      expect(Object.keys(record?.delivered ?? {}).filter((file) => file.includes('reviewer'))).toEqual([]);
+      expect(Object.keys(record?.agentModels ?? {})).toEqual(['implementer']);
+    });
+
+    describe('an agent the team repo still has, but this pull holds back', () => {
+      const actual = vi.mocked(resolveDesiredAgents).getMockImplementation()!;
+
+      async function deliverTwoThenHoldOne(): Promise<void> {
+        await writeAliases(STRONG);
+        await writeAgent(IMPLEMENTER);
+        await writeAgent({ ...IMPLEMENTER, name: 'reviewer' });
+        await pullOnce();
+        expect(await fse.pathExists(claudeFile('reviewer'))).toBe(true);
+        // As a workspace resolves a stem two children ship differently: still in the repo, not delivered.
+        vi.mocked(resolveDesiredAgents).mockImplementation(async (...args) => {
+          const desired = await actual(...args);
+
+          return desired.kind === 'resolved' ? { ...desired, items: desired.items.filter(({ name }) => name !== 'reviewer') } : desired;
+        });
+        vi.mocked(getHeadRev).mockResolvedValue('def5678');
+      }
+
+      afterEach(() => {
+        vi.mocked(resolveDesiredAgents).mockImplementation(actual);
+      });
+
+      it('keeps the copies teamai delivered, and their records', async () => {
+        await deliverTwoThenHoldOne();
+        const before = await fse.readFile(claudeFile('reviewer'), 'utf-8');
+
+        await pull({ silent: true });
+
+        expect(await fse.readFile(claudeFile('reviewer'), 'utf-8')).toBe(before);
+        expect(await fse.pathExists(codexFile('reviewer'))).toBe(true);
+        expect(Object.keys((await homeRecord())?.agentModels ?? {}).sort()).toEqual(['implementer', 'reviewer']);
+      });
+
+      it('keeps a copy the member changed without saying teamai no longer delivers it', async () => {
+        await deliverTwoThenHoldOne();
+        const edited = `${await fse.readFile(claudeFile('reviewer'), 'utf-8')}\nMy own note.\n`;
+        await fse.writeFile(claudeFile('reviewer'), edited);
+
+        await pull({ silent: true });
+
+        expect(await fse.readFile(claudeFile('reviewer'), 'utf-8')).toBe(edited);
+        expect(logged('warn', /teamai no longer delivers reviewer here/)).toBe(false);
+      });
     });
   });
 

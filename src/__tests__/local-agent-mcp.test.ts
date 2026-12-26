@@ -83,9 +83,16 @@ async function runResponse(
   // 确保 tool 目录存在，使 isToolInstalled 检查通过
   await fse.ensureDir(path.join(tmpDir, `.${tool}`, 'skills'));
   // A workspace syncs only once enrolled (`teamai bind-project` ran in it).
-  await setupConfig(cwd === tmpDir ? {} : {
-    [fs.realpathSync.native(cwd)]: { projectId: 0, projectName: '__pending__', boundAt: '2026-01-01T00:00:00.000Z' },
-  });
+  const workspacePaths = new Set<string>();
+  if (cwd !== tmpDir) workspacePaths.add(cwd);
+  for (const command of (body.cmds as Array<Record<string, unknown>> | undefined) ?? []) {
+    const scope = command.scope === 'workspace' ? 'project' : command.scope;
+    if (scope === 'project' && typeof command.workspace_path === 'string') workspacePaths.add(command.workspace_path);
+  }
+  await setupConfig(Object.fromEntries([...workspacePaths].map((workspacePath) => [
+    fs.realpathSync.native(workspacePath),
+    { projectId: 0, projectName: '__pending__', boundAt: '2026-01-01T00:00:00.000Z' },
+  ])));
   const acks: Array<Record<string, unknown>> = [];
   const fetchMock = vi.fn(async (input: string | URL, init?: { body?: string }) => {
     const url = String(input);

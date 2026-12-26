@@ -1193,6 +1193,20 @@ describe('hook-handlers registry', () => {
     expect(sessionStart!.timeoutMs).toBeLessThan(9_000);
   });
 
+  // Detached local-agent-sync runs report, sync, and every returned resource
+  // command in one process before index.ts exits on handler settlement; a 15s
+  // cap equals a single fetch timeout and cuts off multi-command batches.
+  it('background local-agent-sync timeouts leave room for report, sync, and command installs', () => {
+    const registry = buildHandlerRegistry();
+    for (const event of ['post-tool-use', 'stop']) {
+      const reg = registry.find(
+        (r) => r.event === event && r.matcher === '*' && r.handler.name === 'local-agent-sync',
+      );
+      expect(reg).toMatchObject({ background: true });
+      expect(reg!.timeoutMs).toBeGreaterThanOrEqual(60_000);
+    }
+  });
+
   it('post-tool-use Bash/Grep/WebSearch/WebFetch have no registered handlers', () => {
     const registry = buildHandlerRegistry();
     for (const matcher of ['Bash', 'Grep', 'WebSearch', 'WebFetch']) {

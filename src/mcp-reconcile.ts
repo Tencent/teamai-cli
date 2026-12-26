@@ -3994,9 +3994,11 @@ async function applyJson(
     if (desired.has(name)) continue;
     const previous = ownedHere.find((record) => record.name === name);
 
+    // A copy the member changed since teamai wrote it is theirs, on a pull as on uninstall (#2595):
+    // it stays, named, and its record goes. One kept for a secret this run could not read keeps its record.
     // Muse's content fingerprint survives native key reordering. Legacy records
     // need a historical render with both the recorded hash and the installed value.
-    if (options.removeAll && previous && doc.servers[name] !== undefined && entryHash(comparable.servers[name]) !== previous.hash
+    if ((options.removeAll || !keep.has(name)) && previous && doc.servers[name] !== undefined && entryHash(comparable.servers[name]) !== previous.hash
       && !(target.format === 'muse' && (previous.valueHash !== undefined
         ? previous.valueHash === museEntryHash(doc.servers[name])
         : await judge(name, comparable.servers[name], previous.hash) === 'teamai'))) {
@@ -4908,7 +4910,8 @@ async function applyCodex(
     if (desired.has(name)) continue;
     const ownedRecord = owned.find((record) => record.name === name);
 
-    if (options.removeAll && ownedRecord && present.has(name) && entryHash(codexBlockIn(source, name)) !== ownedRecord.hash) {
+    // A block the member changed since teamai wrote it is theirs, on a pull as on uninstall (#2595).
+    if ((options.removeAll || !keep.has(name)) && ownedRecord && present.has(name) && entryHash(codexBlockIn(source, name)) !== ownedRecord.hash) {
       log.warn(`Kept MCP server ${name} in ${describeMcpLocation(target)}: you changed it since teamai wrote it. `
         + 'Remove it there when you no longer need it.');
       continue;
