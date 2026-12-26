@@ -75,7 +75,7 @@ describe('session search', () => {
 
     const sessions = [
       loaded('fix-reset', 'Fix ECONNRESET on deploy', [
-        say('user', 'The deploy fails with ECONNRESET, fix it'),
+        say('user', 'The deploy fails, fix it'),
         ...read('client', source),
         ...read('server', source),
         ...read('pool', source),
@@ -94,6 +94,8 @@ describe('session search', () => {
     const hits = await new SessionSearchEngine().search(sessions, 'ECONNRESET', { enableDecay: false });
 
     expect(hits.map((h) => h.sessionName)).toEqual(['fix-reset', 'config-refactor']);
+    expect(hits[0].snippet).toContain('Fix ECONNRESET on deploy');
+    expect(hits[0].matchedMessages).toHaveLength(0);
   });
 
   it('finds an error at the end of a long build log, and cites that message', async () => {

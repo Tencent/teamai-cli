@@ -289,7 +289,7 @@ export class SessionSearchEngine {
         title: doc.meta.session.title,
         cwd: doc.meta.session.cwd,
         score: finalScore,
-        snippet: makeSnippet(doc.fullText, lowerQuery),
+        snippet: makeSnippet(bodyScores[i] || toolOutputScores[i] ? doc.fullText : doc.meta.session.title, lowerQuery),
         messageCount: doc.meta.session.messages.length,
         createdAt: doc.meta.session.createdAt,
         matchedMessages: matched,
