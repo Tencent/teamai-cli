@@ -1267,13 +1267,17 @@ export async function recall(
   const hasWiki = await pathExists(wikiRoot);
 
   if (scopeIndexes.length === 0 && !hasWiki) {
+    if (indexBuildFailed) {
+      process.exitCode = 1;
+
+      return;
+    }
+
     if (options.check) {
       emitCheckVerdict(0);
 
       return;
     }
-
-    if (indexBuildFailed) return;
 
     if (indexEmpty) log.info('The search index is empty: nothing you receive from the team is indexed. `teamai pull` rebuilds it when that changes.');
     else log.info('No learnings available. Run `teamai pull` first to sync team knowledge.');
@@ -1493,8 +1497,15 @@ export async function recall(
     }
   }
 
+  const top = ranked[0];
+
+  if (indexBuildFailed && (top === undefined || (options.check && !relevant(top)))) {
+    process.exitCode = 1;
+
+    return;
+  }
+
   if (options.check) {
-    const top = ranked.length > 0 ? ranked[0] : undefined;
     emitCheckVerdict(top?.score ?? 0, top?.fromCodebase ?? false, top?.idfBaseline ?? idfBaseline, top);
 
     return;

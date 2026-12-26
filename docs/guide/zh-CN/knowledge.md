@@ -84,7 +84,7 @@ teamai recall "API 超时"
 teamai recall --check "API 超时"
 ```
 
-`--check` 只回答 `RELEVANT` 或 `NOT_RELEVANT`。代码库结果可能多一行 `Source freshness:`，状态含义见下面的[代码知识图谱](#代码知识图谱)。
+`--check` 输出 `RELEVANT` 或 `NOT_RELEVANT`。如果搜索索引重建失败，且其余来源没有相关结果，`--check` 返回退出状态码 1，并省略相关性判定。完整检索可能为代码库结果添加一行 `Source freshness:`，状态含义见下面的[代码知识图谱](#代码知识图谱)。
 
 ### 资源之间的关系
 
