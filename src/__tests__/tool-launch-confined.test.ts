@@ -322,6 +322,17 @@ it.each([
   expect(result).toMatchObject({ ok: false, code, reported: message });
 });
 
+it('rejects an interim OpenCode verdict when a provider error follows it and the tool exits zero', async () => {
+  const { dir } = await evidenceDir();
+  const opencode = await fakeTool('opencode', 'opencode v1.3.17', `
+console.log(JSON.stringify({ type: 'text', part: { text: '{"verdict":"pass"}' } }));
+console.log(JSON.stringify({ type: 'error', error: { data: { message: 'Provider refused the request' } } }));`);
+
+  const result = await runConfined({ tool: 'opencode', dir, prompt: 'Say whether the fix landed.', level: 'best-effort', timeoutMs: 60_000, attempt: ATTEMPT }, { resolveTool: machineWith({ opencode }) });
+
+  expect(result).toMatchObject({ ok: false, code: 'confined_failed', reported: 'Provider refused the request' });
+});
+
 it('fails a tool that exits non-zero with only stderr by its exit code, keeping that stderr', async () => {
   const { dir } = await evidenceDir();
   const cursor = await fakeTool('cursor', '2026.10.1', "process.stderr.write('network unreachable'); process.exit(2);");
