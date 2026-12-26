@@ -55,6 +55,8 @@ const PiRecordSchema = z.object({
   type: OptionalString,
   id: OptionalString,
   parentId: OptionalString,
+  targetId: OptionalString,
+  replacement: z.union([z.string(), z.array(JsonValueSchema), z.null()]).optional().catch(undefined),
   activeLeafId: z.string().nullable().optional().catch(undefined),
   title: OptionalString,
   name: OptionalString,
@@ -249,6 +251,30 @@ function messageOf(entry: PiRecord): Message | undefined {
   return undefined;
 }
 
+function projectedMessages(entries: PiRecord[]): Message[] {
+  const edits = new Map<string, PiRecord['replacement']>();
+
+  for (const entry of entries) {
+    if (entry.type === 'context_edit' && entry.targetId !== undefined) edits.set(entry.targetId, entry.replacement);
+  }
+
+  return entries.flatMap((entry) => {
+    const original = messageOf(entry);
+
+    if (!original || entry.id === undefined || !edits.has(entry.id)) return original ? [original] : [];
+
+    const replacement = edits.get(entry.id);
+
+    if (replacement === null) return [];
+
+    if (replacement === undefined || !entry.message) return [original];
+
+    const edited = messageOf({ ...entry, message: { ...entry.message, content: replacement } });
+
+    return edited ? [edited] : [original];
+  });
+}
+
 function titleOf(parsed: ParsedFile, entries: PiRecord[], messages: Message[]): string {
   let title = parsed.title;
 
@@ -344,11 +370,7 @@ export class PiAdapter extends AgentAdapter {
     return this.parsed(undefined, projectPath).map((parsed) => {
       const branch = activeEntries(parsed.entries);
 
-      const messages = branch.flatMap((entry) => {
-        const message = messageOf(entry);
-
-        return message ? [message] : [];
-      });
+      const messages = projectedMessages(branch);
 
       const stat = fs.statSync(parsed.filePath);
       const createdAt = parsed.header.timestamp ?? messages[0]?.timestamp ?? stat.birthtime.toISOString();
@@ -376,11 +398,7 @@ export class PiAdapter extends AgentAdapter {
     if (!parsed) throw new Error(`No ${this.id} session ${ref.sessionId}${ref.projectPath ? ` in ${ref.projectPath}` : ''}.`);
     const branch = activeEntries(parsed.entries);
 
-    const messages = branch.flatMap((entry) => {
-      const message = messageOf(entry);
-
-      return message ? [message] : [];
-    });
+    const messages = projectedMessages(branch);
 
     const stat = fs.statSync(parsed.filePath);
     const createdAt = parsed.header.timestamp ?? messages[0]?.timestamp ?? stat.birthtime.toISOString();
