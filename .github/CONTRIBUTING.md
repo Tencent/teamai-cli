@@ -177,7 +177,9 @@ npm run test:e2e -- <test-file> [-t "<test-name>"]   # add --maxWorkers=2 on con
 
 The runner first rejects `TMPDIR` (or `TMP` / `TEMP` on Windows) inside any Git checkout, including a linked worktree or a symlink into one. Set all three to a directory outside your checkouts before testing. This prevents fixtures without their own `.git` from delivering files into the contributor's repository.
 
-Workers share the prepared `dist/` and OpenCode binary: never rebuild or reinstall them inside a test. Cases needing remote credentials skip without them ([CI E2E setup](../docs/dev/ci-e2e-setup.md)). PRs changing runtime behavior (not docs-, tests- or lint-rule-only) include one real-CLI verification, such as a focused E2E run, with its command and result.
+Workers share the prepared `dist/` and OpenCode binary: never rebuild or reinstall them inside a test. Cases needing remote credentials skip without them ([CI E2E setup](../docs/dev/ci-e2e-setup.md)).
+
+For runtime changes, run one representative real-CLI scenario in an isolated world. A focused E2E test does not replace this check. Create the world with `npm run verify:world` and follow `npm run -s verify -- help` to run the scenario and record its verdict, commands, build line, and final ledger line in the PR. Docs-only, tests-only, and lint-rule-only changes do not need a world run.
 
 ### When a test fails only on CI
 
