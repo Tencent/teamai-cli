@@ -73,4 +73,30 @@ describe('the start and the end of a stream', () => {
   it('keeps the start and the end of a longer one, a newline where the middle was', () => {
     expect(endsOf(['abc', 'defgh', 'ijk', 'lm'])).toBe('abcd\nklm');
   });
+
+  it('keeps a character that sits on the head and tail boundary when the stream still fits (#2450)', () => {
+    expect(endsOf(['abc😀xy'])).toBe('abc😀xy');
+  });
+
+  it('keeps the same head when more chunks arrive after truncation backs up over a character', () => {
+    const output = 'abc😀xxxxZ';
+
+    expect(endsOf([output])).toBe('abc\nxxZ');
+
+    for (let split = 1; split < output.length; split += 1) {
+      expect(endsOf([output.slice(0, split), output.slice(split)])).toBe('abc\nxxZ');
+    }
+  });
+
+  it('does not leave half a character when a longer stream is cut (#2450)', () => {
+    const ends = boundedEnds({ head: 4, tail: 3 });
+    ends.push(`abc😀${'x'.repeat(20)}`);
+    const text = ends.text();
+
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      if (code >= 0xd800 && code <= 0xdbff) expect(text.charCodeAt(index + 1)).toBeGreaterThanOrEqual(0xdc00);
+      if (code >= 0xdc00 && code <= 0xdfff) expect(text.charCodeAt(index - 1)).toBeLessThanOrEqual(0xdbff);
+    }
+  });
 });
