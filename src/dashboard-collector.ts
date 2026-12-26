@@ -392,7 +392,7 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
 
     const streamOffset = scanOffset > 0 ? scanOffset - 1 : 0;
     const transcriptHandle = await openRegularFile(transcriptPath);
-    const transcriptStream = transcriptHandle.createReadStream({ encoding: 'utf-8', start: streamOffset });
+    const transcriptStream = transcriptHandle.createReadStream({ encoding: 'utf-8', start: streamOffset, end: stat.size - 1 });
     const transcriptReader = { input: transcriptStream, crlfDelay: Infinity };
     const rl = readline.createInterface(transcriptReader);
 
