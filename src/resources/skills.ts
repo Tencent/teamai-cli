@@ -1506,6 +1506,10 @@ export class SkillsHandler extends ResourceHandler {
       const { tool, dest } = target;
 
       try {
+        // A push cut short between its two renames left the skill in a hidden sibling; put it back before this
+        // delivers. pre-push-sync imports this module, so it is loaded here.
+        await (await import('../utils/pre-push-sync.js')).restoreCutShortSync(dest);
+
         if (ledger && await keepsEditedCopy(ledger, item, target)) {
           ledger.toolsMissingSkills.add(tool);
           continue;
