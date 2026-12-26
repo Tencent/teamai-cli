@@ -22,7 +22,7 @@ import { getFileContentAtRev, isPastVersionOf, listFilesAtRev } from '../utils/g
 import { gitUntracked } from '../git-exclude.js';
 import { historicalVersions } from '../utils/team-history.js';
 import {
-  adoptRecord, contentHash, describeMembersDirLeft, describeMembersLink, forgetDelivered, removeDelivered, holdsNonRegular, isLink, isTeamaiCopy, keepsEditedCopy, recordDelivered, recordedUnchanged,
+  adoptRecord, contentHash, describeKeptDir, describeMembersDirLeft, describeMembersLink, forgetDelivered, removeDelivered, holdsNonRegular, isLink, isTeamaiCopy, keepsEditedCopy, recordDelivered, recordedUnchanged,
   judgeRemoval, keepsTrackedCopy, reportKept, ensureRuleDir, madeRuleDir, forgetRuleDir,
   type DeliveredHashes, type DeliveryLedger,
 } from './delivered-copies.js';
@@ -1111,7 +1111,7 @@ export class RulesHandler extends ResourceHandler {
           if (removal === 'notTeamais') {
             const wasTeamRule = ((await historicalVersions(localConfig.repo.localPath, teamFile))?.length ?? 0) > 0;
 
-            if (wasTeamRule && !tombstones.has(ruleName)) log.warn(describeMembersDirLeft(fullPath, teamFile, 'pull'));
+            if (wasTeamRule && !tombstones.has(ruleName)) log.warn(await describeKeptDir(fullPath, teamFile, 'pull'));
             continue;
           }
 

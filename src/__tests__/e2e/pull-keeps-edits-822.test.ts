@@ -315,6 +315,33 @@ describe('pull keeps a delivered copy the member changed (#822 item 5)', () => {
     expect(fs.existsSync(cursorScript())).toBe(false);
   });
 
+  it('keeps a symlink replacing a tombstoned skill directory as the member\'s, not an edit (#2565)', async () => {
+    await pull();
+    // The member moves the skill into another manager's library and points
+    // both tool copies at it, then the team removes the skill.
+    const library = path.join(sandbox, 'library', 'skills', 'team-skill');
+    fs.mkdirSync(library, { recursive: true });
+    fs.writeFileSync(path.join(library, 'SKILL.md'), SKILL_MD);
+    const cursorSkill = path.join(projectRoot, '.cursor', 'skills', 'team-skill');
+    for (const dest of [claudeSkill(), cursorSkill]) {
+      fs.rmSync(dest, { recursive: true, force: true });
+      fs.symlinkSync(library, dest, process.platform === 'win32' ? 'junction' : 'dir');
+    }
+    teamCommit((repo) => {
+      fs.rmSync(path.join(repo, 'skills', 'team-skill'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'skills', '.removed'), 'team-skill\n');
+    });
+
+    const output = await pull();
+
+    for (const dest of [claudeSkill(), cursorSkill]) {
+      expect(fs.lstatSync(dest).isSymbolicLink(), output).toBe(true);
+      expect(output).toContain(`Kept ${dest}: it is a link of yours, so pull left it.`);
+    }
+    expect(read(path.join(claudeSkill(), 'SKILL.md'))).toBe(SKILL_MD);
+    expect(output).not.toContain('you changed this copy');
+  });
+
   it('keeps an edited copy of a rule the team deleted without a tombstone, and removes the untouched one', async () => {
     await pull();
     fs.writeFileSync(claudeRule(), '# Team rule\n\nMy version.\n');

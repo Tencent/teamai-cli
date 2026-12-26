@@ -716,7 +716,11 @@ export async function keepsEditedCopy(ledger: DeliveryLedger, item: ResourceItem
  * - `edited`: on record and changed since teamai delivered it, or with no
  *   record here but on `otherRecords` (a record lost to a new key, as after a
  *   restore) and not proven teamai's.
- * - `notTeamais`: no record, and `origin` proves nothing (#993).
+ * - `notTeamais`: a link at `dest` (teamai writes files, never links), or no
+ *   record, and `origin` proves nothing (#993). A record for what teamai wrote
+ *   there before the member replaced it with a link does not make the link
+ *   teamai's: naming it an edit tells the member to delete a copy another
+ *   manager owns (#2565).
  */
 export async function judgeRemoval(
   previous: DeliveredHashes | undefined, dest: string, origin?: CopyOrigin, otherRecords: DeliveredHashes = {},
@@ -724,8 +728,8 @@ export async function judgeRemoval(
   const recorded = previous === undefined ? [] : recordedUnder(previous, dest);
   const entry = await fse.lstat(dest).catch(() => null);
 
-  // A link the member put there is theirs: teamai never writes one.
-  if (entry?.isSymbolicLink()) return recorded.length > 0 || recordedUnder(otherRecords, dest).length > 0 ? 'edited' : 'notTeamais';
+  // A link the member put there is theirs, recorded or not: teamai never writes one.
+  if (entry?.isSymbolicLink()) return 'notTeamais';
 
   if (recorded.length > 0) {
     // A file replacing a delivered directory makes all recorded children look absent.
