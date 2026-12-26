@@ -91,7 +91,7 @@ function parseCopilotFile(filePath: string): ParsedCopilot | undefined {
     const event = parsed.data;
 
     // Copilot forwards child events into this journal. The parent receives its own task result.
-    if (event.agentId) continue;
+    if (event.agentId && event.agentId !== sessionId) continue;
     const timestamp = event.timestamp;
 
     if (timestamp && !Number.isNaN(Date.parse(timestamp))) {
