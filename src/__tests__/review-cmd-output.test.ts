@@ -96,10 +96,10 @@ describe('review-cmd English output (#836)', () => {
       expect(await reviewCmd({ allApply: true })).toBeUndefined();
       expect(await reviewCmd({ allApply: true, json: true })).toBeUndefined();
 
-      // Missing ID in --apply text and JSON modes returns 1; read-only show stays undefined.
+      // A missing ID is an error for both apply and show.
       expect(await reviewCmd({ idArg: 'missing', apply: true })).toBe(1);
       expect(await reviewCmd({ idArg: 'missing', apply: true, json: true })).toBe(1);
-      expect(await reviewCmd({ idArg: 'missing' })).toBeUndefined();
+      expect(await reviewCmd({ idArg: 'missing' })).toBe(1);
 
       // Skipped-only batch (risk above maxRisk) still succeeds.
       seedReviewItem({

@@ -168,6 +168,24 @@ describe('review-cmd', () => {
         expect(removePendingReview).toHaveBeenCalledWith(expect.stringContaining('teamai-review-cmd-test-'), 'abc123def456');
     });
 
+    it('exits 1 for a missing id in every mode', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+
+        await expect(reviewCmd({ idArg: 'missing', reject: true })).resolves.toBe(1);
+        await expect(reviewCmd({ idArg: 'missing' })).resolves.toBe(1);
+        await expect(reviewCmd({ idArg: 'missing', apply: true })).resolves.toBe(1);
+    });
+
+    it('reports ok:false and exits 1 when the queue lost the item before removal', async () => {
+        (loadPendingReview as ReturnType<typeof vi.fn>).mockResolvedValue([makeItem()]);
+        (removePendingReview as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+
+        await expect(reviewCmd({ idArg: 'abc123def456', reject: true, json: true })).resolves.toBe(1);
+
+        const output = JSON.parse(consoleSpy.mock.calls[0][0] as string) as { ok: boolean };
+        expect(output.ok).toBe(false);
+    });
+
     // ── --all-apply 模式 ──────────────────────────────────
 
     it('--all-apply --max-risk medium → 只应用 medium/low 的 codebase-section；high 项跳过', async () => {
