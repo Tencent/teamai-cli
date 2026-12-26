@@ -978,7 +978,7 @@ async function keptForProjects(): Promise<KeptForProjects> {
     // The member's answers to running a team file's command, which every project's runs read.
     getTrustDir(),
     ...await secretsFor(readers),
-    ...await sourceRecordsFor(readers),
+    ...await sourceFilesFor(readers),
   ];
 
   const present = [];
@@ -1090,25 +1090,15 @@ async function secretsFor(readers: ReadonlyArray<LocalConfig[] | null>): Promise
   return [...kept];
 }
 
-/**
- * The source installation records the projects with `readers` pull with:
- * those written for their team checkouts, and any that cannot be read. One
- * whose readers cannot be known keeps them all.
- */
-async function sourceRecordsFor(readers: ReadonlyArray<LocalConfig[] | null>): Promise<string[]> {
+/** Keep the records and cached clones a remaining project may pull from, including those of unknown readers. */
+async function sourceFilesFor(readers: ReadonlyArray<LocalConfig[] | null>): Promise<string[]> {
   const { listInstallationRecords } = await import('./source.js');
   const records = await listInstallationRecords();
-  const teamCheckouts = new Set<string>();
+  const teamCheckouts = new Set(readers.flatMap((configs) => configs?.map((config) => path.resolve(config.repo.localPath)) ?? []));
+  const keepAll = readers.includes(null);
+  const kept = records.filter(({ teamCheckout }) => keepAll || teamCheckout === null || teamCheckouts.has(path.resolve(teamCheckout)));
 
-  for (const configs of readers) {
-    if (configs === null) return records.map((record) => record.path);
-
-    for (const config of configs) teamCheckouts.add(path.resolve(config.repo.localPath));
-  }
-
-  return records
-    .filter(({ teamCheckout }) => teamCheckout === null || teamCheckouts.has(path.resolve(teamCheckout)))
-    .map((record) => record.path);
+  return [...new Set(kept.flatMap((record) => [record.path, record.cacheDir]))];
 }
 
 /** Each of `homes` holding teamai's Hermes hook, plugin or config.yaml entries, with what goes from it. */

@@ -126,11 +126,12 @@ function getSourceRepoDir(source: SourceConfig): string {
 }
 
 /** A source installation record, with the team checkout it was written for: null when it names none or cannot be read. */
-export interface InstallationRecord { path: string; teamCheckout: string | null }
+export interface InstallationRecord { path: string; teamCheckout: string | null; cacheDir: string }
 
 /** Every source's installation records. */
 export async function listInstallationRecords(): Promise<InstallationRecord[]> {
   const records: InstallationRecord[] = [];
+  const caches = path.join(getUserHome(), '.teamai', 'source-repos');
 
   for (const sourceName of await listSourceNames()) {
     const installationsDir = path.join(getSourceDir(sourceName), 'installations');
@@ -139,7 +140,10 @@ export async function listInstallationRecords(): Promise<InstallationRecord[]> {
       if (!file.endsWith('.json')) continue;
       const manifestPath = path.join(installationsDir, file);
       const manifest = await readSourceManifest(manifestPath).catch(() => null);
-      records.push({ path: manifestPath, teamCheckout: manifest?.teamCheckout ?? null });
+      const id = manifest?.repositoryId;
+      // A legacy or unreadable record can depend on any cached source.
+      const cacheDir = id && /^[0-9a-f]{64}$/.test(id) ? path.join(caches, id) : caches;
+      records.push({ path: manifestPath, teamCheckout: manifest?.teamCheckout ?? null, cacheDir });
     }
   }
 
