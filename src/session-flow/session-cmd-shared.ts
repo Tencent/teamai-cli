@@ -45,7 +45,7 @@ export function listedCounts(m: AgentSessionListed, { includeSize = false } = {}
  * same class of overwrite as `\r`). Always strip control characters before display.
  */
 // oxlint-disable-next-line no-control-regex
-const CONTROL_SEQ_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const CONTROL_SEQ_RE = /[\u0000-\u001f\u007f-\u009f]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 export function safeText(value: string): string {
   return String(value ?? '').replace(CONTROL_SEQ_RE, ' ');
