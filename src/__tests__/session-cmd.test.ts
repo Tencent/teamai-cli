@@ -532,6 +532,20 @@ describe('session search --all', () => {
 });
 
 describe('session push --all', () => {
+  it('keeps whole characters at the dry-run title boundary', async () => {
+    const fits = 'a'.repeat(48) + '😀';
+    const crosses = 'b'.repeat(49);
+    fakeAdapter([
+      mkSession({ sessionId: 'fits', title: fits + 'x' }),
+      mkSession({ sessionId: 'crosses', title: crosses + '😀' }),
+    ]);
+    await runSession('push', '--source', 'fakeplat', '--all', '--repo-root', repoRoot, '--dry-run');
+    const text = out.join('\n');
+    expect(text).toContain(fits);
+    expect(text).toContain(crosses);
+    expect(text).not.toContain(crosses + '\ud83d');
+  });
+
   function manySessions(n: number): Session[] {
     return Array.from({ length: n }, (_, i) =>
       mkSession({ sessionId: `s-${i}`, title: `task ${i}`, updatedAt: `2026-01-0${(i % 8) + 1}T00:00:00.000Z` }),
