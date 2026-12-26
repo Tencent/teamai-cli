@@ -2238,6 +2238,13 @@ ciCmd
   .option('--individual-comments', 'Post each suggestion as separate comment with reaction/resolve support')
   .option('--no-discussions', 'Leave the MR\'s review threads out of the extraction')
   .action(async (cmdOpts) => {
+    if (cmdOpts.writeMode !== undefined && cmdOpts.writeMode !== 'direct' && cmdOpts.writeMode !== 'pending-review') {
+      log.error('invalid_arguments: --write-mode must be direct or pending-review.');
+      process.exitCode = 1;
+
+      return;
+    }
+
     const globalOpts = program.opts<GlobalOptions>();
     const { CiExtractMr } = await import('./ci/extract-mr.js');
     await CiExtractMr.start({ ...globalOpts, ...cmdOpts });
