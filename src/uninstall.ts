@@ -10,6 +10,7 @@ import {
   stopCodexTeamHookDispatch, teamHookHistory, canonicalProjectRoot, getToolCheckouts, unregisterCheckoutFromSharedManifest,
   type CodexTrustPolicy, type MainCheckoutHooks, type ReconcileHooksOptions, type SharedHooksManifest, type TeamHookHistory,
 } from './hooks.js';
+import type { SourceInstallation } from './source.js';
 import { codexTeamHookIndexPath } from './codex-team-hooks.js';
 import { codebuddyTeamHookPayload } from './codebuddy-team-hooks.js';
 import { mapStrings, type JsonValue } from '@teamai/shared/json';
@@ -164,6 +165,8 @@ interface RemovalPlan {
    * skills root hangs off: the prune refuses a link anywhere below that base.
    */
   skillDirs: SkillDirEntry[];
+  sourceInstallations: SourceInstallation[];
+  sourceCaches: Set<string>;
   /** Rule .md files synced from team repo (plus CLI built-in rules). */
   ruleFiles: string[];
   /** Copies in a tool's legacy rules directory the member edited, by directory: never removed, only named. */
@@ -1635,6 +1638,8 @@ async function buildRemovalPlan(
     claudeMdFiles: [],
     opencodeInstructions: [],
     skillDirs: [],
+    sourceInstallations: [],
+    sourceCaches: new Set(),
     ruleFiles: [],
     keptRuleFiles: [],
     // Only the tools being uninstalled: another tool's copy is not touched, so not "kept".
@@ -2035,6 +2040,12 @@ async function buildRemovalPlan(
     }
   }
 
+  if (includeShared && await pathExists(path.join(getUserHome(), '.teamai', 'sources'))) {
+    const { sourceInstallationsFor } = await import('./source.js');
+    const { projectWorktreeConfigs } = await import('./mcp-reconcile.js');
+    plan.sourceInstallations = await sourceInstallationsFor(await projectWorktreeConfigs(localConfig));
+  }
+
   return plan;
 }
 
@@ -2057,6 +2068,7 @@ function isPlanEmpty(plan: RemovalPlan): boolean {
     plan.claudeMdFiles.length === 0 &&
     plan.opencodeInstructions.length === 0 &&
     plan.skillDirs.length === 0 &&
+    plan.sourceInstallations.length === 0 &&
     plan.ruleFiles.length === 0 &&
     plan.opencodeOwnedGlobs.length === 0 &&
     plan.agentFiles.length === 0 &&
@@ -2182,6 +2194,13 @@ function printSummary(plan: RemovalPlan, agentFilter?: string): void {
       console.log(`     ${p}`);
     }
 
+    console.log('');
+  }
+
+  if (plan.sourceInstallations.length > 0) {
+    console.log('   Skills from sources (edited copies stay):');
+
+    for (const { name, record } of plan.sourceInstallations) console.log(`     ${name} (${record})`);
     console.log('');
   }
 
@@ -3600,6 +3619,24 @@ async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray
     log.warn(`Could not remove ${trust}: ${e instanceof Error ? e.message : String(e)}. Delete it by hand.`);
   }
 
+  if (plan.sourceInstallations.length > 0) {
+    const { removeUnusedSourceCaches } = await import('./source.js');
+
+    try {
+      await removeUnusedSourceCaches(plan.sourceCaches);
+    } catch (error) {
+      log.warn(`Could not clean the shared source cache: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    for (const { record } of plan.sourceInstallations) {
+      await removeIfEmpty(path.dirname(record));
+      await removeIfEmpty(path.dirname(path.dirname(record)));
+    }
+
+    await removeIfEmpty(path.join(root, 'sources'));
+    await removeIfEmpty(path.join(root, 'source-repos'));
+  }
+
   const dirs = [
     bin,
     getMachineDashboardDir(),
@@ -4220,6 +4257,13 @@ async function removeConfirmed(
         return;
       }
     }
+  }
+
+  if (plan.sourceInstallations.length > 0) {
+    const { retireSourceInstallations } = await import('./source.js');
+    const { kept, caches } = await retireSourceInstallations(plan.sourceInstallations, teamConfig);
+    plan.keptOwn.push(...kept);
+    plan.sourceCaches = caches;
   }
 
   // MCP cleanup must run before executeRemoval deletes ~/.teamai/: ownership is
