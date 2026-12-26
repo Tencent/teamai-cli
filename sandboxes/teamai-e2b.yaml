@@ -1,0 +1,5 @@
+# Use sandbox: e2b for command steps with E2B_API_KEY on the host.
+# For prompt steps, copy this profile and name a template with the tool installed.
+provider: e2b
+template: base
+# timeout: 45m

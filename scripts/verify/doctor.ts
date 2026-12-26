@@ -44,6 +44,7 @@ const PROVIDER_READINESS = {
   sbx: () => probeHostCommand([PROVIDER_COMMANDS.sbx, 'version']),
   bwrap: () => (process.platform === 'linux' ? probeHostCommand([PROVIDER_COMMANDS.bwrap, '--version']) : { ok: false, why: 'Linux only' }),
   seatbelt: () => (process.platform === 'darwin' && fs.existsSync(PROVIDER_COMMANDS.seatbelt) ? { ok: true, first: PROVIDER_COMMANDS.seatbelt, stdout: '' } : { ok: false, why: 'macOS only' }),
+  e2b: () => (process.env.E2B_API_KEY ? { ok: true, first: 'key present: E2B_API_KEY', stdout: '' } : { ok: false, why: 'no key: set E2B_API_KEY' }),
   vercel: () => {
     const present = VERCEL_AUTH.filter((name) => process.env[name]);
 

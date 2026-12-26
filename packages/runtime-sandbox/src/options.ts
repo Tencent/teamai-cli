@@ -8,7 +8,7 @@ import type { RuntimeFailure, RuntimeOptions } from '@teamai/runtime-protocol';
 //    runtimes:
 //      - use: sandbox
 //        options:
-//          provider: sbx                    # sbx | docker | podman | seatbelt | bwrap | vercel
+//          provider: sbx                    # sbx | docker | podman | seatbelt | bwrap | vercel | e2b
 //          agent: claude                    # sbx, optional: the agent template (claude, codex) or a kit reference;
 //                                           # unset, each attempt starts from its own tool's template
 //      - use: sandbox
@@ -42,7 +42,7 @@ export const NATIVE_SANDBOXES = ['seatbelt', 'bwrap'] as const;
 export type NativeProvider = (typeof NATIVE_SANDBOXES)[number];
 
 /** The providers this version runs. */
-const PROVIDERS = ['sbx', ...CONTAINER_ENGINES, ...NATIVE_SANDBOXES, 'vercel'] as const;
+const PROVIDERS = ['sbx', ...CONTAINER_ENGINES, ...NATIVE_SANDBOXES, 'vercel', 'e2b'] as const;
 
 export type SandboxProviderName = (typeof PROVIDERS)[number];
 
@@ -95,14 +95,16 @@ const NativeOptionsSchema = z.strictObject({ provider: z.enum(NATIVE_SANDBOXES) 
 /** Where the runtime reads one value of the provider's own sign-in on the host: a variable, or a file. */
 const AuthSourceSchema = z.string().regex(/^(?:env:[A-Za-z_][A-Za-z0-9_]*|file:.+)$/, 'Read it from a variable or a file: env:<NAME> or file:<path>');
 
-const LIFETIME = 'Give the sandbox\'s lifetime as a duration Vercel takes, from 1m to 5h, for example timeout: 2h';
-
-/** A duration such as `90s`, `30m` or `2h`, in milliseconds, within what Vercel gives a sandbox. */
 const UNIT_MS = { s: 1_000, m: 60_000, h: 3_600_000 } as const;
 
-const LifetimeSchema = z.string({ error: LIFETIME }).regex(/^\d+[smh]$/, LIFETIME)
-  .transform((duration) => Number(duration.slice(0, -1)) * UNIT_MS[z.enum(['s', 'm', 'h']).parse(duration.slice(-1))])
-  .refine((ms) => ms >= 60_000 && ms <= 5 * 3_600_000, LIFETIME);
+/** A hosted sandbox's lifetime, such as `90s`, `30m` or `2h`, in milliseconds. */
+function lifetimeSchema(provider: string, hours: number) {
+  const message = `Give the sandbox's lifetime as a duration ${provider} takes, from 1m to ${hours}h, for example timeout: 2h`;
+
+  return z.string({ error: message }).regex(/^\d+[smh]$/, message)
+    .transform((duration) => Number(duration.slice(0, -1)) * UNIT_MS[z.enum(['s', 'm', 'h']).parse(duration.slice(-1))])
+    .refine((ms) => ms >= 60_000 && ms <= hours * 3_600_000, message);
+}
 
 const KEPT_FOR = 'Give how long Vercel keeps the warm snapshot after its last use, in days or hours, for example expiration: 30d';
 
@@ -124,7 +126,7 @@ export type VercelWarmOptions = z.infer<typeof VercelWarmSchema>;
 const VercelOptionsSchema = z.strictObject({
   provider: z.literal('vercel'),
   runtime: z.string().min(1, 'Name the Vercel image, for example runtime: node24').optional(),
-  timeout: LifetimeSchema.optional(),
+  timeout: lifetimeSchema('Vercel', 5).optional(),
   warm: VercelWarmSchema.optional(),
   provider_auth: z.strictObject({
     VERCEL_TOKEN: AuthSourceSchema.optional(),
@@ -136,9 +138,18 @@ const VercelOptionsSchema = z.strictObject({
 
 export type VercelOptions = z.infer<typeof VercelOptionsSchema>;
 
-const SCHEMAS = { sbx: SbxOptionsSchema, docker: ContainerOptionsSchema, podman: ContainerOptionsSchema, seatbelt: NativeOptionsSchema, bwrap: NativeOptionsSchema, vercel: VercelOptionsSchema } satisfies Record<(typeof PROVIDERS)[number], z.ZodObject>;
+const E2bOptionsSchema = z.strictObject({
+  provider: z.literal('e2b'),
+  template: z.string().trim().min(1, 'Name an E2B template, for example template: acme-agent').default('base'),
+  timeout: lifetimeSchema('E2B', 24).optional(),
+  provider_auth: z.strictObject({ E2B_API_KEY: AuthSourceSchema.optional() }).optional(),
+});
 
-export type SandboxOptions = z.infer<typeof ContainerOptionsSchema> | z.infer<typeof SbxOptionsSchema> | z.infer<typeof NativeOptionsSchema> | VercelOptions;
+export type E2bOptions = z.infer<typeof E2bOptionsSchema>;
+
+const SCHEMAS = { sbx: SbxOptionsSchema, docker: ContainerOptionsSchema, podman: ContainerOptionsSchema, seatbelt: NativeOptionsSchema, bwrap: NativeOptionsSchema, vercel: VercelOptionsSchema, e2b: E2bOptionsSchema } satisfies Record<(typeof PROVIDERS)[number], z.ZodObject>;
+
+export type SandboxOptions = z.infer<typeof ContainerOptionsSchema> | z.infer<typeof SbxOptionsSchema> | z.infer<typeof NativeOptionsSchema> | VercelOptions | E2bOptions;
 
 /** The sandbox profile the options come from, as teamai gives it: its name, its revision, and its folder when it is one. */
 const ProfileSchema = z.strictObject({ name: z.string().min(1), revision: z.string().min(1), folder: z.string().min(1).optional() });
@@ -186,7 +197,7 @@ export function parseOptions(given: RuntimeOptions): { ok: true; options: Parsed
   const provider = z.enum(PROVIDERS).safeParse(raw.provider);
 
   if (!provider.success) {
-    return { ok: false, failure: { code: 'bad_option', key: 'provider', message: `Set provider to sbx, docker, podman, seatbelt, bwrap or vercel${raw.provider === undefined ? '' : `, not ${JSON.stringify(raw.provider)}`}` } };
+    return { ok: false, failure: { code: 'bad_option', key: 'provider', message: `Set provider to sbx, docker, podman, seatbelt, bwrap, vercel or e2b${raw.provider === undefined ? '' : `, not ${JSON.stringify(raw.provider)}`}` } };
   }
 
   const schema = SCHEMAS[provider.data];

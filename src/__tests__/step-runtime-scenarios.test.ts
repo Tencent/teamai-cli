@@ -53,6 +53,8 @@ interface Subject {
   start(state: string): StepRuntime<DriverCan>;
   options(state: string): RuntimeOptions;
   retains: boolean;
+  /** Where a test can observe a running command's files before collect copies them back. */
+  guestPath?(state: string, file: string): string;
   /** The display the runtime gives for the suite's attempt when it is reattached, if it gives one. */
   display?: RuntimeDisplay;
   /** The directories the runtime keeps its records of `state` in, when it keeps any. */
@@ -65,7 +67,7 @@ interface Subject {
   unjournaledEnd?: string;
 }
 
-const [docker, sbx] = await Promise.all([sandboxOnFake('docker'), sandboxOnFake('sbx')]);
+const [docker, sbx, e2b] = await Promise.all([sandboxOnFake('docker'), sandboxOnFake('sbx'), sandboxOnFake('e2b')]);
 
 const SUBJECTS: Subject[] = [
   {
@@ -104,6 +106,19 @@ const SUBJECTS: Subject[] = [
     // An sbx sandbox's name starts with its journal's id, which follows the subject's HOME.
     display: { label: expect.stringMatching(/^teamai-[0-9a-f]{16}-r0123abcd-a0123abcd \(sbx\)$/), fields: { sandbox: expect.stringMatching(/^teamai-[0-9a-f]{16}-r0123abcd-a0123abcd$/), agent: 'claude' } },
   },
+  {
+    name: 'sandbox on a fake e2b',
+    start: (state) => stdioStepRuntime({ name: 'sandbox', command: e2b.command, args: e2b.args(state) }),
+    options: () => e2b.options,
+    retains: true,
+    journal: (state) => [path.join(state, 'home', '.teamai', 'runtime-state', 'sandbox')],
+    display: { label: expect.stringMatching(/^teamai-[0-9a-f]{16}-r0123abcd-a0123abcd \(e2b\)$/), fields: { sandbox: expect.stringMatching(/^teamai-[0-9a-f]{16}-r0123abcd-a0123abcd$/), template: 'claude' } },
+    guestPath(state, file) {
+      const boxes = path.join(state, 'engine', 'sandboxes');
+
+      return path.join(boxes, fs.readdirSync(boxes)[0], 'root', file);
+    },
+  },
 ];
 
 function pidAlive(pid: number): boolean {
@@ -137,6 +152,7 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
   let worktree: string;
   let state: string;
   const started: StepRuntime<DriverCan>[] = [];
+  const guestFile = (name: string) => subject.guestPath?.(state, path.join(worktree, name)) ?? path.join(worktree, name);
 
   const start = async (): Promise<StepRuntime<DriverCan>> => {
     const runtime = subject.start(state);
@@ -270,7 +286,7 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
     const first = await runtime.exec(request, {}, 'command');
 
     expect(await runtime.exec(request, {}, 'command')).toEqual(first);
-    expect(fs.readFileSync(path.join(worktree, 'runs'), 'utf8')).toBe('x');
+    expect(fs.readFileSync(guestFile('runs'), 'utf8')).toBe('x');
   });
 
   it('answers an exec id repeated while it runs with the same acceptance and outcome, running it once', async () => {
@@ -281,12 +297,12 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
     let accepted = 0;
     const events = { onAccepted: () => { accepted += 1; } };
     const first = runtime.exec(request, events, 'command');
-    expect(await until(() => fs.existsSync(path.join(worktree, 'runs')))).toBe(true);
+    expect(await until(() => fs.existsSync(guestFile('runs')))).toBe(true);
     const repeated = runtime.exec(request, events, 'command');
 
     expect(await Promise.all([first, repeated])).toEqual([{ kind: 'exited', code: 0, stdout: 'once' }, { kind: 'exited', code: 0, stdout: 'once' }]);
     expect(accepted).toBe(2);
-    expect(fs.readFileSync(path.join(worktree, 'runs'), 'utf8')).toBe('x');
+    expect(fs.readFileSync(guestFile('runs'), 'utf8')).toBe('x');
   });
 
   it('collects a failed exec and leaves its work in the place', async () => {
@@ -306,7 +322,7 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
     if (opened.kind !== 'ready') throw new Error('not opened');
     const request = execRequest(opened.handle, ['/bin/sh', '-c', 'sleep 30 & echo $! > child.pid; wait']);
     const ending = runtime.exec(request, {}, 'command');
-    const pidFile = path.join(worktree, 'child.pid');
+    const pidFile = guestFile('child.pid');
     expect(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '')).toBe(true);
     const child = Number(fs.readFileSync(pidFile, 'utf8').trim());
 
@@ -350,7 +366,7 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
 
     try {
       for (const root of journal) setDirModes(root, 0o500);
-      fs.writeFileSync(path.join(worktree, 'release'), '');
+      fs.writeFileSync(guestFile('release'), '');
 
       const end = await ended;
 
@@ -387,7 +403,7 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
     if (opened.kind !== 'ready') throw new Error('not opened');
     const request = execRequest(opened.handle, ['/bin/sh', '-c', 'echo $$ > shell.pid; sleep 30']);
     void first.exec(request, {}, 'command');
-    const pidFile = path.join(worktree, 'shell.pid');
+    const pidFile = guestFile('shell.pid');
     expect(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '')).toBe(true);
     const shell = Number(fs.readFileSync(pidFile, 'utf8').trim());
     await first.dispose();
@@ -412,7 +428,7 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
     if (opened.kind !== 'ready') throw new Error('not opened');
     const request = execRequest(opened.handle, ['/bin/sh', '-c', 'echo x >> runs; sleep 30']);
     void first.exec(request, {}, 'command');
-    const runs = path.join(worktree, 'runs');
+    const runs = guestFile('runs');
     expect(await until(() => fs.existsSync(runs))).toBe(true);
     await first.dispose();
     const second = await start();
@@ -432,7 +448,7 @@ describe.each(SUBJECTS)('StepRuntime scenarios: $name', (subject) => {
     if (opened.kind !== 'ready') throw new Error('not opened');
     const request = execRequest(opened.handle, [process.execPath, '-e', 'require("fs").writeFileSync("started", ""); setTimeout(() => process.stdout.write("finished"), 3000)']);
     void first.exec(request, {}, 'command');
-    expect(await until(() => fs.existsSync(path.join(worktree, 'started')))).toBe(true);
+    expect(await until(() => fs.existsSync(guestFile('started')))).toBe(true);
     // The exec outlasts the wait dispose gives the runtime to exit, so the second runtime gets it still running.
     await first.dispose();
     const second = await start();
@@ -593,7 +609,7 @@ const PROMPT_SUBJECTS: PromptSubject[] = [
     failure: () => ({ code: 'tool_failed', message: expect.any(String) }),
   },
   // The sandbox launches the tool of its image itself, on the attempt's tool home.
-  ...([['docker', docker], ['sbx', sbx]] as const).map(([provider, on]): PromptSubject => {
+  ...([['docker', docker], ['sbx', sbx], ['e2b', e2b]] as const).map(([provider, on]): PromptSubject => {
     const { display } = SUBJECTS.find((subject) => subject.name === `sandbox on a fake ${provider}`) ?? {};
 
     return {
