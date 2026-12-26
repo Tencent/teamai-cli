@@ -103,6 +103,8 @@ function parseCopilotFile(filePath: string): ParsedCopilot | undefined {
       cwd = data.context?.cwd ?? cwd;
       version = data.copilotVersion ?? version;
       first = data.startTime ?? first;
+    } else if (event.type === 'session.resume') {
+      if (data.context?.cwd?.trim()) cwd = data.context.cwd;
     } else if (event.type === 'session.model_change') {
       model = data.newModel ?? model;
     } else if (event.type === 'session.auto_mode_resolved') {
