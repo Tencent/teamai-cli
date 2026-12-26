@@ -396,6 +396,24 @@ scope: 'user',
     expect(removed.length).toBe(0);
   });
 
+  it('removes the team skill outside the member role namespaces (#2467)', async () => {
+    const skillsDir = path.join(localConfig.repo.localPath, 'skills');
+    const rootSkill = path.join(skillsDir, 'shared-skill');
+    const projectSkill = path.join(skillsDir, 'pay', 'pay-check');
+
+    for (const dir of [rootSkill, projectSkill, path.join(skillsDir, 'fe', 'fe-skill')]) {
+      await fse.ensureDir(dir);
+      await fse.writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${path.basename(dir)}\ndescription: d\n---\n`);
+    }
+
+    const member = { ...localConfig, primaryRole: 'fe' };
+
+    expect(await handler.removeItem('shared-skill', teamConfig, member)).toEqual([rootSkill]);
+    expect(await handler.removeItem('pay-check', teamConfig, member)).toEqual([projectSkill]);
+    expect(await fse.pathExists(rootSkill)).toBe(false);
+    expect(await fse.pathExists(projectSkill)).toBe(false);
+  });
+
   it('should not affect other skills when removing one', async () => {
     const keepSkill = path.join(localConfig.repo.localPath, 'skills', 'keep-skill');
     await fse.ensureDir(keepSkill);
