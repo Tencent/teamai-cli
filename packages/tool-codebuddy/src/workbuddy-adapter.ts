@@ -565,18 +565,9 @@ export class WorkBuddyAdapter extends AgentAdapter {
 
     const records: CbWrittenLine[] = [];
 
-    // callId → tool name: so function_call_result lines carry the real tool name (instead of always 'Agent')
+    // callId → tool name of the calls already written: a later turn can reuse a call ID, so resolve
+    // results as they are written instead of pre-filling the map from the whole session.
     const toolNamesByCallId = new Map<string, string>();
-
-    for (const m of session.messages) {
-      for (const b of m.content) {
-        if (b.type === 'tool_call' && b.callId) {
-          toolNamesByCallId.set(b.callId, denormalizeToolName(b.toolName));
-        }
-      }
-    }
-
-    const resultToolName = (callId: string): string | undefined => toolNamesByCallId.get(callId);
 
     // 1. ai-title line
     records.push({
@@ -660,6 +651,8 @@ export class WorkBuddyAdapter extends AgentAdapter {
           const callId = block.callId || `call_${uuidV4()}`;
           const name = denormalizeToolName(block.toolName);
 
+          if (block.callId) toolNamesByCallId.set(block.callId, name);
+
           const providerData: CbFunctionCallProviderData = {
             arguments: block.arguments,
             argumentsDisplayText: argumentsDisplayText(name, block.arguments),
@@ -686,7 +679,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
       for (const block of otherBlocks) {
         if (block.type === 'tool_result') {
           const fcrId = uuidV4();
-          const name = resultToolName(block.callId) ?? 'Agent';
+          const name = toolNamesByCallId.get(block.callId) ?? 'Agent';
           records.push({
             id: fcrId,
             parentId,
