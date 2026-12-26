@@ -36,7 +36,7 @@ describe('portable Git for Windows', () => {
   it.runIf(process.platform === 'win32')('chooses PortableGit separately for each child PATH', async () => {
     vi.resetModules();
     const runtime = await import('../bundled-runtime.js');
-    const installed = vi.spyOn(runtime, 'findGitBashWindows').mockReturnValue(null);
+    const installed = vi.spyOn(runtime, 'findInstalledGitBashWindows').mockReturnValue(null);
 
     try {
       const { commandShell } = await import('../command-shell.js');
@@ -46,6 +46,23 @@ describe('portable Git for Windows', () => {
       }
     } finally {
       installed.mockRestore();
+    }
+  });
+
+  it('uses the PortableGit on the command PATH, not the one on teamai\'s own PATH', async () => {
+    vi.resetModules();
+    const runtime = await import('../bundled-runtime.js');
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    vi.spyOn(runtime, 'findInstalledGitBashWindows').mockReturnValue(null);
+    vi.stubEnv('PATH', path.join(portableGit(workdir()).install, 'cmd'));
+
+    try {
+      const { commandShell } = await import('../command-shell.js');
+      const { install, bash } = portableGit(workdir());
+      expect(commandShell({ PATH: path.join(install, 'cmd') }).shell).toBe(bash);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
     }
   });
 

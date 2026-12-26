@@ -172,7 +172,7 @@ export function queryGitInstallPath(): string | null {
 }
 
 /**
- * Locate Git Bash on Windows. CreateProcess resolves a bare `bash` to
+ * Git Bash of the Git for Windows installed on this machine. CreateProcess resolves a bare `bash` to
  * System32's WSL launcher before any PATH entry (the rationale already
  * documented for ZCode in hooks.ts), and the ZCode cmd fallback is not
  * available to rendered shell-string commands, so on Windows the
@@ -180,7 +180,7 @@ export function queryGitInstallPath(): string | null {
  * first; the HKLM `GitForWindows` key covers custom InstallPath.
  * Returns the exe path, or null when Git is not found.
  */
-export function findGitBashWindows(
+export function findInstalledGitBashWindows(
   env: NodeJS.ProcessEnv = process.env,
   home: string = getUserHome(),
   readInstallPath: () => string | null = queryGitInstallPath,
@@ -218,10 +218,21 @@ export function findPortableGitBashWindows(env: NodeJS.ProcessEnv): string | nul
   const dir = path.dirname(git);
 
   if (!['cmd', 'bin'].includes(path.basename(dir).toLowerCase())) return null;
-  const root = path.dirname(dir);
+  const parent = path.dirname(dir);
+  // A process started from Git Bash has `<root>/mingw64/bin` first on PATH.
+  const root = ['mingw64', 'mingw32'].includes(path.basename(parent).toLowerCase()) ? path.dirname(parent) : parent;
   const bash = path.join(root, 'bin', 'bash.exe');
 
   return fs.existsSync(path.join(root, 'cmd', 'git.exe')) && fs.existsSync(bash) ? bash : null;
+}
+
+/** Git Bash for teamai's own process: the installed one, else the one beside the `git.exe` on PATH. */
+export function findGitBashWindows(
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = getUserHome(),
+  readInstallPath: () => string | null = queryGitInstallPath,
+): string | null {
+  return findInstalledGitBashWindows(env, home, readInstallPath) ?? findPortableGitBashWindows(env);
 }
 
 /**
