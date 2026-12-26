@@ -10,7 +10,9 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 import { typedIn } from '../skill-use.js';
-import { getAdapter } from '../session-flow/adapters/index.js';
+import type { Message } from '@teamai/tool-core/sessions/ir';
+import { CodexAdapter } from '@teamai/tool-core/formats/codex';
+import { getAdapter, SESSION_HOST } from '../session-flow/adapters/index.js';
 
 const ID = '019a0000-0000-7000-8000-0000000000cc';
 
@@ -52,6 +54,25 @@ describe('Codex session titles', () => {
     expect(read.messages[0]?.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Always write tests.') });
     expect(read.messages.flatMap((message) => message.content.map((block) => typedIn(message, block))).filter(Boolean))
       .toEqual(['Fix the retry loop.']);
+  });
+
+  it.each([true, false])('keeps injected text out of typed prompts across a copy to Codex (hasPrompt=%s)', async (hasPrompt) => {
+    const codex = new CodexAdapter('codex', path.join(mocks.home, '.codex', 'sessions'), { ...SESSION_HOST, executablesOf: () => [] });
+    const prompt: Message = { role: 'user', content: [{ type: 'text', text: 'Continue.' }] };
+    const sessionId = await codex.writeSession({
+      sessionId: ID, platform: 'claude-code', cwd: root, title: '', createdAt: '2026-10-20T10:00:00Z', updatedAt: '2026-10-20T10:00:01Z',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Injected instructions only' }], metadata: { isMeta: true } },
+        { ...prompt, metadata: { synthetic: true } },
+        ...hasPrompt ? [prompt] : [],
+      ],
+    });
+    const read = await codex.readSession({ sessionId });
+
+    expect(read.messages[0]?.content[0]).toMatchObject({ text: 'Injected instructions only' });
+    expect(read.messages.slice(0, 2).map((message) => message.metadata?.synthetic)).toEqual([true, true]);
+    expect(read.messages.flatMap((message) => message.content.map((block) => typedIn(message, block))).filter(Boolean))
+      .toEqual(hasPrompt ? ['Continue.'] : []);
   });
 
   it('does not spend a typed turn match on earlier injected text with the same words', async () => {
