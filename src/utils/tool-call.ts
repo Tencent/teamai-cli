@@ -341,7 +341,15 @@ export function classifyToolCall(stdin: HookPayload, agent?: string): ToolCall {
   const command = OptionalTextSchema.parse(input.command);
 
   if (command === undefined) return unknown;
-  const shell = classifyShellCommand(command, { powershell: name.toLowerCase() === 'powershell', home: getUserHome() }, status === 'success');
+  const powershell = name.toLowerCase() === 'powershell';
+  const shell = classifyShellCommand(command, { powershell, home: getUserHome() }, status === 'success');
+
+  // PowerShell resolves both separators even when its tool is inspected on a
+  // POSIX host. Keep rooted Windows paths in their own flavour so a UNC share
+  // is not collapsed into a POSIX path.
+  const resolveCommandPath = (file: string): string =>
+    resolvePath(powershell && !file.startsWith('\\') ? file.replace(/\\/g, '/') : file, cwd);
+
   const output = outputOf(response);
   const optional = output !== undefined ? { output } : {};
 
@@ -356,20 +364,20 @@ export function classifyToolCall(stdin: HookPayload, agent?: string): ToolCall {
 
   if (shell.category === 'search') {
     // A shell search prints paths as its operands wrote them: relative to the cwd.
-    const roots = shell.paths.map((f) => resolvePath(f, cwd));
+    const roots = shell.paths.map(resolveCommandPath);
     // Only a lone search prints its output; after a pipe, what shows may no longer be the file's lines.
-    const target = shell.target !== undefined && shell.simple ? resolvePath(shell.target, cwd) : undefined;
+    const target = shell.target !== undefined && shell.simple ? resolveCommandPath(shell.target) : undefined;
     const paths = content !== undefined ? shownFiles(content, roots, cwd, target, true) : [];
 
     return { category: 'search', paths, status, simple: shell.simple, command, ...optional };
   }
 
   // A read did not read a file its command's error names.
-  const failed = errors.named.map((f) => resolvePath(f, cwd));
+  const failed = errors.named.map(resolveCommandPath);
 
   return {
     category: shell.category,
-    paths: shell.paths.map((f) => resolvePath(f, cwd)).filter((f) => !failed.some((e) => samePath(e, f))),
+    paths: shell.paths.map(resolveCommandPath).filter((f) => !failed.some((e) => samePath(e, f))),
     status,
     simple: shell.simple,
     command,
