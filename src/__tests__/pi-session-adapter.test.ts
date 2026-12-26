@@ -63,6 +63,20 @@ describe('the pi and omp session platforms', () => {
     expect((await adapter.readSession({ sessionId: id })).title).toBe('Renamed');
   });
 
+  it.each([
+    { name: 'Parser handoff', expected: 'Parser handoff' },
+    { name: '', expected: 'Fix the parser' },
+  ])('keeps the latest Pi session name across a branch change (name=$name)', async ({ name, expected }) => {
+    const { adapter, id, cwd } = fixture('pi', [
+      { type: 'session_info', id: 'first', parentId: 'a2', name: 'Original' },
+      { type: 'session_info', id: 'rename', parentId: 'first', name },
+      { type: 'message', id: 'resume', parentId: 'first', message: { role: 'user', content: 'Continue' } },
+    ]);
+
+    expect((await adapter.listConversations(cwd))[0]?.title).toBe(expected);
+    expect((await adapter.readSession({ sessionId: id })).title).toBe(expected);
+  });
+
   it('uses the latest model event in active-branch order', async () => {
     const { adapter, id } = fixture('pi', [{
       type: 'model_change', id: 'm1', parentId: 'a2', timestamp: '2026-01-02T03:04:06Z',
