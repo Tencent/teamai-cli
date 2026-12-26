@@ -496,13 +496,15 @@ describe('teamai score --session', () => {
     expect(printed.mock.calls.map((call) => call.join(' ')).join('\n')).toContain(`First prompt: ${asked}`);
   });
 
-  it('prints the /name args the member typed as the first prompt, not the skill body it loads', async () => {
+  it('uses the typed slash command as the first prompt after compaction', async () => {
     const config = await fixture();
     const cwd = path.join(root, 'app');
     const project = path.join(mocks.home, '.claude', 'projects', encodeCwdClaude(cwd));
     fs.mkdirSync(project, { recursive: true });
     fs.writeFileSync(path.join(project, `${SESSION}.jsonl`), [
-      { type: 'user', uuid: 'u1', parentUuid: null, cwd, sessionId: SESSION, timestamp: '2026-10-20T10:00:00.000Z',
+      { type: 'user', uuid: 'u0', parentUuid: null, isCompactSummary: true, cwd, sessionId: SESSION, timestamp: '2026-10-20T09:59:59.000Z',
+        message: { role: 'user', content: 'Earlier conversation summary.' } },
+      { type: 'user', uuid: 'u1', parentUuid: 'u0', isCompactSummary: false, cwd, sessionId: SESSION, timestamp: '2026-10-20T10:00:00.000Z',
         message: { role: 'user', content: '<command-message>review-notes</command-message>\n<command-name>/review-notes</command-name>\n<command-args>check the README</command-args>' } },
       { type: 'user', uuid: 'u2', parentUuid: 'u1', isMeta: true, cwd, sessionId: SESSION, timestamp: '2026-10-20T10:00:01.000Z',
         message: { role: 'user', content: [{ type: 'text', text: `Base directory for this skill: ${cwd}/.claude/skills/review-notes\n\nHow this team reviews a change.\n\n\nARGUMENTS: check the README` }] } },
@@ -514,6 +516,10 @@ describe('teamai score --session', () => {
 
     data(await tryScorer(config, { session: SESSION, source: 'claude-code', scorers: [quality()] }));
     expect(printed.mock.calls.map((call) => call.join(' ')).join('\n')).toContain('First prompt: /review-notes check the README');
+    expect(fs.readFileSync(path.join(root, 'judged-transcript.md'), 'utf8')).toContain('Earlier conversation summary.');
+    const control = fs.readFileSync(path.join(root, 'transcript-2.md'), 'utf8');
+    expect(control).toContain('/review-notes check the README');
+    expect(control).not.toContain('Earlier conversation summary.');
   });
 
   it('prints the whole /name args the member typed when the args hold a less-than sign', async () => {

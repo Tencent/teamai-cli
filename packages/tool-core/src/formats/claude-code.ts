@@ -200,6 +200,7 @@ const CcRecordSchema = z.object({
   parentUuid: z.string().nullish().catch(undefined),
   isSidechain: JsonValueSchema.optional(),
   isMeta: JsonValueSchema.optional(),
+  isCompactSummary: z.boolean().optional().catch(undefined),
   promptId: OptionalString,
   message: z.object({ content: CcContentSchema, model: OptionalString }).optional().catch(undefined),
 });
@@ -891,6 +892,8 @@ export class ClaudeCodeAdapter extends AgentAdapter {
     }
 
     if (record.isMeta) metadata.isMeta = true;
+
+    if (rtype === 'user' && record.isCompactSummary) metadata.synthetic = true;
 
     if (record.promptId) metadata.promptId = record.promptId;
 
