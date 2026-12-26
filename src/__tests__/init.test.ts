@@ -266,7 +266,7 @@ vi.mock('../utils/prompt.js', async (importOriginal) => ({
 // Prevent process.exit from actually exiting
 const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
 
-import { init, resolveInitProvider, isSelfModeTeam } from '../init.js';
+import { init, resolveInitProvider, isSelfModeTeam, parseRoleSelection } from '../init.js';
 import { GenericGitProvider } from '../providers/git/index.js';
 import { GitLabProvider } from '../providers/gitlab/index.js';
 import { RepoNotFoundError, RepoCreatePermissionError } from '../providers/types.js';
@@ -1971,5 +1971,25 @@ describe('init --provider', () => {
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Set GITLAB_URL=https://gitlab.example.test'));
     expect(vi.mocked(writeFile).mock.calls.find(([p]) => String(p).endsWith('teamai.yaml'))).toBeUndefined();
     expect(saveLocalConfigForScope).not.toHaveBeenCalled();
+  });
+});
+
+describe('parseRoleSelection (#2266)', () => {
+  it.each([
+    ['1junk,2'],
+    ['1.5'],
+    ['1e0'],
+    ['1,garbage,2'],
+    ['1,,2'],
+  ])('rejects the malformed selection %j instead of parsing a numeric prefix', (answer) => {
+    expect(() => parseRoleSelection(answer, 3)).toThrow(/role numbers/);
+  });
+
+  it('still accepts a complete comma-separated decimal selection', () => {
+    expect(parseRoleSelection(' 2 , 1 ', 3)).toEqual([2, 1]);
+  });
+
+  it('still rejects an out-of-range complete decimal', () => {
+    expect(() => parseRoleSelection('9', 3)).toThrow(/out of range/);
   });
 });
