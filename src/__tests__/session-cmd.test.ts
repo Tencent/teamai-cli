@@ -1486,6 +1486,20 @@ describe('session migrate --json', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('copies the exact id even when a backup with the same prefix is listed first', async () => {
+    fakeAdapter([mkSession({ sessionId: 's-1-backup' }), mkSession({ sessionId: 's-1' })], 'fakeplat');
+    const copy = vi.fn(() => ({ status: 'done', sessionId: 'tgt-1', cwd: '/run/dir', reused: false, fidelity }));
+    mocks.copyResult = copy;
+
+    await runSession('migrate', 's-1', '-s', 'fakeplat', '-t', 'tgtplat', '--cwd', '/run/dir', '--json');
+
+    expect(envelope().error).toBeUndefined();
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(copy).toHaveBeenCalledWith(expect.objectContaining({
+      from: expect.objectContaining({ sessionId: 's-1', filePath: '/fake/s-1.jsonl' }),
+    }));
+  });
+
   it('names an id prefix that matches several sessions ambiguous_id', async () => {
     fakeAdapter([mkSession({ sessionId: 's-1a' }), mkSession({ sessionId: 's-1b' })], 'fakeplat');
 
