@@ -137,3 +137,38 @@ describe('dashboard workflow runs', () => {
     });
   }, 120_000);
 });
+
+describe('dashboard self-improvement setup', () => {
+  it('finds the loop and regression jobs in CNB and Orange CI files', async () => {
+    repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-dashboard-ci-')));
+    const home = path.join(repo, 'home');
+    const teamHome = path.join(home, '.teamai');
+    const teamRepo = path.join(repo, 'team');
+    fs.mkdirSync(teamHome, { recursive: true });
+    fs.mkdirSync(teamRepo);
+    fs.writeFileSync(path.join(teamHome, 'config.yaml'), JSON.stringify({
+      repo: { kind: 'git', localPath: teamRepo, remote: '' },
+      username: 'fixture', scope: 'user',
+    }));
+    fs.writeFileSync(path.join(teamRepo, '.cnb.yml'), [
+      'main:', '  push:', '    - stages:',
+      '        - script: npx teamai-cli self-improvement run review-quality --tools default=claude --sandbox', '',
+    ].join('\n'));
+    fs.writeFileSync(path.join(teamRepo, '.orange-ci.yml'), [
+      'main:', '  merge_request:', '    - stages:',
+      '        - name: Run regressions', '          script:',
+      '            - npx teamai-cli benchmark run regressions --sandbox', '',
+    ].join('\n'));
+    for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['commit', '-qm', 'Configure CI']]) {
+      execFileSync('git', args, { cwd: teamRepo });
+    }
+
+    const base = await startDashboard(home, { ...process.env, HOME: home, USERPROFILE: home });
+    const response = await fetch(`${base}/api/self-improvement?workspace=user`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      configured: true,
+      setup: { jobs: { improve: '.cnb.yml', proof: '.orange-ci.yml' } },
+    });
+  });
+});

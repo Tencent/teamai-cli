@@ -103,7 +103,7 @@ The git repo that holds the team's **resources**.
 _Avoid_: team clone (that is the local copy), source repo
 
 **Repo provider**:
-Where the **team repo** is hosted, as `teamai init --provider` names it: `github`, `gitlab`, `tgit`, `cnb`, `gitcode`, or plain `git`.
+Where the **team repo** is hosted, as `teamai init --provider` names it: `github`, `gitlab`, `tgit`, `cnb`, `gitcode`, `codeup`, or plain `git`.
 _Avoid_: bare provider where a **model provider** could be meant, host
 
 **Team repo mode**:
@@ -262,7 +262,7 @@ What a hook or a pull costs in **agent wait**, counted as the processes it start
 _Avoid_: benchmark (that is `teamai benchmark`), perf test
 
 **Hook form**:
-How teamai writes its built-in hooks into one hook file: waited, through a login shell, as a project file a repository may commit always keeps them; unwaited, where the **tool** starts the hook and does not wait for it; or login-deferred, where the hook starts teamai without a login shell and the background pass gets the login environment. A **tool**'s facts and its installed version decide the form of the member's own file on macOS and Linux; on Windows it stays waited.
+How teamai writes its built-in hooks into one hook file: waited, through a login shell, as a project file a repository may commit always keeps them; unwaited, where the **tool** starts the hook and does not wait for it; or login-deferred, where the hook starts teamai without a login shell and the background pass gets the login environment. A **tool**'s facts and its installed version decide the form of the member's own file on macOS and Linux; on Windows only Codex can use the unwaited form, and no tool defers a login shell.
 _Avoid_: hook mode, hook style
 
 **Agent context budget**:

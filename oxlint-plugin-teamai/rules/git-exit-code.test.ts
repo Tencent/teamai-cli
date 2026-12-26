@@ -45,6 +45,9 @@ rule.valid('allows a symbolic-ref that fails loudly', `const head = (await git(d
 rule.valid('allows an exit-code question read through gitAnswer', `const reached = gitAnswer(await git(root, ['merge-base', '--is-ancestor', a, b]));`);
 rule.valid('allows an exit-code question read through gitAnswer without await', `const reached = gitAnswer(result(['cat-file', '-e', sha]));`);
 rule.valid('allows a git call that is not an exit-code question', `const { code, stderr } = await git(root, ['merge', '--no-edit', sha]);`);
+rule.valid('keeps a diff of a file named like a flag', `const patch = await git.raw(['diff', '--', '--quiet']);`);
+rule.valid('keeps a path after the separator in check-ignore', `const match = await git(root, ['check-ignore', '--', '-q']);`);
+rule.invalid('still checks flags before the path separator', `await git.raw(['diff', '--quiet', '--', file]);`);
 rule.valid('leaves tests alone', `await git.raw(['merge-base', '--is-ancestor', a, b]);`, { filename: 'src/__tests__/x.test.ts' });
 
 it('holds the production source of this checkout, packages included, and no test', () => {

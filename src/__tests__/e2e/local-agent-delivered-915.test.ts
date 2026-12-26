@@ -95,13 +95,15 @@ function machine(name: string) {
       const lines = fs.readFileSync(config, 'utf8').split('\n').filter((line) => !line.startsWith('gitExcludeEnabled:'));
       fs.writeFileSync(config, [...lines.filter(Boolean), `gitExcludeEnabled: ${on}`, ''].join('\n'));
     },
-    async sessionStart(cwd: string, commands: MockCommand[]): Promise<void> {
+    async enroll(cwd: string): Promise<void> {
       // The local agent serves only a workspace enrolled by `teamai bind-project`.
-      if (!enrolled.has(cwd)) {
-        const enroll = await cli(['bind-project', '--skip'], cwd);
-        expect(enroll.code, enroll.output).toBe(0);
-        enrolled.add(cwd);
-      }
+      if (enrolled.has(cwd)) return;
+      const enroll = await cli(['bind-project', '--skip'], cwd);
+      expect(enroll.code, enroll.output).toBe(0);
+      enrolled.add(cwd);
+    },
+    async sessionStart(cwd: string, commands: MockCommand[]): Promise<void> {
+      await this.enroll(cwd);
       server.seedCommands(commands);
       const run = await cli(['hook-dispatch', 'session-start', '--tool', 'claude'], cwd,
         JSON.stringify({ cwd, session_id: `s-${path.basename(cwd)}`, hook_event_name: 'SessionStart', source: 'startup' }));
@@ -145,6 +147,7 @@ describe.skipIf(process.platform === 'win32')('the HTTP local agent keeps what i
     const m = machine('http');
     const app = await m.project('app');
     const side = await m.project('side');
+    await m.enroll(side);
     m.setFlag(app, true);
     const status = (cwd: string): string[] => m.git(['status', '--porcelain', '-uall'], cwd).out.split('\n').filter(Boolean);
     const ignored = (cwd: string, rel: string): boolean => m.git(['check-ignore', '-q', rel], cwd).code === 0;
@@ -210,6 +213,7 @@ describe.skipIf(process.platform === 'win32')('the HTTP local agent keeps what i
     fs.appendFileSync(userConfig, 'gitExcludeEnabled: true\n');
     const app = await m.project('app');
     const side = await m.project('side');
+    await m.enroll(side);
     m.setFlag(app, true);
     m.setFlag(side, true);
     const added = m.git(['worktree', 'add', '-q', path.join(path.dirname(app), 'app-wt'), '-b', 'wt'], app);

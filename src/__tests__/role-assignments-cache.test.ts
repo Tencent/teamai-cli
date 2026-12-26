@@ -313,6 +313,10 @@ describe('what a delivered team revision names, kept for later processes', () =>
     sandbox = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'teamai-delivered-rev-cache-')));
     process.env.HOME = sandbox;
     vi.stubEnv('USERPROFILE', sandbox);
+    // Hermes defaults to LOCALAPPDATA on Windows, outside the fixture HOME.
+    vi.stubEnv('LOCALAPPDATA', path.join(sandbox, 'AppData', 'Local'));
+    vi.stubEnv('HERMES_HOME', undefined);
+    vi.stubEnv('HERMES_DATA_DIR_SUFFIX', undefined);
     useTmp(path.join(sandbox, 'AppData', 'Local', 'Temp'));
     upstream = path.join(sandbox, 'upstream');
     clone = path.join(sandbox, 'clone');
@@ -351,6 +355,18 @@ describe('what a delivered team revision names, kept for later processes', () =>
 
     expect([await named(), await commitOf()]).toEqual([['review'], commit]);
     expect(revisionReads()).toEqual([]);
+  });
+
+  it('omits a delivered skill when another tool has an unrecorded copy with the same name', async () => {
+    expect(await named()).toEqual(['review']);
+
+    const hermesHome = path.join(sandbox, 'hermes');
+    const copy = path.join(hermesHome, 'skills', 'review');
+    vi.stubEnv('HERMES_HOME', hermesHome);
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(path.join(copy, 'SKILL.md'), 'local review\n', 'utf-8');
+
+    expect(await named()).toEqual([]);
   });
 
   it('reads them again from a clone removed and cloned again', async () => {

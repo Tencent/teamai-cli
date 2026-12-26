@@ -44,9 +44,11 @@ const DETECTORS: Record<ToolId, VersionDetector | null> = {
   hermes: BUILT_IN_FACTS.hermes.detect.hermes,
   dsh: BUILT_IN_FACTS.dsh.detect.dsh,
   workbuddy: BUILT_IN_FACTS.codebuddy.detect.workbuddy,
+  workbuddypro: BUILT_IN_FACTS.codebuddy.detect.workbuddypro,
   opencode: null,
   muse: BUILT_IN_FACTS.muse.detect.muse,
   agy: BUILT_IN_FACTS.agy.detect.agy,
+  grok: BUILT_IN_FACTS.grok.detect.grok,
 };
 
 /** The detector for `agentType`: a tool's, or the CodeBuddy IDE's (`codebuddy-ide`). */

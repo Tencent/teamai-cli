@@ -20,6 +20,36 @@ export interface FrontmatterData {
   [field: string]: FrontmatterValue;
 }
 
+/** A value accepted when serializing frontmatter (superset of FrontmatterValue for TOML-derived fields). */
+export type FrontmatterInputValue = FrontmatterValue | bigint | FrontmatterInputValue[] | FrontmatterInputData;
+
+/** A frontmatter mapping accepted by {@link stringifyFrontmatter}. */
+export interface FrontmatterInputData {
+  [field: string]: FrontmatterInputValue;
+}
+
+const DISABLED_JS_ENGINE = {
+  parse(): never {
+    throw new Error('JavaScript frontmatter is disabled.');
+  },
+  stringify(): never {
+    throw new Error('JavaScript frontmatter is disabled.');
+  },
+};
+
+/**
+ * Options passed to every gray-matter call: disables the built-in JavaScript
+ * (`eval`) engine for every alias (`js`, `javascript`, case-insensitive) and
+ * bypasses gray-matter's module-level cache (which shares mutable `data`
+ * references and caches failed parses).
+ */
+const SAFE_MATTER_OPTIONS = {
+  engines: {
+    js: DISABLED_JS_ENGINE,
+    javascript: DISABLED_JS_ENGINE,
+  },
+};
+
 /** Result of splitting a document into its YAML frontmatter and body. */
 export interface FrontmatterSplit {
   /** Parsed frontmatter fields. Empty object when absent or unparseable. */
@@ -79,9 +109,9 @@ export function splitFrontmatter(content: string): FrontmatterSplit {
     let valid = false;
 
     try {
-        // Passing options disables gray-matter's module-level cache. Cache entries
-        // otherwise survive parse failures and share mutable `data` references.
-        const parsed = matter(raw, {});
+        // Passing options disables gray-matter's module-level cache and its
+        // JavaScript eval engine.
+        const parsed = matter(raw, SAFE_MATTER_OPTIONS);
         // gray-matter types `data` as `any`; FRONTMATTER_BLOCK admits no
         // language tag on the fence, so it is always YAML from js-yaml's safe
         // schema, i.e. a FrontmatterValue.
@@ -98,6 +128,32 @@ export function splitFrontmatter(content: string): FrontmatterSplit {
     }
 
     return { data, valid, body, raw };
+}
+
+/** Result of strictly parsing a document's frontmatter and body. */
+export interface ParsedMatter {
+  data: FrontmatterData;
+  content: string;
+}
+
+/**
+ * Parse frontmatter strictly with gray-matter's JavaScript engine disabled and
+ * without its module-level cache.
+ *
+ * Throws on malformed YAML or `---js` / `---javascript` fences so callers that
+ * fall back or report parse errors keep their existing error path; non-mapping
+ * YAML roots (scalars, sequences, null) yield an empty data object.
+ */
+export function parseMatter(content: string): ParsedMatter {
+    const parsed = matter(content, SAFE_MATTER_OPTIONS);
+    // gray-matter types `data` as `any`; with JavaScript engines disabled,
+    // only js-yaml's safe schema and JSON remain, yielding a FrontmatterValue.
+    const parsedData: FrontmatterValue | undefined = parsed.data;
+
+    return {
+        data: isPlainRecord(parsedData) ? { ...parsedData } : {},
+        content: parsed.content,
+    };
 }
 
 /** Parse frontmatter fields and body from a document. */
@@ -121,7 +177,10 @@ export function hasFrontmatter(content: string): boolean {
  * Serialize frontmatter data and a body into a document string.
  *
  * Produces LF-delimited output in the form `---\n<yaml>---\n<body>`.
+ * Passes `{ content: body }` so gray-matter never re-parses `body` as
+ * frontmatter (which would otherwise run its default engines on a body
+ * beginning with `---js`).
  */
-export function stringifyFrontmatter(data: FrontmatterData, body: string): string {
-    return matter.stringify(body, data);
+export function stringifyFrontmatter(data: FrontmatterInputData, body: string): string {
+    return matter.stringify({ content: body }, data, SAFE_MATTER_OPTIONS);
 }

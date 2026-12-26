@@ -212,10 +212,10 @@ const committedRubrics = new Map<string, Promise<readonly string[] | undefined>>
  * no such scorer at it.
  */
 async function committedRubric(config: LocalConfig, { scorer, sourceHash, teamRevision }: { scorer: string; sourceHash: string; teamRevision: string }): Promise<readonly string[] | undefined> {
-  const listed = await teamGit(config, ['ls-tree', '-r', '--name-only', teamRevision, '--', 'scorers']);
+  const listed = await teamGit(config, ['ls-tree', '-r', '-z', '--name-only', teamRevision, '--', 'scorers']);
 
   if (listed.code !== 0) return undefined;
-  const tracked = listed.stdout.split('\n').filter(Boolean);
+  const tracked = listed.stdout.split('\0').filter(Boolean);
   const isRootOrNamespace = (dir: string) => [path.posix.dirname(dir), path.posix.dirname(path.posix.dirname(dir))].includes('scorers');
   const sources = tracked.filter((file) => (path.posix.basename(file) === `${scorer}.md` && isRootOrNamespace(file)) || (path.posix.basename(file) === SCORER_MARKER && path.posix.basename(path.posix.dirname(file)) === scorer && isRootOrNamespace(path.posix.dirname(file))));
 

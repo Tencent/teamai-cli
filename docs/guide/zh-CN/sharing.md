@@ -395,7 +395,7 @@ builtin:
     Hook dispatch stop: { timeout: 30 }
 ```
 
-每次工具调用只跑一条 `PostToolUse` 条目 `Hook dispatch post-tool-use wildcard`，`TodoWrite` 提醒也在里面跑。在 macOS 和 Linux 上，Claude Code 2.1.119 及以上时，`~/.claude/settings.json` 里这个 key 写成两条：一条给除 `TodoWrite` 以外的所有工具，Claude Code 不等它；另一条给 `TodoWrite`，让提醒在同一轮就到 agent。低于 2.1.119 或读不到版本时，单条条目通过 `~/.teamai/bin/teamai` 启动 teamai，加载你的 profile 和团队 env 的 login shell 只在后台进程里运行；没有这个文件时照旧运行。`~/.claude/settings.json` 里的 `UserPromptSubmit` 条目在任何版本下都这样启动 teamai；在 teamai 从 login shell 里确认这个会话的目录不走 HTTP 同步之前，提示仍在 login shell 里应答。仓库里的 `.claude/settings.json` 仍是单条。`~/.codex/hooks.json` 仍是单条：teamai 找到的每个 Codex 构建（PATH 上的 `codex` 和桌面应用自带的）都在 0.148.0 及以上时，Codex 不等它；否则它像上面那样通过 `~/.teamai/bin/teamai` 启动 teamai，那里的 `UserPromptSubmit` 条目在任何版本下都这样启动。`claude-internal` 和 `tclaude`、`codex-internal` 和 `tcodex` 的 hook 文件，在任何版本下都采用其原版工具低于上述版本时的形式。在 Windows 上，这些文件都保留单条、等待的条目。把任一工具升级或降级跨过这些版本后，下一次会话启动或 `teamai pull` 会改写这条。禁用这个 key 或给它设超时，两条都生效。把 `Hook dispatch post-tool-use TodoWrite` 写进 `disabled` 仍然会关掉提醒。给这个 key 设超时不起作用，`teamai doctor` 会提示。
+每次工具调用只跑一条 `PostToolUse` 条目 `Hook dispatch post-tool-use wildcard`，`TodoWrite` 提醒也在里面跑。在 macOS 和 Linux 上，Claude Code 2.1.119 及以上时，`~/.claude/settings.json` 里这个 key 写成两条：一条给除 `TodoWrite` 以外的所有工具，Claude Code 不等它；另一条给 `TodoWrite`，让提醒在同一轮就到 agent。低于 2.1.119 或读不到版本时，单条条目通过 `~/.teamai/bin/teamai` 启动 teamai，加载你的 profile 和团队 env 的 login shell 只在后台进程里运行；没有这个文件时照旧运行。`~/.claude/settings.json` 里的 `UserPromptSubmit` 条目在任何版本下都这样启动 teamai；在 teamai 从 login shell 里确认这个会话的目录不走 HTTP 同步之前，提示仍在 login shell 里应答。仓库里的 `.claude/settings.json` 仍是单条。`~/.codex/hooks.json` 仍是单条：teamai 找到的每个 Codex 构建（PATH 上的 `codex` 和桌面应用自带的）都在 0.148.0 及以上时，Codex 不等它；否则它像上面那样通过 `~/.teamai/bin/teamai` 启动 teamai，那里的 `UserPromptSubmit` 条目在任何版本下都这样启动。`claude-internal` 和 `tclaude`、`codex-internal` 和 `tcodex` 的 hook 文件，在任何版本下都采用其原版工具低于上述版本时的形式。在 Windows 上，Codex 的 `PostToolUse` 也按上述版本判断是否异步执行。其他条目仍同步执行，所有工具都不延后启动 login shell。把任一工具升级或降级跨过这些版本后，下一次会话启动或 `teamai pull` 会改写这条。禁用这个 key 或给它设超时，两条都生效。把 `Hook dispatch post-tool-use TodoWrite` 写进 `disabled` 仍然会关掉提醒。给这个 key 设超时不起作用，`teamai doctor` 会提示。
 
 只给一个项目时写到 `hooks/<ns>/hooks.yaml`。
 
@@ -667,6 +667,8 @@ teamai mcp remove
 ```
 
 `mcp inject` 和 `mcp remove` 遇到无法读取或解析的工具配置时返回退出码 1，`--dry-run` 也一样，包括 Codex 的 `config.toml` 存在 TOML 语法错误的情况；文件开头的 UTF-8 BOM 可以正常处理。其他工具仍可能更新；命令会列出这些变更，并报告操作未完成。修复警告中指出的配置后，重新运行该命令。无法读取的配置及其归属记录会保留，供重试使用。`uninstall` 同样保留归属记录并返回退出码 1，直到配置修复后重试。
+
+如果 MCP 变更会生成无效的 Codex TOML，TeamAI 会保留原配置及其归属记录。如果 `mcp_servers` 使用内联表，请先改用 `[mcp_servers.<name>]` 表再重试。
 
 Muse 调整 JSON 对象的键顺序不会被视为个人修改。移除时会核对记录的内容（包括嵌套对象），仍会保留实际修改过命令、参数或环境变量的 server。旧记录如果没有内容指纹，需要团队 Git 历史中与原 hash 匹配的定义作为依据；无法证明时会保留 server 并提示。
 

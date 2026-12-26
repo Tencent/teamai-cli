@@ -46,7 +46,7 @@ export interface McpFileObservation {
   /** It may hold a value teamai resolved (resolvedValueEvidence). */
   holding: boolean;
   /** The server names managed-mcp.json records for it now. */
-  owned: string[];
+  owned: readonly string[];
   /** Whether git tracks it, for a file recorded (or to record) as one it tracked: kept, whatever it holds, while git does. */
   tracked?: boolean;
   /** `tool` does not map the file today, another tool does: `holding` says whether it holds what teamai may have written for `tool`. */

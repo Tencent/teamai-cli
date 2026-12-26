@@ -24,6 +24,8 @@ Act on `data.describe.ask.kind`:
 - `denied`: tell the person `ask.reason`. Nothing is left to run here.
 - `tool`: this session names no tool, and the run needs one. In `ask.describe`, replace `{tool}` with the entry of `ask.tools` for the tool you work in, run it, and act on its reply instead. When none of them is the tool you work in, tell the person `ask.reason`.
 
+The workflow fills the inputs listed in `data.describe.workflow.defaultedInputs`. Pass a defaulted input in `--inputs` when the task calls for an override.
+
 Done when a reply carries `data.turn` with a `run` id, a start in the background ended, or the person has `ask.reason`.
 
 ## In the background

@@ -35,31 +35,44 @@ function git(args: string[], cwd: string): string {
 }
 
 /** `gh` answering for PR 7 ("Retry flaky upload") and PR 8 ("Cache warmup"), with no review threads. */
-const FAKE_GH = `#!/usr/bin/env bash
-if [ "$1" = api ]; then echo '[]'; exit 0; fi
-n="$3"
-case "$1 $2" in
-  "pr view") if [ "$n" = 8 ]; then t="Cache warmup"; else t="Retry flaky upload"; fi
-    echo "{\\"title\\":\\"$t\\",\\"body\\":\\"Body of $t.\\",\\"author\\":{\\"login\\":\\"dev\\"},\\"mergedAt\\":\\"2026-09-20T10:00:00Z\\",\\"commits\\":[{\\"oid\\":\\"abc12345\\",\\"messageHeadline\\":\\"change $n\\"}]}" ;;
-  "pr diff") printf 'diff --git a/up.ts b/up.ts\\n+retry(3)\\n' ;;
-  *) echo "fake gh: $*" >&2; exit 1 ;;
-esac
+const FAKE_GH = `const [command, verb, number] = process.argv.slice(2);
+if (command === 'api') {
+  console.log('[]');
+} else if (command === 'pr' && verb === 'view') {
+  const title = number === '8' ? 'Cache warmup' : 'Retry flaky upload';
+  console.log(JSON.stringify({ title, body: 'Body of ' + title + '.', author: { login: 'dev' },
+    mergedAt: '2026-09-20T10:00:00Z', commits: [{ oid: 'abc12345', messageHeadline: 'change ' + number }] }));
+} else if (command === 'pr' && verb === 'diff') {
+  console.log('diff --git a/up.ts b/up.ts\\n+retry(3)');
+} else {
+  console.error('fake gh:', process.argv.slice(2).join(' '));
+  process.exitCode = 1;
+}
 `;
+
+function writeFakeCommand(bin: string, name: string, script: string): void {
+  const command = path.join(bin, name);
+  if (process.platform === 'win32') {
+    fs.writeFileSync(`${command}.cjs`, script);
+    fs.writeFileSync(`${command}.cmd`, `@"${process.execPath}" "${command}.cjs" %*\r\n`);
+  } else {
+    fs.writeFileSync(command, `#!${process.execPath}\n${script}`, { mode: 0o755 });
+  }
+}
 
 /**
  * `claude` writing "Lesson of <MR title>", logging each MR title it was asked about and the prompt's language.
  * `--version` answers as Claude Code does and is no AI call, so it logs nothing.
  */
 function fakeClaude(bin: string, log: string): void {
-  fs.writeFileSync(path.join(bin, 'claude'), `#!${process.execPath}
-const fs = require('fs');
+  writeFakeCommand(bin, 'claude', `const fs = require('fs');
 if (process.argv[2] === '--version') { process.stdout.write('2.1.322 (Claude Code)\\n'); process.exit(0); }
 let stdin = ''; process.stdin.on('data', (d) => stdin += d); process.stdin.on('end', () => {
   const title = /MR (?:title|标题)[:：] ?(.*)/.exec(stdin)?.[1] ?? 'Unknown';
   fs.appendFileSync(${JSON.stringify(log)}, title + (stdin.includes('Write in English') ? ' (en)' : ' (zh)') + '\\n');
   const reply = '---\\ntitle: "Lesson of ' + title + '"\\nauthor: dev\\ndate: 2026-09-20\\ntags: [retry, s3]\\nconfidence: 0.85\\n---\\n\\n## Background\\n' + title + ' happened.\\n';
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result: reply, usage: { input_tokens: 10, output_tokens: 5 } }));
-});\n`, { mode: 0o755 });
+});\n`);
 }
 
 interface Sandbox {
@@ -80,7 +93,7 @@ async function sandbox(teamYaml: string[] = []): Promise<Sandbox> {
   fs.writeFileSync(path.join(home, '.gitconfig'), '[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[user]\n\tname = t\n\temail = t@t\n');
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'gh'), FAKE_GH, { mode: 0o755 });
+  writeFakeCommand(bin, 'gh', FAKE_GH);
   const log = path.join(root, 'claude.log');
   fakeClaude(bin, log);
   const remote = path.join(root, 'team.git');
@@ -160,14 +173,14 @@ describe('teamai import --from-mr through teamai-import-from-mr', { timeout: 120
     expect(lines(ran.stdout, sb.root)).toEqual([
       'ℹ ✅ Learning draft generated: Lesson of Retry flaky upload',
       'ℹ    Tags: retry, s3',
-      'ℹ Learning written: <sb>/home/.teamai/pending-learnings/lesson-of-retry-flaky-upload-<date>-<id>.md',
+      `ℹ Learning written: ${path.join('<sb>', 'home', '.teamai', 'pending-learnings', 'lesson-of-retry-flaky-upload-<date>-<id>.md')}`,
       '✔ Learning published',
       'ℹ Incremental teamwiki update skipped: no existing evidence for github__acme__app',
       'ℹ Push changes via MR skipped: no teamwiki changes to push',
     ]);
     expect(lines(ran.stderr, sb.root)).toEqual([
       '- Fetching MR data...',
-      '✔ MR data fetched',
+      expect.stringMatching(/^[✔√] MR data fetched$/u),
     ]);
     expect(learnings(sb)).toEqual([expect.stringMatching(published('lesson-of-retry-flaky-upload'))]);
     expect(asked(sb)).toEqual(['Retry flaky upload (zh)']);

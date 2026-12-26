@@ -308,6 +308,25 @@ describe('the shipped skill-data content', () => {
     expect(paths(shippedSkillDigestsMock().PACKAGED_SKILL_DIGESTS)).toEqual(paths(PACKAGED_SKILL_DIGESTS));
   });
 
+  it('owns the discovery stub an earlier release deployed, so pull updates it (#2355)', async () => {
+    // v0.28.0 through v0.30.0 deployed this stub; v0.31.0 changed it, and a
+    // stub the table does not know reads as a member's file and is kept.
+    const { ownedSkillFiles, isOwnedFile } = await import('../skill-owned-files.js');
+    const previous = path.join(ROOT, 'src', '__tests__', 'fixtures', 'packaged-skills', 'teamai-stubs', 'v0.28.0-SKILL.md');
+
+    expect(await isOwnedFile(previous, 'SKILL.md', await ownedSkillFiles('teamai'))).toBe(true);
+  });
+
+  it('records the digest of the stub this checkout deploys, before the next release changes it (#2355)', async () => {
+    // ownedSkillFiles adds the running stub on its own; the table is what the
+    // next release reads, so a stub change must leave its old digest here.
+    const { PACKAGED_SKILL_DIGESTS } = await import('../packaged-skill-digests.js');
+    const { packagedSkillDigest } = await import('../skill-owned-files.js');
+    const stub = fs.readFileSync(path.join(ROOT, 'skills', 'teamai', 'SKILL.md'));
+
+    expect(PACKAGED_SKILL_DIGESTS.get('teamai')?.get('SKILL.md')).toContain(packagedSkillDigest(stub));
+  });
+
 
 });
 

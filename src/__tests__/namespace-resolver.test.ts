@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import fc from 'fast-check';
-import { resolveNamespacedItems, type NamespaceCandidate } from '../namespace-resolver.js';
+import { namespacesNamedBy, resolveNamespacedItems, type NamespaceCandidate } from '../namespace-resolver.js';
 
 function candidate(name: string, namespace: string | null, source = `${namespace ?? 'root'}/${name}`): NamespaceCandidate<string> {
   return { name, source, namespace, value: source };
@@ -143,5 +143,23 @@ describe('resolveNamespacedItems', () => {
 
     expect(result.kind === 'resolved' && result.items.map((item) => item.source))
       .toEqual(['root/w', 'b/x', 'b/z', 'a/y']);
+  });
+});
+
+describe('namespacesNamedBy', () => {
+  it('prefers the exact spelling when the whole list declares both cases', () => {
+    const declared = ['common', 'COMMON', 'alpha'];
+
+    expect(namespacesNamedBy(declared, ['common'])).toEqual(['common']);
+    expect(namespacesNamedBy(declared, ['COMMON'])).toEqual(['COMMON']);
+  });
+
+  it('takes every folded match when the list declares no exact spelling', () => {
+    expect(namespacesNamedBy(['common', 'COMMON'], ['Common'])).toEqual(['common', 'COMMON']);
+  });
+
+  it('names nothing when the request matches nothing, and repeats once', () => {
+    expect(namespacesNamedBy(['alpha'], ['ghost'])).toEqual([]);
+    expect(namespacesNamedBy(['alpha'], ['alpha', 'alpha'])).toEqual(['alpha']);
   });
 });

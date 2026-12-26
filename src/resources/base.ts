@@ -6,10 +6,33 @@ import type { ResourceType, ResourceItem, ResourceDiff, DeliveryTarget, TeamaiCo
 export type PlacementRecords = Pick<State, 'placedRules' | 'placedAgents'>;
 
 import { readFileSafe, writeFile, ensureDir, pathExists } from '../utils/fs.js';
+import { warnOnce } from '../utils/warn-once.js';
 import { getUserHome } from '@teamai/shared/home';
 import type { DeliveryLedger } from './delivered-copies.js';
 
 const TOMBSTONE_FILE = '.removed';
+
+/**
+ * Whether a tombstone entry in `<type>/.removed` is a safe relative resource name.
+ * Rejects empty strings, null bytes, backslashes, absolute or drive-prefixed paths,
+ * and `.` or `..` segments; enforces single-segment names for skills and at most
+ * `<namespace>/<stem>` for agents.
+ */
+export function isSafeTombstoneName(name: string, type: ResourceType): boolean {
+  if (name.length === 0 || name.includes('\0') || name.includes('\\')) return false;
+
+  if (path.posix.isAbsolute(name) || path.win32.isAbsolute(name) || /^[A-Za-z]:/.test(name)) return false;
+
+  const segments = name.split('/');
+
+  if (segments.some((segment) => segment.length === 0 || segment === '.' || segment === '..')) return false;
+
+  if (type === 'rules' || type === 'docs') return true;
+
+  if (type === 'agents') return segments.length <= 2;
+
+  return segments.length === 1;
+}
 
 /**
  * Abstract base class for resource handlers.
@@ -154,15 +177,32 @@ export abstract class ResourceHandler {
 
     if (!content) return new Set();
 
-    return new Set(
-      content.split('\n').map((l) => l.trim()).filter((l) => l.length > 0),
-    );
+    const result = new Set<string>();
+
+    for (const line of content.split('\n')) {
+      const entry = line.trim();
+
+      if (entry.length === 0) continue;
+
+      if (!isSafeTombstoneName(entry, this.type)) {
+        warnOnce(`Ignored unsafe tombstone "${entry}" in ${this.type}/${TOMBSTONE_FILE}.`);
+        continue;
+      }
+
+      result.add(entry);
+    }
+
+    return result;
   }
 
   /**
    * Append a resource name to the tombstone file, deduplicating and sorting.
    */
   async addTombstone(name: string, localConfig: LocalConfig): Promise<void> {
+    if (!isSafeTombstoneName(name, this.type)) {
+      throw new Error(`Invalid tombstone name "${name}" for ${this.type}`);
+    }
+
     const dir = path.join(localConfig.repo.localPath, this.type);
     await ensureDir(dir);
     const tombstonePath = path.join(dir, TOMBSTONE_FILE);

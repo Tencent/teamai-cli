@@ -84,7 +84,7 @@ describe('argvVerdict', () => {
     expect(argvVerdict(['hook-dispatch', 'post-tool-use', '--tool', GIT_HOOK_TOOL], {}, 'darwin')).toEqual({ kind: 'full' });
   });
 
-  it.each(['CURSOR_VERSION', 'COPILOT_PROJECT_DIR'])('runs the full dispatch for a Claude-format hook with %s set, which may be another host\'s', (variable) => {
+  it.each(['CURSOR_VERSION', 'COPILOT_PROJECT_DIR', 'GROK_HOOK_EVENT'])('runs the full dispatch for a Claude-format hook with %s set, which may be another host\'s', (variable) => {
     expect(argvVerdict(READ, { [variable]: '1.2.3' }, 'darwin')).toEqual({ kind: 'full' });
     expect(argvVerdict(READ, { [variable]: ' ' }, 'darwin')).toEqual(PAYLOAD);
   });
@@ -92,6 +92,12 @@ describe('argvVerdict', () => {
   it('keeps Cursor\'s own hooks on the fast path', () => {
     expect(argvVerdict(['hook-dispatch', 'post-tool-use', '--tool', 'cursor'], { CURSOR_VERSION: '1.2.3' }, 'darwin'))
       .toEqual({ kind: 'payload', hook: { event: 'post-tool-use', tool: 'cursor', matcher: '*' } });
+  });
+
+  it('runs the full dispatch for Cursor hooks Grok loaded, and keeps Grok\'s own on the fast path', () => {
+    expect(argvVerdict(['hook-dispatch', 'post-tool-use', '--tool', 'cursor'], { GROK_HOOK_EVENT: 'post_tool_use' }, 'darwin')).toEqual({ kind: 'full' });
+    expect(argvVerdict(['hook-dispatch', 'post-tool-use', '--tool', 'grok'], { GROK_HOOK_EVENT: 'post_tool_use' }, 'darwin'))
+      .toEqual({ kind: 'payload', hook: { event: 'post-tool-use', tool: 'grok', matcher: '*' } });
   });
 
   it('runs the full dispatch in a workflow step, which uses its clone\'s install home', () => {
