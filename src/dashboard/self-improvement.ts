@@ -321,10 +321,7 @@ async function impactOf(config: LocalConfig, { labels, scorer, commit, now, rubr
   return impact;
 }
 
-/**
- * The team repo's CI files, GitHub Actions workflows then `.gitlab-ci.yml`: the first that runs `self-improvement run`,
- * and the first that runs `benchmark run`.
- */
+/** The first CI file for each job: GitHub Actions workflows, then the root CI files in order. */
 async function ciJobs(config: LocalConfig): Promise<Setup['jobs']> {
   const top = (await teamGit(config, ['rev-parse', '--show-toplevel']))?.trim();
 
@@ -333,7 +330,8 @@ async function ciJobs(config: LocalConfig): Promise<Setup['jobs']> {
   const actions = (await fs.readdir(path.join(top, '.github', 'workflows')).catch((): string[] => []))
     .filter((file) => /\.ya?ml$/.test(file)).sort().map((file) => `.github/workflows/${file}`);
 
-  const texts = await Promise.all([...actions, '.gitlab-ci.yml'].map(async (relative) => ({ relative, text: await readRegularFile(path.join(top, relative), 'utf8').catch(() => '') })));
+  const files = [...actions, '.gitlab-ci.yml', '.cnb.yml', '.orange-ci.yml'];
+  const texts = await Promise.all(files.map(async (relative) => ({ relative, text: await readRegularFile(path.join(top, relative), 'utf8').catch(() => '') })));
   const first = (command: RegExp): string | undefined => texts.find(({ text }) => command.test(text))?.relative;
   const [improve, proof] = [first(/\bself-improvement run\b/), first(/\bbenchmark run\b/)];
 

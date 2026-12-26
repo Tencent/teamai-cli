@@ -48,6 +48,7 @@ vi.mock('../config.js', async (importOriginal) => ({
   loadState: vi.fn(),
   saveState: vi.fn(),
   loadLocalConfig: vi.fn(),
+  loadMemberSettings: vi.fn(),
   loadTeamConfig: vi.fn(),
   resolveConfigForDir: vi.fn(),
 }));
@@ -122,7 +123,7 @@ import { readRegularFile, readRegularFileSync } from '@teamai/shared/regular-fil
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { loadState, saveState, loadLocalConfig, loadTeamConfig, resolveConfigForDir } from '../config.js';
+import { loadState, saveState, loadLocalConfig, loadMemberSettings, loadTeamConfig, resolveConfigForDir } from '../config.js';
 import { log } from '@teamai/shared/log';
 import { askConfirmation } from '../utils/prompt.js';
 
@@ -151,6 +152,7 @@ const mockedExecSync = mockExec as Mock;
 const mockedLoadState = loadState as Mock;
 const mockedSaveState = saveState as Mock;
 const mockedLoadLocalConfig = loadLocalConfig as Mock;
+const mockedLoadMemberSettings = loadMemberSettings as Mock;
 const mockedLoadTeamConfig = loadTeamConfig as Mock;
 const mockedReadRegularFile = vi.mocked(readRegularFile);
 const mockedFse = fse as unknown as {
@@ -231,6 +233,7 @@ beforeEach(() => {
     updatePolicy: 'auto',
   });
   mockedLoadTeamConfig.mockResolvedValue(null);
+  mockedLoadMemberSettings.mockResolvedValue({});
   vi.mocked(resolveConfigForDir).mockResolvedValue(null);
   mockedFse.pathExists.mockResolvedValue(false);
   mockedReadRegularFile.mockResolvedValue('');
@@ -604,6 +607,17 @@ describe('doUpdate', () => {
     mockedExecSync.mockResolvedValueOnce({ stdout: '99.0.0\n', stderr: '' });
 
     await doUpdate(workspaceConfig({ updatePolicy: 'auto' }));
+
+    expectNoInstall();
+    expect(mockedLog.debug).toHaveBeenCalledWith('Auto-update skipped: local updatePolicy: skip');
+  });
+
+  it('reads updatePolicy from machine member settings when there is no scope', async () => {
+    mockedLoadLocalConfig.mockResolvedValue(null);
+    mockedLoadMemberSettings.mockResolvedValue({ updatePolicy: 'skip' });
+    mockedExecSync.mockResolvedValueOnce({ stdout: '99.0.0\n', stderr: '' });
+
+    await doUpdate(null);
 
     expectNoInstall();
     expect(mockedLog.debug).toHaveBeenCalledWith('Auto-update skipped: local updatePolicy: skip');
@@ -1721,6 +1735,27 @@ describe('registered copies (#1753)', () => {
 
     expectNoInstall();
     expect(mockSetInstallationUpdate).not.toHaveBeenCalled();
+  });
+
+  it('reads updateOtherInstallations from machine member settings when there is no scope', async () => {
+    mockedLoadLocalConfig.mockResolvedValue(null);
+    mockedLoadMemberSettings.mockResolvedValue({
+      updatePolicy: 'auto',
+      updateOtherInstallations: true,
+    });
+    mockReadInstalledVersion
+      .mockReturnValueOnce('0.21.0')
+      .mockReturnValueOnce(current);
+    mockedExecSync.mockResolvedValue({ stdout: '', stderr: '' });
+
+    await doUpdate(null);
+
+    expect(mockedExecSync).toHaveBeenCalledTimes(1);
+    expect(mockedExecSync).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.arrayContaining(['install', '-g', `${getCurrentPackageName()}@${current}`, '--prefix=/other']),
+      expect.objectContaining({ windowsHide: true }),
+    );
   });
 
   it('updates one registered copy under its own prefix when opted in', async () => {

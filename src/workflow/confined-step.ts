@@ -23,7 +23,7 @@ import type { ConfinedRunReport } from './step-state.js';
 import type { AttemptRun } from './runtimes/attempt.js';
 import { type PromptEnd } from '@teamai/runtime-protocol/step-runtime';
 import { withRetry } from './runtimes/retry-command.js';
-import { readRegularFile } from '@teamai/shared/regular-file';
+import { readConfinedFile } from './confined-place.js';
 
 /** What a driver reports of a confined run, besides the attempt and itself. */
 export type ConfinedStepReport = Pick<ReportInput, 'outcome' | 'outputs' | 'tool' | 'model' | 'tokens' | 'cost' | 'durationMs' | 'confined' | 'message' | 'failure'>;
@@ -87,9 +87,19 @@ async function firstResolving<TTool extends string>({ config, lease }: Pick<Conf
 }
 
 /** The reply schema the lease names, read again here, or why it can no longer be read. */
-async function replySchema(step: string, file: string): Promise<{ ok: true; schema: JsonValue } | { ok: false; failure: WorkflowFailure }> {
+async function replySchema(step: string, dir: string, file: string): Promise<{ ok: true; schema: JsonValue } | { ok: false; failure: WorkflowFailure }> {
+  const read = await readConfinedFile(dir, file);
+
+  if (!read.ok) {
+    if (read.kind === 'outside') {
+      return { ok: false, failure: { code: 'confined_invalid', message: `Step "${step}" replies by the JSON Schema in ${file}, which is not inside ${dir}. Write it again in the step that writes the directory, then retry the step.` } };
+    }
+
+    return { ok: false, failure: { code: 'confined_invalid', message: `Step "${step}" replies by the JSON Schema in ${file}, which is no longer a JSON file. Write it again in the step that writes the directory, then retry the step.` } };
+  }
+
   try {
-    const parsed = JsonValueSchema.safeParse(JSON.parse(await readRegularFile(file, 'utf8')));
+    const parsed = JsonValueSchema.safeParse(JSON.parse(read.text));
 
     if (parsed.success) return { ok: true, schema: parsed.data };
   } catch {
@@ -142,7 +152,7 @@ export async function runConfinedStep(input: ConfinedStepInput): Promise<Confine
     return { kind: 'unresolved', reason: `Step "${lease.step}" runs confined on ${lease.confined.tools.join(', ')}, and none of them resolves its model here. ${found.reasons.join(' ')}` };
   }
 
-  const schema = lease.confined.schema === undefined ? undefined : await replySchema(lease.step, lease.confined.schema);
+  const schema = lease.confined.schema === undefined ? undefined : await replySchema(lease.step, lease.confined.dir, lease.confined.schema);
 
   if (schema && !schema.ok) return { kind: 'ran', report: { outcome: 'failed', tool: found.tool, message: schema.failure.message, failure: schema.failure } };
   const startedAt = Date.now();
@@ -218,7 +228,7 @@ export async function runConfinedStepOnRuntime(input: RuntimeConfinedInput): Pro
   }
 
   const { tool, model, alias } = found;
-  const schema = lease.confined.schema === undefined ? undefined : await replySchema(lease.step, lease.confined.schema);
+  const schema = lease.confined.schema === undefined ? undefined : await replySchema(lease.step, lease.confined.dir, lease.confined.schema);
 
   if (schema && !schema.ok) return { kind: 'ran', report: { outcome: 'failed', tool, message: schema.failure.message, failure: schema.failure } };
   const access = offered(tool)?.access ?? 'full';

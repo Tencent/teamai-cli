@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../config.js')>()),
@@ -13,6 +13,7 @@ vi.mock('../config.js', async (importOriginal) => ({
 vi.mock('@teamai/shared/log', () => ({
   log: {
     dim: vi.fn(),
+    error: vi.fn(),
     info: vi.fn(),
     success: vi.fn(),
   },
@@ -56,6 +57,10 @@ describe('skill exclude commands', () => {
       lastUpdateCheck: null,
       availableUpdate: null,
     });
+  });
+
+  afterEach(() => {
+    process.exitCode = 0;
   });
 
   it('adds sorted exclusions and invalidates the pull revision cache', async () => {
@@ -133,5 +138,61 @@ describe('skill exclude commands', () => {
     expect(saveLocalConfigForScope).not.toHaveBeenCalled();
     expect(loadStateForScope).not.toHaveBeenCalled();
     expect(saveStateForScope).not.toHaveBeenCalled();
+  });
+
+  it('refuses a blank name instead of storing an exclusion that matches nothing', async () => {
+    await excludeAdd(['   '], {});
+    await excludeRemove([''], {});
+
+    expect(log.error).toHaveBeenCalledTimes(2);
+    expect(process.exitCode).toBe(1);
+    expect(saveLocalConfig).not.toHaveBeenCalled();
+  });
+
+  it('trims a padded name before storing it', async () => {
+    await excludeAdd([' z-skill '], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({
+      excludedSkills: ['z-skill'],
+    }));
+  });
+
+  it('persists the trim of a legacy padded entry even when the name is already excluded', async () => {
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, excludedSkills: [' a-skill '] },
+      teamConfig: {} as never,
+    });
+
+    await excludeAdd(['a-skill'], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({
+      excludedSkills: ['a-skill'],
+    }));
+  });
+
+  it('persists the cleanup of a list that only carries duplicates', async () => {
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, excludedSkills: ['a-skill', 'a-skill'] },
+      teamConfig: {} as never,
+    });
+
+    await excludeAdd(['a-skill'], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({
+      excludedSkills: ['a-skill'],
+    }));
+  });
+
+  it('removes a padded legacy entry by its trimmed name and keeps the rest', async () => {
+    vi.mocked(requireInit).mockResolvedValue({
+      localConfig: { ...userConfig, excludedSkills: [' a-skill ', 'b-skill'] },
+      teamConfig: {} as never,
+    });
+
+    await excludeRemove(['a-skill'], {});
+
+    expect(saveLocalConfig).toHaveBeenCalledWith(expect.objectContaining({
+      excludedSkills: ['b-skill'],
+    }));
   });
 });

@@ -460,7 +460,7 @@ export const SOURCE_PULL_TTL_MS = 24 * 60 * 60 * 1000;
 export const TEAMAI_SOURCES_DIR = path.join(getUserHome(), '.teamai', 'sources');
 
 /** Git hosting provider. `git` is the transport-only fallback for arbitrary hosts. */
-export const ProviderNameSchema = z.enum(['tgit', 'github', 'cnb', 'gitlab', 'gitcode', 'git']);
+export const ProviderNameSchema = z.enum(['tgit', 'github', 'cnb', 'gitlab', 'gitcode', 'codeup', 'git']);
 
 export type ProviderName = z.infer<typeof ProviderNameSchema>;
 
@@ -714,6 +714,17 @@ export const DEFAULT_TOOL_PATHS = {
     mcpProject: '.mcp.json',
     userScope: { rules: '.workbuddy/rules', agents: '.workbuddy/agents' },
   },
+  // WorkBuddy Pro mirrors WorkBuddy's layout under its own `.workbuddypro/` root.
+  workbuddypro: {
+    skills: '.workbuddypro/skills',
+    rules: '.codebuddy/rules',
+    settings: '.workbuddypro/settings.json',
+    claudemd: 'AGENTS.md',
+    agents: '.workbuddypro/agents',
+    mcp: '.workbuddypro/mcp.json',
+    mcpProject: '.mcp.json',
+    userScope: { rules: '.workbuddypro/rules', agents: '.workbuddypro/agents' },
+  },
   // OpenCode reads project config from <root>/.opencode/ but user config from
   // ~/.config/opencode/ — a different prefix, hence userScope. Skills are also
   // read natively from .claude/skills, but we write .opencode/skills so an
@@ -755,6 +766,17 @@ export const DEFAULT_TOOL_PATHS = {
     mcp: '.gemini/config/mcp_config.json',
     mcpProject: '.agents/plugins/teamai/mcp_config.json',
     userScope: { skills: '.gemini/config/skills', rules: '.gemini/config/rules', agents: '.gemini/config/agents' },
+  },
+  // Grok reads user files from ~/.grok and project files from <root>/.grok.
+  // MCP servers share config.toml with the rest of the tool's settings.
+  grok: {
+    skills: '.grok/skills',
+    rules: '.grok/rules',
+    agents: '.grok/agents',
+    settings: '.grok/hooks/teamai.json',
+    mcp: '.grok/config.toml',
+    mcpProject: '.grok/config.toml',
+    userScope: { skills: '.grok/skills', rules: '.grok/rules', agents: '.grok/agents', settings: '.grok/hooks/teamai.json' },
   },
 } satisfies Record<ToolId, z.infer<typeof ToolPathsSchema>>;
 
@@ -1401,6 +1423,12 @@ export const StateSchema = z.object({
      * rule and agent folders this scope delivers (#1787), by settings file.
      */
     ruleFolderGrants: z.record(z.string(), z.array(z.string())).optional(),
+    /**
+     * The directories pull made to deliver a rule into, the topmost missing one each time (#2447). A tool's rules
+     * directory goes once teamai's last rule leaves it only when it is one of these or under one: a directory the member
+     * made stays. A record without it, from an older CLI, keeps every rules directory.
+     */
+    createdRuleDirs: z.array(z.string()).optional(),
   })).optional(),
   /**
    * The exclude files holding each git exclude owner's block that this
@@ -2729,7 +2757,7 @@ export interface SearchIndexEntry {
 }
 
 /** Schema version of the on-disk search-index.json (bump on breaking change). */
-export const SEARCH_INDEX_VERSION = 8;
+export const SEARCH_INDEX_VERSION = 9;
 
 /** Per-file derivation only; votes and selection are recomputed on every build. */
 export interface SearchIndexFileCache {

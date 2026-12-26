@@ -8,6 +8,10 @@ import { z } from 'zod';
 import { pathExists } from './utils/fs.js';
 import type { LintResourceGraph } from './lint-resource-graph.js';
 
+const ManifestScanSchema = z.object({
+  lastScan: z.string().refine((value) => Number.isFinite(Date.parse(value))).optional(),
+});
+
 /** The parts of graph-index.json the lint counts; a field of the wrong type reads as absent. */
 const LintedGraphSchema = z.object({
   nodes: z.array(z.object({ slug: z.string().optional().catch(undefined) })),
@@ -165,10 +169,17 @@ export async function lintTeamwiki(opts: {
   } else {
     try {
       const raw = await readRegularFile(manifestPath, 'utf-8');
-      const manifest = JSON.parse(raw);
+      const manifest = ManifestScanSchema.safeParse(JSON.parse(raw));
 
-      if (manifest.lastScan) {
-        const daysSince = (Date.now() - new Date(manifest.lastScan).getTime()) / (1000 * 60 * 60 * 24);
+      if (!manifest.success) {
+        addIssue({
+          severity: 'low',
+          category: 'manifest-corrupt',
+          location: 'teamwiki/source-manifest.json',
+          message: 'source-manifest.json has an invalid lastScan timestamp; refresh it with `teamai import --incremental`',
+        });
+      } else if (manifest.data.lastScan !== undefined) {
+        const daysSince = (Date.now() - Date.parse(manifest.data.lastScan)) / (1000 * 60 * 60 * 24);
 
         if (daysSince > 60) {
           addIssue({

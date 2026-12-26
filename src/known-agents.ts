@@ -24,7 +24,7 @@ import { realHost, toolHome, type Host } from './tool-home.js';
  * Kept small on purpose — the common coding agents, not the full KNOWN_AGENTS list.
  */
 // oxlint-disable-next-line teamai/tool-facts -- the picker's choices in display order; a tool missing here is still detected
-export const SELF_MODE_AGENT_CHOICES = ['claude', 'codex', 'cursor', 'copilot', 'pi', 'joycode', 'codebuddy', 'workbuddy', 'muse', 'agy'] as const satisfies readonly ToolId[];
+export const SELF_MODE_AGENT_CHOICES = ['claude', 'codex', 'cursor', 'copilot', 'pi', 'joycode', 'codebuddy', 'workbuddy', 'muse', 'agy', 'dsh'] as const satisfies readonly ToolId[];
 
 /**
  * Normalize the `--agent` option into a deduplicated id list.
@@ -120,6 +120,7 @@ export const KNOWN_AGENTS: KnownAgent[] = [
   { id: 'zcode', displayName: 'ZCode', category: 'coding', skillsPath: '.zcode/skills' },
   { id: 'muse', displayName: 'Muse Code', category: 'coding', skillsPath: '.config/muse/skills' },
   { id: 'agy', displayName: 'Antigravity', category: 'coding', skillsPath: '.gemini/config/skills' },
+  { id: 'grok', displayName: 'Grok', category: 'coding', skillsPath: '.grok/skills' },
 
   // Lobster family
   { id: 'openclaw', displayName: 'OpenClaw', category: 'lobster', skillsPath: '.openclaw/skills' },
@@ -127,6 +128,7 @@ export const KNOWN_AGENTS: KnownAgent[] = [
   { id: 'easyclaw', displayName: 'EasyClaw', category: 'lobster', skillsPath: '.easyclaw/skills' },
   { id: 'autoclaw', displayName: 'AutoClaw', category: 'lobster', skillsPath: '.openclaw-autoclaw/skills' },
   { id: 'workbuddy', displayName: 'WorkBuddy', category: 'lobster', skillsPath: '.workbuddy/skills' },
+  { id: 'workbuddypro', displayName: 'WorkBuddy Pro', category: 'lobster', skillsPath: '.workbuddypro/skills' },
 
   // DeepSeek Harness (dsh) — plugin-based agent harness. Its skill-filesystem
   // provider scans user skill roots: ~/.dsh/skills (rank 400) and ~/.agents/skills
@@ -216,7 +218,8 @@ export async function seedSelfModeToolDirs(
 
     if (!selfMode && !isCustom) continue;
 
-    const fallbackSkills = KNOWN_AGENTS.find((a) => a.id === id)?.skillsPath;
+    // A known agent that is not a tool teamai ships gets nothing from pull until toolPaths names it, so its default root would stay empty.
+    const fallbackSkills = toolOf(id) !== undefined ? KNOWN_AGENTS.find((a) => a.id === id)?.skillsPath : undefined;
     const agentsDir = ownOf(await locate(id, 'agents', install))?.path ?? null;
     let ensured = await seedToolRoots(id, baseDir, configured[id], agentsDir, fallbackSkills, localConfig.toolRoots);
 

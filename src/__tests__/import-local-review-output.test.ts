@@ -21,6 +21,9 @@ function reviewed(file: string, choice: 'accept' | 'edit' | 'skip', note: string
   return { item: { item: { path: file, file } }, outputs: { choice, note } };
 }
 
+/** Escapes regex metacharacters so a path spliced into a RegExp matches itself on every platform. Same idiom as src/session-flow/scrub.ts. */
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 describe('teamai import classify-reply', () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -115,7 +118,7 @@ describe('teamai import write-learnings', () => {
     });
 
     expect(result.written).toEqual([path.join(repo, 'learnings', `${TODAY}-pod-startup.md`)]);
-    expect(String(vi.mocked(log.error).mock.calls[0]?.[0])).toMatch(new RegExp(`^Failed to write \\[${path.join(repo, 'rules').replaceAll('/', '\\/')}`));
+    expect(String(vi.mocked(log.error).mock.calls[0]?.[0])).toMatch(new RegExp(`^Failed to write \\[${escapeRegExp(path.join(repo, 'rules'))}`));
   });
 
   it('refuses a classification that is not what the classify step passes', async () => {

@@ -1,0 +1,10 @@
+{
+  "name": "@teamai/tool-grok",
+  "private": true,
+  "type": "module",
+  "description": "Grok CLI: its descriptor, launch profile, read-only session platform, token format and version detector; bundled into teamai-cli.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./facts": "./src/facts.ts"
+  }
+}

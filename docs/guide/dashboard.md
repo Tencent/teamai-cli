@@ -9,7 +9,7 @@ teamai dashboard
 teamai dashboard --port 8080
 ```
 
-Open `http://localhost:3721`. The sidebar is Overview, then three groups: Execution (Sessions, Tokens & Cost, Workflow Runs, Scorers, Benchmarks, Distribution), Context (Knowledge Base, Resources), and Improvement (Improvement Center, Self-improvement). Sessions and trends are from this machine; the Knowledge Base and the Improvement Center read the team repo.
+Open `http://localhost:3721`. The sidebar is Overview, then three groups: Execution (Sessions, Tokens & Cost, Workflow Runs, Scorers, Benchmarks, Distribution), Context (Knowledge Base, Resources), and Improvement (Improvement Center, Self-improvement). Sessions and trends are from this machine; the Knowledge Base and the Improvement Center read the team repo; Tokens & Cost shows this machine or the team.
 
 ## Improvement Center
 
@@ -348,7 +348,7 @@ The 7-day trends count only your own sessions: a session teamai launched, such a
 
 ## Tokens & Cost
 
-The **Tokens & Cost** page answers "what did my AI tools cost this week, and where did it go?" for the selected workspace, over 7, 30 or 90 days (UTC):
+The **Tokens & Cost** page answers "what did my AI tools cost this week, and where did it go?" for the selected workspace, over 7, 30 or 90 days (UTC). **This machine**, the view it opens on, counts only the requests of this machine, so two members of one team see different numbers; **Team** shows the [team total](#team-total):
 
 ```text
 Tokens & Cost · 7 days
@@ -396,6 +396,25 @@ The page reads `/api/tokens`, which scripts can read too. The models of the last
 ```bash
 curl -s 'http://localhost:3721/api/tokens?days=30' | jq -r '.byModel[] | select(.pricedRequests == 0) | .model'
 ```
+
+### Team total
+
+**Team** sums the usage each member's `teamai pull` reports to the `teamai-reports` branch (`stats/<member>.yaml`), as your reports checkout held it at your last pull:
+
+```text
+Tokens & Cost · Team · 7 days
+Estimated cost     $412.80   Prior: $388.10 · +6%
+Prompt tokens      301.2M    Cache reads: 91% of the prompt
+All-time tokens    2.4B      Input 41.3M · Output 18.9M · Cache 2.3B · 11 members
+Members reported   83%       10 / 12
+Not in this total: dana, li · A member who turned usage reporting off or has not reported in this window is left out, not counted as 0.
+```
+
+- A member counts toward the window when they reported during it. One who set `usageReportEnabled: false`, or has not run `teamai pull` since the window began, is named under **Not in this total**; the total is that much short, and never treats them as 0.
+- Reports keep tokens per day only for the prompt (input, cache reads and cache writes), so the window shows **Prompt tokens**. **All-time tokens** is every reported token, output included, since each member began reporting.
+- An HTTP team repo has no reports branch, and the Unassigned sessions workspace has no team, so neither has a team total.
+
+Scripts read it from `/api/tokens/team?days=7`, with `&workspace=<id>` from `/api/workspaces`.
 
 ## Session Outcomes
 

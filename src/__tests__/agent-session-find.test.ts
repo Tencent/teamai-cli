@@ -100,6 +100,7 @@ beforeEach(() => {
     ['.cursor', 'projects'],
     ['.local', 'share', 'opencode'],
     ['.workbuddy', 'projects'],
+    ['.workbuddypro', 'projects'],
   ]) {
     fs.mkdirSync(path.join(mocks.home, ...dir), { recursive: true });
   }
@@ -206,7 +207,7 @@ describe('AgentSession.find', () => {
 
   // These stores keep a session under its id alone, so `readSession` falls back to the id across
   // the platform. Every other platform reads only the workspace given.
-  const READ_BY_ID_ANYWHERE = new Set(['codebuddy-ide', 'cursor', 'opencode', 'workbuddy']);
+  const READ_BY_ID_ANYWHERE = new Set(['codebuddy-ide', 'cursor', 'opencode', 'workbuddy', 'workbuddypro']);
 
   it.each(WRITABLE.filter((platform) => READ_BY_ID_ANYWHERE.has(platform)))('%s: a session outside the workspace given is found by its id', async (platform) => {
     const sessionId = await plant(platform, workspace('ws-a'), 'in a');
@@ -328,6 +329,21 @@ describe('AgentSession.find on OpenCode', () => {
         ],
       },
     ]);
+  });
+
+  it('uses the OpenCode message id only once when text follows a tool call in the same reply', async () => {
+    const session = opencodeExportFixture();
+    const reply = session.messages[1];
+    reply.content = [
+      { type: 'tool', id: 'call_1', name: 'read', state: { status: 'completed' } },
+      { type: 'text', text: 'Found the answer.' },
+    ];
+    plantOpencodeSession(dataHome, session);
+
+    const { messages } = await getAdapter('opencode').readSession({ sessionId: session.info.id });
+    expect(messages[1].messageId).toBe(reply.id);
+    expect(messages[3]).toMatchObject({ role: 'assistant', content: [{ type: 'text', text: 'Found the answer.' }] });
+    expect(messages[3].messageId).not.toBe(reply.id);
   });
 
   it('returns the session redacted by default, and raw when scrub is false', async () => {

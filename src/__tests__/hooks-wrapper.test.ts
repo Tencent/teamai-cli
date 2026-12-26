@@ -10,12 +10,18 @@ vi.mock('@teamai/shared/log', () => ({
 }));
 
 const recordedNode = vi.hoisted(() => ({ path: null as string | null }));
+const recordedGitBash = vi.hoisted(() => ({ path: 'C:/Program Files/Git/bin/bash.exe' as string | null }));
 
 // The Node the wrapper records: the bundled runtime's when a test names one, as WorkBuddy's would be.
 vi.mock('../bundled-runtime.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../bundled-runtime.js')>();
 
-  return { ...actual, resolveWorkbuddyNode: () => recordedNode.path ?? actual.resolveWorkbuddyNode() };
+  return {
+    ...actual,
+    resolveWorkbuddyNode: () => recordedNode.path ?? actual.resolveWorkbuddyNode(),
+    // Every Windows test here stands in for a Git Bash install; the real probe reads the registry.
+    findGitBashWindows: () => recordedGitBash.path ?? actual.findGitBashWindows(),
+  };
 });
 
 import { spawnSync } from 'node:child_process';
@@ -186,6 +192,21 @@ describe('reconcileHooksToAllTools — teamai.cmd wrapper (win32)', () => {
     expect(content).toContain('index.js');
     // The POSIX shim stays in place for the tools whose runner is a POSIX shell.
     expect(await fse.pathExists(path.join(tmp, '.teamai', 'bin', 'teamai'))).toBe(true);
+  });
+  // A login-deferred tool on Windows needs the same POSIX shim: the Git Bash login shell is what makes
+  // the hook cost 2-5 s, and the deferred entry is what lets the hook skip it.
+  it("creates the POSIX shim for a login-deferred tool on Windows", async () => {
+    await fse.ensureDir(path.join(tmp, ".claude"));
+
+    await reconcileHooksToAllTools(
+      { claude: { settings: ".claude/settings.json" } },
+      tmp,
+      [],
+      path.join(tmp, "managed-hooks.json"),
+      {},
+    );
+
+    expect(await fse.pathExists(path.join(tmp, ".teamai", "bin", "teamai"))).toBe(true);
   });
 });
 

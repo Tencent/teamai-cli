@@ -45,6 +45,7 @@ const LABELS: ReadonlyMap<string, ToolId> = new Map(Object.entries({
   Cursor: 'cursor',
   CodeBuddy: 'codebuddy',
   WorkBuddy: 'workbuddy',
+  'WorkBuddy Pro': 'workbuddypro',
   'GitHub Copilot CLI': 'copilot',
   OpenCode: 'opencode',
   'Pi Coding Agent': 'pi',
@@ -61,6 +62,7 @@ const LABELS: ReadonlyMap<string, ToolId> = new Map(Object.entries({
   JoyCode: 'joycode',
   'Muse Code': 'muse',
   Antigravity: 'agy',
+  Grok: 'grok',
 } satisfies Record<string, ToolId>));
 
 /** Internal builds the README leaves out. */

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -152,11 +153,13 @@ describe('repo-cache', () => {
 
     describe('writeLastSync / readLastSync', () => {
         it('往返写读一致', async () => {
-            const cacheDir = path.join(tmpDir, 'test-repo');
+            const cacheDir = getRepoCacheDir('github', 'test', 'repo');
             await fs.ensureDir(cacheDir);
+            execFileSync('git', ['init', '-q', cacheDir], { windowsHide: true });
 
             const sha = 'abc123def456789012345678901234567890abcd';
             await writeLastSync(cacheDir, sha);
+            expect(execFileSync('git', ['-C', cacheDir, 'status', '--porcelain'], { encoding: 'utf8', windowsHide: true })).toBe('');
 
             const result = await readLastSync(cacheDir);
             expect(result).not.toBeNull();
@@ -171,9 +174,10 @@ describe('repo-cache', () => {
         });
 
         it('多次写入取最后一次', async () => {
-            const cacheDir = path.join(tmpDir, 'test-repo-2');
+            const cacheDir = getRepoCacheDir('github', 'test', 'repo-2');
             await fs.ensureDir(cacheDir);
 
+            await fs.ensureDir(path.join(cacheDir, '.git'));
             await writeLastSync(cacheDir, 'sha1111');
             await writeLastSync(cacheDir, 'sha2222');
 
