@@ -96,6 +96,17 @@ export function parseGitLabRepoInput(input: string): RepoInfo {
     return buildRepoInfo(sshMatch[1], sshMatch[2], sshMatch[3]);
   }
 
+  // ssh:// URL. The port is the SSH daemon's, so it stays out of the HTTPS URL.
+  const sshUriMatch = trimmed.match(
+    /^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)\/([^/]+?)(?:\.git)?\/?$/i,
+  );
+
+  if (sshUriMatch) {
+    if (otherPlatformHost(sshUriMatch[1])) throw refuseOtherPlatform(sshUriMatch[1]);
+
+    return buildRepoInfo(sshUriMatch[1], sshUriMatch[2], sshUriMatch[3]);
+  }
+
   // Short format: owner/repo or group/subgroup/repo (host = configured default)
   const shortMatch = trimmed.match(
     /^([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*)\/([A-Za-z0-9_.-]+)$/,
@@ -111,7 +122,8 @@ export function parseGitLabRepoInput(input: string): RepoInfo {
       '    owner/repo\n' +
       '    group/subgroup/repo\n' +
       `    https://${GITLAB_HOST}/owner/repo.git\n` +
-      `    git@${GITLAB_HOST}:owner/repo.git`,
+      `    git@${GITLAB_HOST}:owner/repo.git\n` +
+      `    ssh://git@${GITLAB_HOST}:2222/owner/repo.git`,
   );
 }
 
