@@ -2,10 +2,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { addMember, ensureOrigin, memberLayout, setupBaseline } from './members.js';
 import { gitconfigText, TEAM_URL, type World } from './world.js';
 import { parseTarget } from './target.js';
+import * as worldPaths from './world.js';
 
 const RUN = '20261112T113044-479be0';
 
@@ -121,7 +122,13 @@ describe("a world's origin", () => {
     fs.mkdirSync(path.dirname(theirs), { recursive: true });
     fs.writeFileSync(theirs, '');
 
-    expect(() => addMember(withOrigin, { name: 'bob' })).toThrow('Another command of the world is adding member bob');
+    // The collision check does not need the host's verify-world /tmp directory.
+    const tmpRoot = vi.spyOn(worldPaths, 'shortTmpRoot').mockReturnValue(dir);
+    try {
+      expect(() => addMember(withOrigin, { name: 'bob' })).toThrow('Another command of the world is adding member bob');
+    } finally {
+      tmpRoot.mockRestore();
+    }
     expect(fs.existsSync(theirs)).toBe(true);
   });
 });
