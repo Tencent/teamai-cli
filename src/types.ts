@@ -2544,6 +2544,8 @@ export const TRANSCRIPT_INTERRUPT_PREFIX = '[Request interrupted by user';
 export const TRANSCRIPT_SYSTEM_PREFIXES = [
   '<task-notification>',
   '<system-reminder>',
+  '<local-command-caveat>',
+  '<local-command-stdout>',
   TRANSCRIPT_INTERRUPT_PREFIX,
 ];
 
