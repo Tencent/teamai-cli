@@ -4,6 +4,7 @@ import os from 'node:os';
 import fse from 'fs-extra';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { installFakeCodex, readFakeCodexState } from '@teamai/tool-codex/testing';
 import { shipped, shippedSkillDigestsMock } from './helpers/shipped-skills.js';
 import { commitTeamRepo } from './helpers/team-repo-history.js';
 
@@ -5360,6 +5361,41 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
       [],
       expect.objectContaining({ removeAll: true, manifestPath: expect.stringContaining('managed-main-checkout-hooks.json') }),
     );
+  });
+
+  it.each([
+    { target: 'the workspace', agent: undefined, keep: false },
+    { target: 'Codex', agent: 'codex', keep: false },
+    { target: 'Claude', agent: 'claude', keep: true },
+  ])('withdraws only the recorded Codex project grant when removing $target', async ({ agent, keep }) => {
+    // The enclosing beforeEach mocks Linux for shell-profile tests, which would
+    // make the fake Codex launcher emit a POSIX script on Windows.
+    vi.spyOn(process, 'platform', 'get').mockRestore();
+    const home = path.join(tmpDir, 'home');
+    const codexHome = path.join(home, '.codex');
+    const bin = installFakeCodex({ dir: path.join(tmpDir, 'bin'), version: '9999.0.0' });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH ?? ''}`);
+    const root = path.join(tmpDir, 'project');
+    const repo = path.join(root, '.teamai', 'team-repo');
+    await fse.ensureDir(repo);
+    const project = await fse.realpath(root);
+    const localConfig = makeLocalConfig(project, repo, { scope: 'project', projectRoot: project });
+    const teamConfig = makeTeamConfig({ toolPaths: { ...makeTeamConfig().toolPaths, codex: { settings: '.codex/hooks.json' } } });
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig });
+    await fse.outputFile(path.join(project, '.teamai', 'config.yaml'), 'scope: project');
+    const hook = { matcher: '*', hooks: [{ type: 'command', command: 'echo fixture' }], description: '[teamai:hook:fixture] fixture' };
+    await fse.outputJson(path.join(project, '.codex/hooks.json'), { hooks: { Stop: [hook] } });
+    await fse.outputJson(path.join(project, '.claude/settings.local.json'), { hooks: { Stop: [hook] } });
+    const grant = { trust_level: 'trusted' };
+    const other = path.join(home, 'other');
+    await fse.outputJson(path.join(codexHome, 'fake-state.json'), { projects: { [project]: grant, [other]: grant }, hooksState: {}, calls: [] });
+    await saveStateForScope({ ...await loadStateForScope(localConfig), codexProjectTrust: [{ home: codexHome, project }] }, localConfig);
+
+    await uninstall({ force: true, agent });
+
+    expect(readFakeCodexState(codexHome).projects).toEqual(keep ? { [project]: grant, [other]: grant } : { [other]: grant });
+    if (agent === 'codex') expect((await loadStateForScope(localConfig)).codexProjectTrust).toEqual([]);
   });
 
   it('uninstalls a coincident Codex main file once using current and legacy ownership', async () => {
