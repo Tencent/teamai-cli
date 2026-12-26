@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import fse from 'fs-extra';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -57,6 +58,7 @@ vi.mock('@teamai/shared/log', () => ({
 }));
 
 import { uninstall } from '../uninstall.js';
+import { getSourceManifestPath } from '../source.js';
 import { log } from '@teamai/shared/log';
 import { EnvHandler } from '../resources/env.js';
 import { deployBuiltinRules } from '../builtin-rules.js';
@@ -631,6 +633,52 @@ describe('uninstall', () => {
     expect(await fse.pathExists(locks)).toBe(false);
     expect(await fse.pathExists(inventory)).toBe(false);
     expect(await fse.pathExists(runtimeState), 'runtime state').toBe(false);
+  });
+
+  it.each([
+    { scope: 'project', copy: 'unchanged', sibling: false, keep: false },
+    { scope: 'project', copy: 'edited', sibling: false, keep: true },
+    { scope: 'project', copy: 'cache missing', sibling: false, keep: true },
+    { scope: 'project', copy: 'cache edited', sibling: false, keep: false },
+    { scope: 'project', copy: 'unchanged', sibling: true, keep: false },
+    { scope: 'user', copy: 'edited', sibling: false, keep: true },
+  ] as const)('retires a source installation on $scope uninstall (copy=$copy, sibling=$sibling)', async ({ scope, copy, sibling, keep }) => {
+    const { homeDir, repoPath, teamaiHome } = await setupFixture(tmpDir);
+    vi.stubEnv('HOME', homeDir);
+    const base = scope === 'user' ? homeDir : path.join(tmpDir, 'project');
+    const localConfig = makeLocalConfig(base, repoPath, scope === 'user' ? {} : {
+      scope, projectRoot: base, dataHome: path.join(teamaiHome, 'projects', 'current'),
+    });
+    if (sibling) await installAnotherProject(homeDir, tmpDir);
+    const source = { name: 'shared', repo: 'https://example.com/team/other.git' };
+    const teamConfig = makeTeamConfig({ sources: [source] });
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig });
+    const subscription = YAML.stringify(teamConfig);
+    await fse.outputFile(path.join(repoPath, 'teamai.yaml'), subscription);
+    const repositoryId = createHash('sha256').update(source.repo).digest('hex');
+    const cache = path.join(teamaiHome, 'source-repos', repositoryId, 'repo');
+    const record = getSourceManifestPath('shared', localConfig);
+    const relative = path.join('.claude', 'skills', 'deploy-helper');
+    const skill = path.join(base, relative, 'SKILL.md');
+    const content = copy === 'edited' ? '# My edit' : '# Deploy';
+    await fse.outputFile(skill, content);
+    if (copy !== 'cache missing') {
+      await fse.outputFile(path.join(cache, 'skills', 'deploy-helper', 'SKILL.md'), '# Deploy');
+      commitTeamRepo(cache);
+      if (copy === 'cache edited') await fse.outputFile(path.join(cache, 'notes.md'), 'Local notes');
+    }
+    await fse.outputJson(record, {
+      repositoryId, teamCheckout: repoPath, destinationRoot: base, installedSkills: ['deploy-helper'],
+      installedPaths: { 'deploy-helper': [relative] }, installedPhysicalPaths: { [relative]: await fse.realpath(path.dirname(skill)) },
+    });
+
+    await uninstall({ force: true });
+
+    expect(await fse.pathExists(skill)).toBe(keep);
+    expect(await fse.pathExists(record)).toBe(keep);
+    if (keep) expect(await fse.readFile(skill, 'utf8')).toBe(content);
+    expect(await fse.pathExists(cache)).toBe(copy !== 'cache missing' && (sibling || keep || copy === 'cache edited'));
+    expect(await fse.readFile(path.join(repoPath, 'teamai.yaml'), 'utf8')).toBe(subscription);
   });
 
   it('removes the dashboard records, session state and state.json the last uninstall used to leave, and keeps debug.log', async () => {

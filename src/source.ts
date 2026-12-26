@@ -555,15 +555,86 @@ export async function sourceRemove(name: string, options: GlobalOptions): Promis
   await withSourceLock(options, () => sourceRemoveLocked(name, options, localConfig, teamConfig));
 }
 
-async function sourceRemoveLocked(name: string, options: GlobalOptions, localConfig: LocalConfig, initialTeamConfig: TeamaiConfig): Promise<void> {
-  const teamConfig = await loadTeamConfig(localConfig.repo.localPath, localConfig) ?? initialTeamConfig;
+export interface SourceInstallation {
+  name: string;
+  config: LocalConfig;
+  record: string;
+}
+
+export async function sourceInstallationsFor(configs: LocalConfig[]): Promise<SourceInstallation[]> {
+  const found: SourceInstallation[] = [];
+
+  for (const name of await listSourceNames()) {
+    for (const config of configs) {
+      const record = getSourceManifestPath(name, config);
+
+      if (await pathExists(record)) found.push({ name, config, record });
+    }
+  }
+
+  return found;
+}
+
+/** An uninstall retires local deliveries without editing the team's subscriptions. */
+export async function retireSourceInstallations(installations: SourceInstallation[], teamConfig: TeamaiConfig) {
+  const kept: string[] = [];
+  const caches = new Set<string>();
+
+  await withSourceLock({}, async () => {
+    for (const { name, config, record } of installations) {
+      const manifest = await readSourceManifest(record);
+
+      if (!manifest) continue;
+      await sourceRemoveLocked(name, {}, config, teamConfig, manifest);
+      const id = manifest.repositoryId && /^[a-f0-9]{64}$/.test(manifest.repositoryId) ? manifest.repositoryId : null;
+
+      if (await pathExists(record)) {
+        kept.push(record);
+
+        if (id) kept.push(path.join(getUserHome(), '.teamai', 'source-repos', id));
+        log.warn(`Kept ${record}: it identifies skills from source "${name}" so teamai push keeps leaving them out.`);
+      } else if (id) {
+        caches.add(id);
+      }
+    }
+  });
+
+  return { kept, caches };
+}
+
+/** Only the last uninstall can release a shared clone, and a retained record still needs its history. */
+export async function removeUnusedSourceCaches(ids: ReadonlySet<string>): Promise<void> {
+  if (!ids.size) return;
+  const root = path.join(getUserHome(), '.teamai', 'source-repos');
+
+  await withSourceLock({}, async () => {
+    if ((await listInstallationRecords()).length > 0 || await isLink(root)) return;
+
+    for (const id of ids) {
+      const cache = path.join(root, id);
+      const repo = path.join(cache, 'repo');
+
+      if (!/^[a-f0-9]{64}$/.test(id) || await isLink(cache) || await isLink(repo) || !await pathExists(path.join(repo, '.git'))) continue;
+      const status = await createGit(repo).status().catch(() => null);
+
+      if (status?.isClean() && !status.ahead && (await fse.readdir(cache)).every((name) => name === 'repo' || name === 'last-pull.json')) {
+        await remove(cache);
+      }
+    }
+  });
+}
+
+async function sourceRemoveLocked(
+  name: string, options: GlobalOptions, localConfig: LocalConfig, initialTeamConfig: TeamaiConfig, uninstall?: SourceInstallRecord,
+): Promise<void> {
+  const teamConfig = uninstall ? initialTeamConfig : await loadTeamConfig(localConfig.repo.localPath, localConfig) ?? initialTeamConfig;
   const repoPath = localConfig.repo.localPath;
 
   const existing = teamConfig.sources ?? [];
   const source = existing.find((s) => s.name === name);
   // A different destination may already have removed this source from the
   // shared team checkout. Its absence must not strand this installation.
-  const manifest = await loadSourceManifest(name, localConfig);
+  const manifest = uninstall ?? await loadSourceManifest(name, localConfig);
 
   if (!source && !manifest) {
     refuse(`Source "${name}" not found. Run \`teamai source list\` to see configured sources.`);
@@ -587,9 +658,9 @@ async function sourceRemoveLocked(name: string, options: GlobalOptions, localCon
 
   // A shared checkout may have re-used this alias for a different producer.
   // Old (or unidentified) scoped ownership only authorizes local cleanup.
-  const removeSubscription = !!source && (!manifest || manifest.repositoryId === getSourceRepoId(source));
+  const removeSubscription = !uninstall && !!source && (!manifest || manifest.repositoryId === getSourceRepoId(source));
 
-  if (source && !removeSubscription) {
+  if (!uninstall && source && !removeSubscription) {
     log.info(`Keeping source "${name}" configuration: this installation does not belong to its current repository.`);
   }
 
@@ -607,7 +678,8 @@ async function sourceRemoveLocked(name: string, options: GlobalOptions, localCon
     const otherOwners = await getSourcePathOwners(getSourceManifestPath(name, localConfig));
     const localTeamSkills = await getLocalTeamSkillNames(teamConfig, localConfig);
     const repositoryId = /^[0-9a-f]{64}$/.test(manifest.repositoryId ?? '') ? manifest.repositoryId! : source && getSourceRepoId(source);
-    const keepLegacy = await legacyCopyKeeper(name, path.join(getUserHome(), '.teamai', 'source-repos', repositoryId || 'unknown', 'repo'), teamConfig, localConfig, baseDir);
+    const repoDir = path.join(getUserHome(), '.teamai', 'source-repos', repositoryId || 'unknown', 'repo');
+    const keepLegacy = uninstall ? null : await legacyCopyKeeper(name, repoDir, teamConfig, localConfig, baseDir);
 
     for (const skill of manifest.installedSkills) {
       if (isLocalTeamSkill(skill, localTeamSkills)
@@ -618,10 +690,10 @@ async function sourceRemoveLocked(name: string, options: GlobalOptions, localCon
       }
 
       // A copy the repository tracks stays too, on record like a kept legacy copy (#915).
-      const keepLegacyCopy = keepLegacy(skill);
+      const keepCopy = keepLegacy ? keepLegacy(skill) : async (dir: string) => !await isSourceSkillCopy(dir, repoDir, skill);
 
       const plan = await getSkillRemovalPaths(skill, baseDir, otherOwners, manifest.installedPaths?.[skill], manifest.installedPhysicalPaths,
-        async (skillDir) => await keepLegacyCopy(skillDir) || await keepsTrackedCopy(skillDir));
+        async (skillDir) => await keepCopy(skillDir) || await keepsTrackedCopy(skillDir));
 
       cleanupPaths.push(...plan.removals);
 
@@ -681,6 +753,7 @@ async function sourceRemoveLocked(name: string, options: GlobalOptions, localCon
     await remove(getSourceManifestPath(name, localConfig));
   }
 
+  if (uninstall) return;
   log.success(`Removed source "${name}"`);
 
   if (removeSubscription) log.info('Run `teamai push` to share this change with your team.');
