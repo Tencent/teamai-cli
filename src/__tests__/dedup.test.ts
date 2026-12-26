@@ -45,6 +45,19 @@ describe('extractKeywords', () => {
     expect(keywords.has('试')).toBe(true);
   });
 
+  it('提取 CJK 扩展 B 及以后的星形面单字', () => {
+    // 𠀀 (U+20000), 𠀁 (U+20001) are Extension B; 𮯠 (U+2EBE0) and 𰊯 (U+302AF, Extension G)
+    // are later astral blocks. Each is one code point but two UTF-16 units, so a
+    // BMP-only character class never matched them.
+    const keywords = extractKeywords('𠀀𠀁𮯠𰊯测试');
+    expect(keywords.has('𠀀')).toBe(true);
+    expect(keywords.has('𠀁')).toBe(true);
+    expect(keywords.has('𮯠')).toBe(true);
+    expect(keywords.has('𰊯')).toBe(true);
+    expect(keywords.has('测')).toBe(true);
+    expect(keywords.has('试')).toBe(true);
+  });
+
   it('过滤长度 < 2 的英文词（单字母）', () => {
     const keywords = extractKeywords('a b c do run');
     expect(keywords.has('a')).toBe(false);
@@ -155,6 +168,25 @@ kubernetes docker container deployment cluster
     const results = await findOverlappingLearnings(draftKeywords, [tmpDir], { withinDays: 14 });
 
     expect(results).toHaveLength(0);
+  });
+
+  it('识别星形面 CJK 表意文字写成的重复学习', async () => {
+    const prefix = formatDatePrefix(2);
+    const filename = `${prefix}-rare-cjk.md`;
+    fs.writeFileSync(
+      path.join(tmpDir, filename),
+      `---\ntitle: "rare"\n---\n𠀀𠀁𠀂𠀃\n`,
+      'utf-8',
+    );
+
+    // Keywords come from the draft the dedup check is called with; with a BMP-only
+    // character class this set was empty and overlapRatio always answered 0.
+    const draftKeywords = extractKeywords('𠀀𠀁𠀂𠀃');
+    expect(draftKeywords.size).toBe(4);
+    const results = await findOverlappingLearnings(draftKeywords, [tmpDir], { withinDays: 14 });
+
+    expect(results.map((r) => r.filename)).toEqual([filename]);
+    expect(results[0].overlap).toBe(1);
   });
 });
 
