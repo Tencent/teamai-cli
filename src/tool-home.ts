@@ -127,7 +127,13 @@ export function envToolHome(tool: ToolId, host: Host = realHost()): EnvToolHome 
   for (const move of home.moves.by) {
     const moved = moveOf(move, host);
 
-    if (moved !== null) return moved;
+    if (moved !== null) {
+      // OMP exports PI_CODING_AGENT_DIR pointing at its own agent dir to bridge Pi's ecosystem.
+      // Pi must not adopt OMP's directory, or both tools' hooks and settings overwrite each other (#2258, #2259).
+      if (tool === 'pi' && isOmpHomeDir(moved.dir, host)) return null;
+
+      return moved;
+    }
   }
 
   return null;
@@ -338,9 +344,30 @@ export function toolHomeOf(name: string, host: Host = realHost()): { readonly ro
   return { root: homeRoot(resolved.base), dir: toolHome(resolved.base, host) };
 }
 
+/** Whether `dir` is an OMP agent directory (default, active env/profile, recorded, or `~/.omp/profiles/<name>/agent`). */
+export function isOmpHomeDir(dir: string, host: Host): boolean {
+  const p = host.path;
+  const ompDefault = defaultToolHome('omp', host);
+
+  if (isSameDirOn(host, dir, ompDefault)) return true;
+  const ompEnv = ompAgentDir(host);
+
+  if (ompEnv !== null && isSameDirOn(host, dir, ompEnv.dir)) return true;
+  const recordedOmp = recordedHomes(host).omp;
+
+  if (recordedOmp !== undefined && isSameDirOn(host, dir, recordedOmp)) return true;
+  const ompBase = p.dirname(ompDefault);
+  const folded = (value: string): string => host.platform === 'darwin' || host.platform === 'win32' ? value.toLowerCase() : value;
+  const parts = p.relative(folded(ompBase), folded(dir)).split(p.sep);
+
+  return parts.length === 3 && parts[0] === 'profiles' && parts[1] !== '' && parts[1] !== '.' && parts[1] !== '..' && parts[2] === 'agent';
+}
+
 /** The recorded home, else the env's, or null when nothing moves `tool`'s home. */
 export function movedToolHome(tool: ToolId, host: Host = realHost()): string | null {
-  const moved = recordedHomes(host)[tool] ?? envToolHome(tool, host)?.dir ?? null;
+  const recorded = recordedHomes(host)[tool];
+  const validRecorded = recorded !== undefined && !(tool === 'pi' && isOmpHomeDir(recorded, host)) ? recorded : undefined;
+  const moved = validRecorded ?? envToolHome(tool, host)?.dir ?? null;
 
   if (!followsActiveProfile(tool)) return moved;
   const unmoved = defaultToolHome(tool, host);
