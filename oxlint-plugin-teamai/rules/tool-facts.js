@@ -59,49 +59,63 @@ function toolIdsAt(root) {
  * value of a `const`, through any `satisfies` and `as` (`as const` included). Null for an object
  * that is not a declared table, such as a value a function returns.
  * @param {ESTree.Node} node
- * @param {Context} context
- * @returns {string[] | null}
+ * @returns {ESTree.TSType[] | null}
  */
-function tableTypes(node, context) {
+function tableTypes(node) {
   const types = [];
   let current = node;
   let parent = node.parent;
 
   while (parent && (parent.type === 'TSSatisfiesExpression' || parent.type === 'TSAsExpression') && parent.expression === current) {
-    types.push(context.sourceCode.getText(parent.typeAnnotation));
+    types.push(parent.typeAnnotation);
     current = parent;
     parent = parent.parent;
   }
 
   if (!parent || parent.type !== 'VariableDeclarator' || parent.init !== current) return null;
 
-  if (parent.id.type === 'Identifier' && parent.id.typeAnnotation) types.push(context.sourceCode.getText(parent.id.typeAnnotation.typeAnnotation));
+  if (parent.id.type === 'Identifier' && parent.id.typeAnnotation) types.push(parent.id.typeAnnotation.typeAnnotation);
 
   return types;
+}
+
+/**
+ * @param {ESTree.TSType} type
+ * @param {string} name
+ */
+function firstTypeArgument(type, name) {
+  if (type.type !== 'TSTypeReference' || type.typeName.type !== 'Identifier' || type.typeName.name !== name) return undefined;
+
+  return type.typeArguments?.params[0];
 }
 
 /**
  * Whether one of the types keys the table by a closed union: every tool (`Record<ToolId, ...>`), or
  * another union such as an MCP format whose members share tool names. `Partial`, `string` keys, and
  * no type leave room for a tool to be missing.
- * @param {readonly string[]} types
+ * @param {readonly ESTree.TSType[]} types
  * @returns {boolean}
  */
 function isExhaustive(types) {
-  return types.some((type) => /^(?:Readonly<)?Record<\s*(?!string\s*,)/.test(type.trim()));
+  return types.some((type) => {
+    const key = firstTypeArgument(firstTypeArgument(type, 'Readonly') ?? type, 'Record');
+
+    return key !== undefined && key.type !== 'TSStringKeyword';
+  });
 }
 
 /**
  * Whether the table is where its tools' facts are declared: a family's contract table in its own package, or the
  * list of families in tool-definitions.
  * @param {string} relative
- * @param {readonly string[]} types
+ * @param {readonly ESTree.TSType[]} types
+ * @param {Context} context
  * @returns {boolean}
  */
-function declaresFamily(relative, types) {
+function declaresFamily(relative, types, context) {
   const pattern = inFamilyPackage(relative) ? FAMILY_TABLE : relative.startsWith(DEFINITIONS_PACKAGE) ? FAMILY_LIST : null;
 
-  return pattern !== null && types.some((type) => pattern.test(type.trim()));
+  return pattern !== null && types.some((type) => pattern.test(context.sourceCode.getText(type)));
 }
 
 export default defineRule({
@@ -136,9 +150,9 @@ export default defineRule({
           && (property.key.type === 'Identifier' ? ids.has(property.key.name) : toolIdOf(property.key)));
 
         if (keyed.length < 2) return;
-        const types = tableTypes(node, context);
+        const types = tableTypes(node);
 
-        if (types === null || isExhaustive(types) || declaresFamily(relative, types)) return;
+        if (types === null || isExhaustive(types) || declaresFamily(relative, types, context)) return;
         context.report({ node, message: MESSAGE });
       },
     };
