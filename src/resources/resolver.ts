@@ -230,13 +230,16 @@ export type FolderMarkerRead =
  * message, ending with `/`.
  */
 export async function readFolderMarker(layout: ResourceLayout<unknown>, at: { readonly full: string; readonly path: string }): Promise<FolderMarkerRead> {
-  const names = new Set(await fileNames(at.full));
+  return folderMarkerFromNames(layout, at.path, new Set(await fileNames(at.full)));
+}
+
+export function folderMarkerFromNames(layout: ResourceLayout<unknown>, folderPath: string, names: ReadonlySet<string>): FolderMarkerRead {
   const held = [layout.marker, ...layout.markerAliases ?? []].filter((marker): marker is string => marker !== null && names.has(marker));
   const [marker, ...others] = held;
 
   if (marker === undefined) return { kind: 'none' };
 
-  if (others.length > 0) return { kind: 'invalid', message: `${at.path} holds ${held.join(' and ')}, two spellings of one file; keep only ${layout.marker ?? marker}.` };
+  if (others.length > 0) return { kind: 'invalid', message: `${folderPath} holds ${held.join(' and ')}, two spellings of one file; keep only ${layout.marker ?? marker}.` };
 
   return { kind: 'folder', marker };
 }

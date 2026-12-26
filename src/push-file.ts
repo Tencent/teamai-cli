@@ -25,6 +25,7 @@ import { providerForRemote } from './providers/registry.js';
 import { createPrWithFallback } from './push.js';
 import { isPlaceableType } from './push-namespaces.js';
 import { assertNotReadOnly } from './read-only.js';
+import { folderMarkerFromNames, RESOURCE_LAYOUTS } from './resources/resolver.js';
 import { getDataHome, SYNC_LOCK_FILENAME, type GlobalOptions } from './types.js';
 import { acquireLock, releaseLock } from './update.js';
 import { createGit, generateBranchName, getConfiguredRemoteUrl, getDefaultBranch, isDedicatedRepoRoot } from './utils/git.js';
@@ -328,7 +329,7 @@ type Placement = { kind: 'placeable'; existing?: TreeEntry } | { kind: 'refused'
 
 /**
  * Checks the destination against the tree of `base`, whose paths sit under `prefix`: refuses a path that goes through a
- * symlink or a file, or names no regular file, and a benchmark task whose suite has no suite.yaml. Every check that needs the team
+ * symlink or a file, or names no regular file, and a benchmark task without a unique suite marker. Every check that needs the team
  * repo's tree lives here; `destinationOf` holds the ones that need no repo.
  */
 async function placementAt(git: ReturnType<typeof createGit>, { base, prefix, destination: { teamPath, suiteDir } }: { base: string; prefix: string; destination: Destination }): Promise<Placement> {
@@ -359,8 +360,24 @@ async function placementAt(git: ReturnType<typeof createGit>, { base, prefix, de
     return { kind: 'refused', message: `${teamPath} is not a regular file in the team repo, so it is not pushed. Give the path of a file.`, code: 2 };
   }
 
-  if (suiteDir !== undefined && (await entryAt(`${suiteDir}/suite.yaml`))?.type !== 'blob') {
-    return { kind: 'refused', message: `${suiteDir}/suite.yaml does not exist, so ${teamPath} belongs to no suite. Pick a suite the team repo has under benchmarks/.`, code: 1 };
+  if (suiteDir !== undefined) {
+    const layout = RESOURCE_LAYOUTS.benchmarks;
+    const markers = [layout.marker, ...layout.markerAliases];
+    const names = new Set<string>();
+
+    for (const marker of markers) {
+      const entry = await entryAt(`${suiteDir}/${marker}`);
+
+      if (entry?.type === 'blob' && entry.mode !== '120000') names.add(marker);
+    }
+
+    const suite = folderMarkerFromNames(layout, `${suiteDir}/`, names);
+
+    if (suite.kind === 'invalid') return { kind: 'refused', message: suite.message, code: 1 };
+
+    if (suite.kind === 'none') {
+      return { kind: 'refused', message: `${suiteDir}/ has no ${markers.join(' or ')}, so ${teamPath} belongs to no suite. Pick a suite the team repo has under benchmarks/.`, code: 1 };
+    }
   }
 
   return existing !== undefined ? { kind: 'placeable', existing } : { kind: 'placeable' };
