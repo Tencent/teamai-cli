@@ -30,7 +30,7 @@ function passThrough({ argv, env, signalling }: { argv: readonly string[]; env: 
   const [command = '', ...rest] = argv;
 
   return new Promise((resolve) => {
-    const child = spawn(command, rest, { env, stdio: 'inherit' });
+    const child = spawn(command, rest, { env, stdio: 'inherit', windowsHide: true });
     const signals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
     const forward = (received: NodeJS.Signals): void => {
@@ -43,7 +43,7 @@ function passThrough({ argv, env, signalling }: { argv: readonly string[]; env: 
       const [sender = '', ...senderArgs] = signalling;
 
       // A signal the tool cannot get yet (it has not started) still ends the client.
-      spawn(sender, [...senderArgs, received.replace(/^SIG/, '')], { env, stdio: 'ignore' }).on('error', () => signalChild(child, received)).on('exit', (code) => {
+      spawn(sender, [...senderArgs, received.replace(/^SIG/, '')], { env, stdio: 'ignore', windowsHide: true }).on('error', () => signalChild(child, received)).on('exit', (code) => {
         if (code !== 0) signalChild(child, received);
       });
     };

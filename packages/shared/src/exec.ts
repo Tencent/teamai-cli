@@ -289,7 +289,7 @@ export function spawnCommand(executable: string, args: readonly string[], option
 
   if (batch?.ok === false) throw new Error(batch.message);
 
-  return batch ? nodeSpawn(batch.command, [...batch.args], { ...options, windowsVerbatimArguments: true }) : spawn(executable, [...args], options);
+  return batch ? nodeSpawn(batch.command, [...batch.args], { ...options, windowsVerbatimArguments: true, windowsHide: true }) : spawn(executable, [...args], options);
 }
 
 /**
@@ -301,7 +301,7 @@ export function spawnCommandSync(executable: string, args: readonly string[], op
 
   if (batch?.ok === false) return { pid: 0, output: [], stdout: '', stderr: batch.message, status: null, signal: null, error: new Error(batch.message) };
 
-  return batch ? nodeSpawnSync(batch.command, [...batch.args], { ...options, windowsVerbatimArguments: true }) : spawn.sync(executable, [...args], options);
+  return batch ? nodeSpawnSync(batch.command, [...batch.args], { ...options, windowsVerbatimArguments: true, windowsHide: true }) : spawn.sync(executable, [...args], options);
 }
 
 /** The processes a module that may not start one itself, such as a tool family's session reader, runs through. */

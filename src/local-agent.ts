@@ -1969,7 +1969,7 @@ export async function execPluginCommand(
     // Knot needs the worker's runtime environment, including its knot-cli on PATH.
     const child = process.platform === 'win32'
       ? spawn('cmd', ['/c', cmd], { windowsHide: true, stdio: [...stdio], env })
-      : spawn('bash', [knotRuntime ? '-c' : '-lc', cmd], { stdio: [...stdio], env });
+      : spawn('bash', [knotRuntime ? '-c' : '-lc', cmd], { stdio: [...stdio], env, windowsHide: true });
 
     let stderr = '';
     let settled = false;
@@ -2870,7 +2870,7 @@ async function resolveWorkspacePath(cwd?: string): Promise<string | undefined> {
   if (await isUserHomeDir(absolute)) return undefined;
 
   try {
-    const { stdout } = await execFileAsync('git', ['-C', absolute, 'rev-parse', '--show-toplevel']);
+    const { stdout } = await execFileAsync('git', ['-C', absolute, 'rev-parse', '--show-toplevel'], { windowsHide: true });
     const root = stdout.trim();
 
     if (root && !await isUserHomeDir(root)) return await canonicalizeWorkspacePath(root);
@@ -3836,7 +3836,7 @@ async function runKnotA2aControlDetailed(workspacePath: string, refreshReport: b
 
     if (refreshReport) {
       stage = 'checking Knot CLI';
-      const { stdout } = await execFileAsync('knot-cli', ['--version'], { timeout: 5_000, maxBuffer: 4_096, cwd: runtime.workspace });
+      const { stdout } = await execFileAsync('knot-cli', ['--version'], { timeout: 5_000, maxBuffer: 4_096, cwd: runtime.workspace, windowsHide: true });
       const version = stdout.match(/\bv?(\d+\.\d+\.\d+)\b/)?.[1];
 
       if (!version) throw new Error('Could not detect the Knot CLI version.');
@@ -4433,7 +4433,7 @@ async function resolveMarkdownFromDownload(downloadedPath: string, slug: string)
 async function extractZip(zipPath: string): Promise<string> {
   const extractDir = path.join(path.dirname(zipPath), 'extracted');
   await ensureDir(extractDir);
-  await execFileAsync('unzip', ['-q', zipPath, '-d', extractDir]);
+  await execFileAsync('unzip', ['-q', zipPath, '-d', extractDir], { windowsHide: true });
 
   return extractDir;
 }
@@ -6422,7 +6422,7 @@ async function runCmdCommand(
       process.execPath,
       [entry, ...argv.slice(1)],
       // The sync holds the lifecycle lock until this returns; an uninstall must not wait for it.
-      { timeout: 120_000, env: { ...process.env, [LOCK_HOLDER_ENV]: String(process.pid) }, maxBuffer: 4 * 1024 * 1024 },
+      { timeout: 120_000, env: { ...process.env, [LOCK_HOLDER_ENV]: String(process.pid) }, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
     );
 
     const summary = stdout.trim().split('\n').slice(0, 3).join(' | ');

@@ -26,7 +26,7 @@ export interface Connection {
  * `RUNTIME_PROTOCOL_ENV`, unless `env` gives it), and speaks protocol 1 to it as JSON lines.
  */
 export function connectRuntime({ executable, env, cwd }: { executable: string; env: Record<string, string>; cwd?: string }): Connection {
-  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [executable], { env: { [RUNTIME_PROTOCOL_ENV]: '1', ...env }, ...(cwd && { cwd }) });
+  const child: ChildProcessWithoutNullStreams = spawn(process.execPath, [executable], { env: { [RUNTIME_PROTOCOL_ENV]: '1', ...env }, ...(cwd && { cwd }), windowsHide: true });
   const lines: Line[] = [];
   const pending: Line[] = [];
   const waiters: Array<() => void> = [];
