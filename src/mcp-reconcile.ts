@@ -274,15 +274,38 @@ export async function buildVarTable(localConfig: LocalConfig, teamEnv?: TeamEnv)
 
 // ─── Security gate ───────────────────────────────────────────
 
+function decodeAsciiPercentEscapes(part: string): string {
+  return part.replace(/%[0-7][0-9A-Fa-f]/g, (hex) => String.fromCharCode(parseInt(hex.slice(1), 16)));
+}
+
+function hasUnexpandedPlaceholder(part: string): boolean {
+  if (!part) return false;
+  const decoded = decodeAsciiPercentEscapes(part);
+
+  // Reject any ${...} placeholder syntax (teamai's ${VAR}, Claude's ${VAR:-default}, Cursor's ${env:VAR}).
+  return /\$\{[^}]+\}/.test(decoded);
+}
+
 export function hostAllowed(url: string, allowedHosts: string[]): boolean {
   if (allowedHosts.length === 0) return true;
-  let host: string;
+  let parsed: URL;
 
   try {
-    host = new URL(url).hostname;
+    parsed = new URL(url);
   } catch {
     return false;
   }
+
+  // Recombine userinfo so placeholders containing `:` (e.g. `${env:VAR}`, `${VAR:-default}`)
+  // are not split across username/password, and also check hostname because WHATWG URL parses
+  // `${SUB}.trusted.com` as a valid hostname matching `*.trusted.com`.
+  const userinfo = parsed.password ? `${parsed.username}:${parsed.password}` : parsed.username;
+
+  if (hasUnexpandedPlaceholder(userinfo) || hasUnexpandedPlaceholder(parsed.hostname)) {
+    return false;
+  }
+
+  const host = parsed.hostname;
 
   // WHATWG URL lowercases hostname, but the configured patterns are not
   // normalized. DNS names are case-insensitive, so a team writing
@@ -294,6 +317,15 @@ export function hostAllowed(url: string, allowedHosts: string[]): boolean {
       ? host === pattern.slice(2) || host.endsWith(pattern.slice(1))
       : host === pattern;
   });
+}
+
+function urlAuthority(url: string): string {
+  const trimmed = url.trim();
+  const schemeMatch = /^[A-Za-z][A-Za-z0-9+.-]*:[/\\]*/.exec(trimmed);
+  const start = schemeMatch ? schemeMatch[0].length : 0;
+  const end = trimmed.slice(start).search(/[/?#\\]/);
+
+  return end === -1 ? trimmed : trimmed.slice(0, start + end);
 }
 
 /** Reject a server that the team's security policy disallows. Returns a reason, or null when OK. */
@@ -311,9 +343,42 @@ function policyViolation(def: McpServerDef, sharing: ReturnType<typeof getMcpSha
   return null;
 }
 
+/**
+ * Evaluate allowedCommands / allowedHosts after placeholder expansion.
+ * Defers only when the policy-checked field (command or URL authority) itself still carries an
+ * unresolved placeholder, so missing path/query tokens never suppress allowedHosts on disallowed hosts.
+ */
+function resolvedPolicyViolation(
+  resolved: ReturnType<typeof resolvePlaceholders>,
+  sharing: ReturnType<typeof getMcpSharing>,
+  passthrough = false,
+): string | null {
+  const policyTarget = resolved.def.transport === 'stdio'
+    ? resolved.def.command
+    : resolved.def.url && urlAuthority(resolved.def.url);
+
+  const policyTargetUnresolved = !passthrough && policyTarget !== undefined
+    && resolved.missing.some((name) => policyTarget.includes(`\${${name}}`));
+
+  return policyTargetUnresolved ? null : policyViolation(resolved.def, sharing);
+}
+
 /** Why the team's security policy keeps `resolved` out of every tool, or null when it lets it through. */
-export function teamMcpRefusal(localConfig: LocalConfig, teamConfig: TeamaiConfig, resolved: ResolvedEntry<TeamMcpDefinition>): string | null {
-  return policyViolation(teamMcpDef(localConfig, resolved), getMcpSharing(teamConfig));
+export async function teamMcpRefusal(
+  localConfig: LocalConfig,
+  teamConfig: TeamaiConfig,
+  resolved: ResolvedEntry<TeamMcpDefinition>,
+  vars?: Record<string, string>,
+): Promise<string | null> {
+  const sharing = getMcpSharing(teamConfig);
+
+  if (sharing.allowedCommands.length === 0 && sharing.allowedHosts.length === 0) return null;
+  const def = teamMcpDef(localConfig, resolved);
+
+  if (referencedVars(def).length === 0) return policyViolation(def, sharing);
+  const table = vars ?? await buildVarTable(localConfig);
+
+  return resolvedPolicyViolation(resolvePlaceholders(def, table), sharing);
 }
 
 /** True when every executable in `requires` is on PATH. Returns a reason, or null when OK. */
@@ -1354,7 +1419,9 @@ export function desiredMcpForTarget(
       continue;
     }
 
-    const violation = policyViolation(raw, ctx.sharing);
+    const passthrough = supportsEnvExpansion(target.format, target.projectScope, raw);
+    const resolved = passthrough ? { def: raw, missing: [] } : resolvePlaceholders(raw, ctx.vars);
+    const violation = resolvedPolicyViolation(resolved, ctx.sharing, passthrough);
 
     if (violation) {
       skipped.push({ tool: target.tool, server: raw.name, action: 'skipped', reason: violation });
@@ -1368,10 +1435,8 @@ export function desiredMcpForTarget(
       continue;
     }
 
-    const rendered = renderMcpEntry(target, raw, ctx.vars);
-
-    if ('missing' in rendered) {
-      const { missing } = rendered;
+    if (resolved.missing.length > 0) {
+      const { missing } = resolved;
       skipped.push({
         tool: target.tool,
         server: raw.name,
@@ -1382,6 +1447,8 @@ export function desiredMcpForTarget(
       if (missing.every((key) => declared?.has(key) ?? true)) kept.add(raw.name);
       continue;
     }
+
+    const rendered = renderResolvedMcpEntry(target, raw, resolved.def, passthrough);
 
     if (rendered.passthrough && referencedVars(raw).length > 0) {
       log.debug(`${raw.name}: passing ${referencedVars(raw).join(', ')} through to ${target.tool}`);
@@ -1417,6 +1484,15 @@ function renderMcpEntry(
     def = resolved;
   }
 
+  return renderResolvedMcpEntry(target, raw, def, passthrough);
+}
+
+function renderResolvedMcpEntry(
+  target: McpTarget,
+  raw: McpServerDef,
+  def: McpServerDef,
+  passthrough: boolean,
+) {
   const resolvedValue = !passthrough && referencedVars(raw).length > 0;
 
   if (isTomlMcp(target.format)) {
