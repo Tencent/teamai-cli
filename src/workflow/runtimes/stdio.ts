@@ -198,11 +198,11 @@ export function stdioStepRuntime({ name, command, args = [], cwd, secrets = {} }
   /**
    * Waits on operation `op`, which a `type` request starts: `on` reads each of its events, or why it got none. One with
    * no answer within 15 s gets `runtime_unanswered`, since a runtime that never accepts it may still have started it. A
-   * `display` is no answer.
+   * `display` and streamed `output` do not answer the request.
    */
   const listen = (type: OpWaiter['type'], op: string, on: OpWaiter['on']): void => {
     const waiter: OpWaiter = { type, on: (event) => {
-      if (!('event' in event) || event.event !== 'display') clearTimeout(timer);
+      if (!('event' in event) || (event.event !== 'display' && event.event !== 'output')) clearTimeout(timer);
       on(event);
     } };
 
