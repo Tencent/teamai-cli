@@ -451,15 +451,15 @@ export function ghRepoClone(repo: string, localPath: string): void {
 
   const allOutput = `${result.stderr ?? ''} ${result.stdout ?? ''}`;
 
-  if (
-    allOutput.includes('not found') ||
-    allOutput.includes('does not exist') ||
-    allOutput.includes('Repository not found')
-  ) {
-    throw new RepoNotFoundError(repo);
-  }
-
   if (result.status !== 0) {
+    if (
+      allOutput.includes('not found') ||
+      allOutput.includes('does not exist') ||
+      allOutput.includes('Repository not found')
+    ) {
+      throw new RepoNotFoundError(repo);
+    }
+
     const sanitized = redactCredential(allOutput, token);
     throw new Error(`git clone failed: ${sanitized.trim()}`);
   }

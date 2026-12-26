@@ -468,11 +468,11 @@ export function gfRepoClone(repo: string, localPath: string): void {
 
     const allOutput = `${result.stderr ?? ''} ${result.stdout ?? ''}`;
 
-    if (gitOutputSaysRepoMissing(allOutput)) {
-      throw new RepoNotFoundError(repo);
-    }
-
     if (result.status !== 0) {
+      if (gitOutputSaysRepoMissing(allOutput)) {
+        throw new RepoNotFoundError(repo);
+      }
+
       // Sanitize output to avoid leaking the token
       const sanitized = allOutput.replace(/oauth2:[^@]+@/g, 'oauth2:***@');
       throw new Error(`git clone failed: ${sanitized.trim()}`);
@@ -485,12 +485,12 @@ export function gfRepoClone(repo: string, localPath: string): void {
   const result = gfExec(['repo', 'clone', repo, localPath]);
   const allOutput = `${result.stderr} ${result.stdout}`;
 
-  // Only match gf's own "not found" message, not git's object stats (e.g. "reused 404")
-  if (allOutput.includes('未在工蜂找到') || allOutput.includes('不存在')) {
-    throw new RepoNotFoundError(repo);
-  }
-
   if (result.status !== 0) {
+    // Only match gf's own "not found" message, not git's object stats (e.g. "reused 404")
+    if (allOutput.includes('未在工蜂找到') || allOutput.includes('不存在')) {
+      throw new RepoNotFoundError(repo);
+    }
+
     throw new Error(`gf repo clone failed: ${result.stderr || result.stdout}`);
   }
 }

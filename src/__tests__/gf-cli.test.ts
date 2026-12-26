@@ -57,6 +57,8 @@ import {
   gfAuthLogin,
   ensureAuthenticated,
   ensureGfInstalled,
+  gfRepoClone,
+  RepoNotFoundError,
 } from '../providers/tgit/gf-cli.js';
 
 describe('gfGetOAuthToken', () => {
@@ -439,5 +441,58 @@ describe('ensureGfInstalled', () => {
     // so concurrent installs cannot collide on one shared tarball path.
     expect(curl).toMatch(/gf-download\.\d+-[0-9a-f]+\.tar\.gz/);
     expect(curl).not.toMatch(/gf-download\.tar\.gz/);
+  });
+});
+
+describe('gfRepoClone', () => {
+  const mockSpawnSync = vi.mocked(spawnSync);
+  const mockExecSync = vi.mocked(execSync);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExistsSync.mockReturnValue(false);
+    mockExecSync.mockImplementation((cmd: string) => {
+      if (cmd.includes('test -x')) throw new Error('not found');
+      if (cmd === 'which gf') return '/usr/bin/gf' as any;
+      throw new Error('unexpected');
+    });
+  });
+
+  it('succeeds when git clone exits 0 even if output mentions not found', () => {
+    mockExistsSync.mockReturnValue(true);
+    mockReadRegularFileSync.mockReturnValue(
+      'machine git.woa.com login alice password oauthTok refresh r1 authTokenType accessToken',
+    );
+    mockSpawnSync.mockReturnValue({
+      status: 0,
+      stdout: '',
+      stderr: "Cloning into '/tmp/not found'...",
+    } as any);
+
+    expect(() => gfRepoClone('team/repo', '/tmp/not found')).not.toThrow();
+  });
+
+  it('throws RepoNotFoundError when git clone fails with missing repo text', () => {
+    mockExistsSync.mockReturnValue(true);
+    mockReadRegularFileSync.mockReturnValue(
+      'machine git.woa.com login alice password oauthTok refresh r1 authTokenType accessToken',
+    );
+    mockSpawnSync.mockReturnValue({
+      status: 128,
+      stdout: '',
+      stderr: "fatal: repository 'https://git.woa.com/team/missing.git/' not found",
+    } as any);
+
+    expect(() => gfRepoClone('team/missing', '/tmp/clone')).toThrow(RepoNotFoundError);
+  });
+
+  it('succeeds when gf repo clone exits 0 even if output mentions 不存在', () => {
+    mockSpawnSync.mockReturnValue({
+      status: 0,
+      stdout: '',
+      stderr: "Cloning into '/tmp/不存在'...",
+    } as any);
+
+    expect(() => gfRepoClone('team/repo', '/tmp/不存在')).not.toThrow();
   });
 });

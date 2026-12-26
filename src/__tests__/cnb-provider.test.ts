@@ -184,6 +184,34 @@ describe('cnbRepoClone credential persistence', () => {
     expect(() => cnbRepoClone('acme/missing', '/tmp/clone')).toThrow(CnbRepoNotFoundError);
   });
 
+  it('succeeds and persists the helper when exit status is 0 even if output mentions 404 or not found', () => {
+    mockedSpawnSync
+      .mockReturnValueOnce({ status: 0, stdout: '', stderr: "Cloning into '/tmp/team-404'...\nremote: Counting objects: 404, done." })
+      .mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
+
+    expect(() => cnbRepoClone('acme/team-404', '/tmp/team-404')).not.toThrow();
+    expect(mockedSpawnSync).toHaveBeenCalledTimes(2);
+    expect(mockedSpawnSync.mock.calls[1][1]).toEqual(['config', '--local', 'credential.helper', '!cnb git-credential']);
+  });
+
+  it('reports git clone failure rather than CnbRepoNotFoundError when a non-404 failure mentions digits containing 404', async () => {
+    mockedSpawnSync.mockReturnValue({
+      status: 128,
+      stdout: '',
+      stderr: "Cloning into '/tmp/team-1404'...\nfatal: Authentication failed",
+    });
+    const { CnbRepoNotFoundError } = await import('../providers/cnb/cnb-cli.js');
+    let err: unknown;
+    try {
+      cnbRepoClone('acme/team-1404', '/tmp/team-1404');
+    } catch (e) {
+      err = e;
+    }
+    expect(err).not.toBeInstanceOf(CnbRepoNotFoundError);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/git clone failed/);
+  });
+
   it('trims a CRLF-carried token before embedding it in the clone URL', () => {
     // A token file checked out with CRLF (or `$(cat token)` against one) leaves
     // a trailing \r; git rejects the control character in the URL before any
