@@ -2320,10 +2320,11 @@ const maintenanceCmd = recallCmd
   .command('maintenance')
   .description('Automatic maintenance of team knowledge base')
   .option('--prune', 'Remove low-confidence learnings')
-  .option('--threshold <n>', 'Confidence threshold for pruning (default 0.15)', (value) => {
+  .option('--threshold <n>', 'Confidence threshold for pruning (0 to 1, default 0.15)', (value) => {
     const threshold = value.trim() === '' ? NaN : Number(value);
 
     if (!Number.isFinite(threshold)) throw new Error('--threshold must be a finite number');
+    if (threshold < 0 || threshold > 1) throw new Error('--threshold must be between 0 and 1');
 
     return threshold;
   })
