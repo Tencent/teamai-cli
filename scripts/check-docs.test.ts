@@ -4,8 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
+import { Command } from 'commander';
 import { z } from 'zod';
 import { entriesUnder } from '@teamai/shared/entries-under';
+import { resolveCommand } from './command-table.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const command = path.join(ROOT, 'scripts/check-docs.mjs');
@@ -246,8 +248,10 @@ it('check rejects a lint rule with no row in the plugin README, and a row with n
 it('check rejects an invented command in served skills', () => {
   const root = checkout();
   fs.appendFileSync(path.join(root, 'skill-data/core/SKILL.md'), '\n`teamai extract graph`\n');
+  fs.appendFileSync(path.join(root, 'skill-data/core/SKILL.md'), '\n`teamai skill -v list --json`\n');
   const checked = run(root, '--only=skill-commands-exist');
   expect(checked.status).toBe(1);
+  expect(checked.output).not.toContain('unknown flag "--json"');
   expect(checked.output).toContain('unknown command "extract"');
 });
 it('check rejects removed wiki workflow instructions', () => {
@@ -337,15 +341,24 @@ it('check fails for a runtime teamai ships whose options it cannot validate', ()
   expect(checked.status).toBe(1);
   expect(checked.output).toContain('teamai-runtime-vm');
 });
+it('keeps a global option value out of the skill command path', () => {
+  const program = new Command().option('--profile <name>');
+  const skill = program.command('skill');
+  const list = skill.command('list');
+  expect(resolveCommand(program, ['--profile', 'skill', 'skill', '--profile=dev', 'list', '--json'])).toEqual({ command: list, rest: ['--json'] });
+});
+
 it.each([
   ['teamai codebase --no-such-flag', 'unknown flag "--no-such-flag"'],
   ['teamai skill gett core', 'unknown subcommand "gett"'],
+  ['teamai --verbose skill gett core', 'unknown subcommand "gett"'],
+  ['teamai --dry-run -v missing-command', 'unknown command "missing-command"'],
 ])('check refuses invalid skill usage %s', (invocation, diagnostic) => {
   const root = checkout();
   fs.appendFileSync(path.join(root, 'skills/teamai/SKILL.md'), `\n\`${invocation}\`\n`);
   const checked = run(root, '--only=skill-commands-exist');
   expect(checked.status).toBe(1);
-  expect(checked.output).toContain('skills/teamai/SKILL.md');
+  expect(checked.output).toContain(path.join('skills', 'teamai', 'SKILL.md'));
   expect(checked.output).toContain(diagnostic);
 });
 
