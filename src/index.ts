@@ -1457,7 +1457,15 @@ program
   .option('--scorer <name>', 'With --json, also print data.improvement for this scorer: failures, its failures a regression task can start from (a recorded start commit this checkout has, and no task of --suite on the team repo\'s default branch or on an open --proposal names its subject), each subject once, newest first; covered, the tasks that name its other failures; refused, each failure no task can start from, with why: tracked_changes, not_recorded or not_in_checkout; and hasProposal, whether --proposal is open: origin has it, and its default branch neither merged it nor has each regression task it adds. The workflow\'s if decides from these whether it runs')
   .option('--suite <dir>', 'With --scorer, the suite whose tasks cover a failure', 'benchmarks/regressions')
   .option('--proposal <branch>', 'With --scorer, the team repo branch an open proposal is on, whose tasks cover failures too')
-  .action(async (cmdOpts: { json?: boolean; scorer?: string; suite: string; proposal?: string }) => {
+  .action(async (cmdOpts: { json?: boolean; scorer?: string; suite: string; proposal?: string }, cmd: Command) => {
+    // --suite has a default, so only the command knows whether the member gave it.
+    if (cmdOpts.scorer === undefined && (cmd.getOptionValueSource('suite') === 'cli' || cmdOpts.proposal !== undefined)) {
+      log.error('invalid_arguments: --suite and --proposal describe the improvement --scorer plans. Add --scorer <name>.');
+      process.exitCode = 1;
+
+      return;
+    }
+
     if (cmdOpts.json) {
       const { DigestFailures } = await import('./digest-failures.js');
       await DigestFailures.print(cmdOpts.scorer === undefined ? {} : { improvement: { scorer: cmdOpts.scorer, suite: cmdOpts.suite, proposal: cmdOpts.proposal } });
