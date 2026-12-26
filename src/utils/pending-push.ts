@@ -272,14 +272,16 @@ export async function toPendingItems(items: ResourceItem[], repoPath: string): P
  * activation into standing permission to keep editing an agent long after the
  * role or project that granted it was dropped. The exception is an agent the
  * scan reached THROUGH its record: rewritten under another extension
- * (`supersedes`), the record has to follow it to the new path; edited where
- * the record holds what this machine delivered (`deliveredBlob`), that blob
- * has to follow the edit, or the member's next push reads their own merged
+ * (`supersedes`), the record has to follow it to the new path, while a
+ * legacy `.md` no record named, rewritten as `.yaml` (`convertsLegacy`), is
+ * no placement at all; edited where the record holds what this machine
+ * delivered (`deliveredBlob`), that blob has to follow the edit, or the
+ * member's next push reads their own merged
  * edit as a teammate's; edited where the record holds no blob yet
  * (`needsDeliveredBlob`), the edit gives it one.
  */
 export function isPlacement(item: ResourceItem): boolean {
-  if (item.type === 'agents' && item.supersedes !== undefined) return true;
+  if (item.type === 'agents' && item.supersedes !== undefined && !item.convertsLegacy) return true;
 
   if (item.type === 'agents' && item.deliveredBlob !== undefined) return true;
 

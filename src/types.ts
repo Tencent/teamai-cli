@@ -1588,6 +1588,13 @@ export interface ResourceItem {
   fromInactiveNamespace?: true;
   /** When placed into a namespace, the original relative path superseded by this item. */
   supersedes?: string;
+  /**
+   * Agents only, set with `supersedes`: it names a team-repo legacy `.md` that
+   * a merged edit rewrites as `.yaml` beside it, and no placement record names
+   * that `.md`. The push retires the `.md` but records no placement, which
+   * would keep the agent delivered after its namespace is dropped (`isPlacement`).
+   */
+  convertsLegacy?: true;
   /** Agents only: the blob this machine placed at the file this push replaces (`AgentItem.deliveredBlob`). */
   deliveredBlob?: string;
   /** Agents only: reached through a placement record that holds no delivered blob yet (`AgentItem.needsDeliveredBlob`). */
