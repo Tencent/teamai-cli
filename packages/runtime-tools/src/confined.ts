@@ -416,20 +416,14 @@ async function adapterReply(request: ConfinedRequest, stdout: string): Promise<J
   return reading.ok ? extractReply(reading.text, JsonValueSchema) : undefined;
 }
 
-const OpenCodeText = z.object({ type: z.literal('text'), part: z.object({ text: z.string() }) });
-
-/** Where each family leaves its reply: Codex's answer file, a result record, OpenCode's text parts, or the adapter's reading. */
+/** Where each family leaves its reply: Codex's answer file, a result record, or the adapter's reading. */
 // oxlint-disable-next-line teamai/tool-facts -- keyed by launch adapter id, as LAUNCH_ADAPTERS is; a tool picks one with TOOLS.launch
 const REPLIES = {
   codex: async (_stdout, tmp) => extractReply(await optionalFile(path.join(tmp, 'answer.json')) ?? '', JsonValueSchema),
   claude: resultRecordReply,
   codebuddy: resultRecordReply,
   cursor: resultRecordReply,
-  opencode: async (stdout) => extractReply(records(stdout).flatMap((record) => {
-    const parsed = OpenCodeText.safeParse(record);
-
-    return parsed.success ? [parsed.data.part.text] : [];
-  }).join('\n'), JsonValueSchema),
+  opencode: async (stdout, _tmp, request) => adapterReply(request, stdout),
   pi: async (stdout, _tmp, request) => adapterReply(request, stdout),
   agy: async (stdout, _tmp, request) => adapterReply(request, stdout),
 } satisfies { [F in ConfinedFamily]: (stdout: string, tmp: string, request: ConfinedRequest) => Promise<JsonValue | undefined> };
