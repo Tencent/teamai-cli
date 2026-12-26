@@ -158,7 +158,7 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
     }
 
     if (!target) {
-      const others = listAvailablePlatforms().filter((p) => p !== source);
+      const others = listAvailablePlatforms().filter((p) => p !== source && !noAdapter(p, 'write'));
       target = await promptSelect('Select target platform:', others);
     }
 
