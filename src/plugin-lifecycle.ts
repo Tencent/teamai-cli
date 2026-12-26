@@ -76,7 +76,8 @@ const UNINSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 
 /** Setup daemonizes quickly; allow 1 minute. */
 const RUN_TIMEOUT_MS = 60 * 1000;
-const FAILURE_COOLDOWN_MS = 10 * 60 * 1000;
+const FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
+const PLUGIN_MESSAGE_LIMIT = 200;
 
 // ---------------------------------------------------------------------------
 // Private helpers
@@ -116,29 +117,109 @@ function makeReadyState(d: PluginDescriptor, deps: ReconcileDeps): PluginState {
 // Core exports
 // ---------------------------------------------------------------------------
 
+export type PluginReconcileAction = 'install' | 'update' | 'uninstall' | 'steady' | 'cooldown';
+
+export type PluginErrorKind = 'exit' | 'signal' | 'timeout' | 'spawn';
+
+/** Structured subprocess failure carrying metadata safe to report without raw output. */
+export class PluginCommandError extends Error {
+  readonly kind: PluginErrorKind;
+  readonly exitCode?: number;
+  readonly signal?: string;
+  readonly errno?: string;
+
+  constructor(
+    message: string,
+    info: { kind: PluginErrorKind; exitCode?: number; signal?: string; errno?: string },
+  ) {
+    super(message);
+    this.name = 'PluginCommandError';
+    this.kind = info.kind;
+    this.exitCode = info.exitCode;
+    this.signal = info.signal;
+    this.errno = info.errno;
+  }
+}
+
+const SafeErrorCodeSchema = z.string().regex(/^[A-Z0-9_]+$/);
+
+/** Format a plugin failure as a structured error type / exit code, never including subprocess output. */
+export function formatPluginReportError(err: Error | undefined): string {
+  if (err instanceof PluginCommandError) {
+    if (err.kind === 'exit') {
+      return Number.isInteger(err.exitCode) ? `command failed (exit ${err.exitCode})` : 'command failed';
+    }
+
+    if (err.kind === 'signal') {
+      const signal = SafeErrorCodeSchema.safeParse(err.signal).data;
+
+      return signal ? `command killed by ${signal}` : 'command killed by signal';
+    }
+
+    if (err.kind === 'timeout') return 'command timed out';
+
+    if (err.kind === 'spawn') {
+      const errno = SafeErrorCodeSchema.safeParse(err.errno).data;
+
+      return errno ? `spawn error (${errno})` : 'spawn error';
+    }
+  }
+
+  const errno = err && 'code' in err ? SafeErrorCodeSchema.safeParse(err.code).data : undefined;
+
+  return errno ? `error (${errno})` : 'command failed';
+}
+
+/** One plugin's outcome. `steady` and `cooldown` are local bookkeeping and are not reported. */
+export interface PluginReconcileResult {
+  slug: string;
+  version?: string;
+  action: PluginReconcileAction;
+  status: 'success' | 'failed' | 'skipped';
+  message?: string;
+  /** Structured failure summary safe to transmit off-machine (no subprocess output). */
+  reportMessage?: string;
+}
+
+function clipPluginMessage(message: string): string {
+  return message.length <= PLUGIN_MESSAGE_LIMIT ? message : message.slice(0, PLUGIN_MESSAGE_LIMIT);
+}
+
+/** Whether this round must use the failure backoff instead of the success pull interval. */
+export function pluginReconcileNeedsBackoff(results: PluginReconcileResult[]): boolean {
+  return results.some((result) => result.status === 'failed' || result.action === 'cooldown');
+}
+
 /**
  * Reconcile desired plugin state against local manifest.
  *
  * Phase A: for each desired plugin, install/update as needed; plugin self-daemonizes via runCmd.
  * Phase B: for each locally-known plugin absent from desired, uninstall it.
  * Each plugin is handled independently; one failure does not block others.
+ * A command failure or a cooldown skip is returned so the caller can retry soon.
+ * A steady plugin, including a fingerprint backfill, is a success and is not reported.
  */
 export async function reconcilePlugins(
   desired: PluginDescriptor[],
   deps: ReconcileDeps,
-): Promise<void> {
+): Promise<PluginReconcileResult[]> {
   const local = await deps.readPlugins();
   const desiredSlugs = new Set(desired.map((d) => d.slug));
+  const results: PluginReconcileResult[] = [];
 
   // Phase A: install / update / steady-state
   for (const d of desired) {
     const e = local[d.slug];
+    let action: PluginReconcileAction = 'install';
 
     try {
       if (!e || !e.ready) {
+        action = 'install';
+
         // Not installed or previous attempt failed → try install (subject to cooldown)
         if (e?.lastAttemptAt && deps.now() - Date.parse(e.lastAttemptAt) < FAILURE_COOLDOWN_MS) {
           deps.log.debug(`plugin ${d.slug}: in failure cooldown, skip`);
+          results.push({ slug: d.slug, version: d.version, action: 'cooldown', status: 'skipped' });
           continue;
         }
 
@@ -149,6 +230,7 @@ export async function reconcilePlugins(
           m[d.slug] = makeReadyState(d, deps);
         });
         deps.log.debug(`plugin ${d.slug}: installed and setup complete`);
+        results.push({ slug: d.slug, version: d.version, action: 'install', status: 'success' });
       } else {
         const currentFp = commandFingerprint(d);
         const versionChanged = d.version !== undefined && e.version !== d.version;
@@ -157,6 +239,8 @@ export async function reconcilePlugins(
         const cmdChanged = e.cmdFingerprint !== undefined && e.cmdFingerprint !== currentFp;
 
         if (versionChanged || cmdChanged) {
+          action = 'update';
+
           const reason = versionChanged
             ? `version ${e.version ?? '(unknown)'} -> ${d.version}`
             : 'command/launch-arg change';
@@ -168,19 +252,24 @@ export async function reconcilePlugins(
             m[d.slug] = makeReadyState(d, deps);
           });
           deps.log.debug(`plugin ${d.slug}: updated (${reason})`);
+          results.push({ slug: d.slug, version: d.version, action: 'update', status: 'success' });
         } else if (e.cmdFingerprint === undefined) {
           // Plugin installed before fingerprinting existed: backfill the fingerprint
           // without re-running, so drift is detected from here on. (We cannot know
           // whether it already drifted, so we do not force a re-run on upgrade.)
+          action = 'steady';
           deps.log.debug(`plugin ${d.slug}: backfilling command fingerprint`);
           await deps.mutatePlugins((m) => {
             if (m[d.slug]) m[d.slug].cmdFingerprint = currentFp;
           });
+          results.push({ slug: d.slug, version: e.version, action: 'steady', status: 'success' });
+        } else {
+          // Steady state — plugin self-manages, teamai is no-op.
+          results.push({ slug: d.slug, version: e.version, action: 'steady', status: 'success' });
         }
-        // else: steady state — plugin self-manages, teamai is no-op
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = clipPluginMessage(err instanceof Error ? err.message : String(err));
       deps.log.warn(`plugin ${d.slug} reconcile failed: ${msg}`);
       await deps.mutatePlugins((m) => {
         const prev = m[d.slug];
@@ -201,6 +290,14 @@ export async function reconcilePlugins(
         base.lastError = msg;
         m[d.slug] = base;
       });
+      results.push({
+        slug: d.slug,
+        version: d.version,
+        action,
+        status: 'failed',
+        message: msg,
+        reportMessage: formatPluginReportError(err instanceof Error ? err : undefined),
+      });
     }
   }
 
@@ -216,10 +313,22 @@ export async function reconcilePlugins(
         delete m[slug];
       });
       deps.log.debug(`plugin ${slug}: uninstalled`);
+      results.push({ slug, version: e.version, action: 'uninstall', status: 'success' });
     } catch (err) {
-      deps.log.warn(`plugin ${slug} uninstall failed: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = clipPluginMessage(err instanceof Error ? err.message : String(err));
+      deps.log.warn(`plugin ${slug} uninstall failed: ${msg}`);
+      results.push({
+        slug,
+        version: e.version,
+        action: 'uninstall',
+        status: 'failed',
+        message: msg,
+        reportMessage: formatPluginReportError(err instanceof Error ? err : undefined),
+      });
     }
   }
+
+  return results;
 }
 
 /**

@@ -272,6 +272,12 @@ async function removeCachedClone(localPath: string): Promise<void> {
     await fs.remove(localPath);
 }
 
+function assertSafeGitRemote(remote: string): void {
+    if (!remote || remote.startsWith('-') || /[\0\r\n]/.test(remote)) {
+        throw new Error(`Invalid Git remote URL: ${sanitizeGitUrl(remote)}`);
+    }
+}
+
 /**
  * Shallow clone 远端仓库到指定本地目录。
  *
@@ -296,11 +302,12 @@ export async function shallowClone(
     const forceAnonymous = opts?.forceAnonymous ?? false;
     const timeoutMs = opts?.timeoutMs ?? 180_000;
 
+    const { cloneUrl, cloneMethod, extraAuthHeader } = resolveCloneAuth(url, provider, { forceSsh, forceAnonymous });
+    assertSafeGitRemote(cloneUrl);
+
     // 清理已存在目录
     await removeCachedClone(localPath);
     await fs.ensureDir(localPath);
-
-    const { cloneUrl, cloneMethod, extraAuthHeader } = resolveCloneAuth(url, provider, { forceSsh, forceAnonymous });
 
     // 构建 clone 参数：若有 token 则通过 http.extraHeader 注入，避免 token 出现在 URL 中
     // `-c <key>=<val>` is a git-level option, so it must precede `clone`.
@@ -314,6 +321,7 @@ export async function shallowClone(
         'clone',
         `--depth=${depth}`,
         '--single-branch',
+        '--',
         cloneUrl,
         localPath,
     );
@@ -455,8 +463,9 @@ export async function remoteHeadSha(
         });
     }
 
+    assertSafeGitRemote(auth.cloneUrl);
     const args = auth.extraAuthHeader ? ['-c', `http.extraHeader=${auth.extraAuthHeader}`] : [];
-    args.push('ls-remote', auth.cloneUrl, ref);
+    args.push('ls-remote', '--', auth.cloneUrl, ref);
     const { stdout, stderr, code } = await runCommand('git', args, { cwd: cachedRepoPath, timeoutMs });
 
     if (code !== 0) {

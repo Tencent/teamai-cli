@@ -12,6 +12,14 @@ rule.invalid('rejects mocking a module that only re-exports a package', `vi.mock
 
 rule.invalid('rejects vi.doMock of a re-export', `vi.doMock('../utils/log-forward.js');`, undefined, { files: shim });
 
+rule.invalid('rejects a module promise for a re-export', `vi.mock(import('../utils/log-forward.js'));`, (output) => {
+  expect(output).toContain(`'../utils/log-forward.js' only re-exports '@teamai/shared/log'`);
+}, { files: shim });
+
+rule.invalid('checks module promises passed to vi.doMock', `vi.doMock(import('../utils/log-forward.js'));`, undefined, { files: shim });
+
+rule.valid('leaves a dynamic import path alone', `vi.mock(import(path));`, { files: shim });
+
 rule.invalid('resolves a specifier written without an extension', `vi.mock('../utils/log-forward');`, undefined, { files: shim });
 
 rule.invalid('resolves a specifier written with .ts', `vi.mock('../utils/log-forward.ts');`, undefined, { files: shim });

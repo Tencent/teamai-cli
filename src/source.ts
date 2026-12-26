@@ -806,7 +806,7 @@ export async function sourceAddHttp(
 
   // Preserve the existing replacement behavior for other source types. A Knot
   // enrollment must opt into replacing an HTTP source on a different site.
-  await initLocalAgentHttp({ endpoint: trimmed, token, force: knotEnrollment ? options.force : true, replaceToken: options.replaceToken, filterAgents: agents.length > 0 ? agents : undefined });
+  await initLocalAgentHttp({ endpoint: trimmed, token, force: options.force, replaceToken: options.replaceToken, filterAgents: agents.length > 0 ? agents : undefined });
   log.success(`HTTP source added (${trimmed}).`);
   log.info('It will report/sync on the next AI session in each workspace where `teamai bind-project` ran once (via the hook-dispatch hook already installed).');
 }

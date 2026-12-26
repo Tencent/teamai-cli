@@ -6,12 +6,13 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { readMarkdown } from './read-markdown.js';
 
 const root = process.cwd();
+const markdownExtension = /\.md$/i;
 
 function markdownFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const file = path.join(dir, entry.name);
 
-    return entry.isDirectory() ? markdownFiles(file) : entry.name.endsWith('.md') ? [file] : [];
+    return entry.isDirectory() ? markdownFiles(file) : markdownExtension.test(entry.name) ? [file] : [];
   });
 }
 
@@ -127,7 +128,7 @@ for (const file of files) {
 
     const target = path.resolve(path.dirname(file), relative || path.basename(file));
 
-    if (!target.endsWith('.md') || !fs.existsSync(target)) continue;
+    if (!markdownExtension.test(target) || !fs.existsSync(target)) continue;
 
     const fragment = link.slice(hash + 1);
     let anchor = fragment;

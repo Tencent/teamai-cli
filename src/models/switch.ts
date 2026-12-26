@@ -20,7 +20,7 @@ import {
 import { getUserHome } from '@teamai/shared/home';
 import { agyGatewayOf, agyKeyFilePath, agyKeyFunction } from './agy-gateway.js';
 import { toolHome } from '../tool-home.js';
-import { errnoCode, pathExists, writeFileAtomic, writeJsonAtomic, writeJsonKeepingComments } from '../utils/fs.js';
+import { errnoCode, isSameRealPath, pathExists, writeFileAtomic, writeJsonAtomic, writeJsonKeepingComments } from '../utils/fs.js';
 import { mcpSyntaxOf } from '../tool-registry.js';
 import { acquireLock, releaseLock } from '../update.js';
 import { entryHash } from '../resources/mcp-format.js';
@@ -1949,6 +1949,14 @@ function writtenGatewayUrls(agent: ModelAgent, snapshot: Snapshot): string[] {
   });
 }
 
-export async function isModelProfileManaged(agent: ModelAgent): Promise<boolean> {
-  return (await loadManifest())?.agents[agent] !== undefined;
+export async function isModelProfileManaged(agent: ModelAgent, targetFilePath?: string): Promise<boolean> {
+  const state = (await loadManifest())?.agents[agent];
+
+  if (!state) return false;
+
+  if (targetFilePath === undefined) return true;
+
+  const managedPath = state.filePath ?? agentSettingsPath(agent, await agentRootsOf(undefined, true));
+
+  return isSameRealPath(targetFilePath, managedPath);
 }
