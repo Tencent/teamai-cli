@@ -1,4 +1,6 @@
-import { DetachedTeamRepoError, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName } from './utils/git.js';
+import {
+    DetachedTeamRepoError, createGit, getCurrentBranch, getDefaultBranch, leaveAndDeletePushBranch, PUSH_BRANCH_PREFIX, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName,
+} from './utils/git.js';
 import { log, spinner } from '@teamai/shared/log';
 import { createPrWithFallback, providerOpensPullRequests } from './push.js';
 import type { TeamaiConfig, LocalConfig } from './types.js';
@@ -6,7 +8,21 @@ import type { TeamaiConfig, LocalConfig } from './types.js';
 // Shared plumbing for the admin commands that edit `manifest/*.yaml`
 // (`roles add/update/remove`, `projects add/update/remove`).
 
-export async function pullLatest(repoPath: string): Promise<void> {
+/**
+ * False when the clone is left on a generated push branch (one a refused push created), where an edit would carry
+ * that branch's commit into the PR; says so and sets the exit code. Any other branch is #900's contract: the edit
+ * runs, and the push stage puts HEAD back on the default branch.
+ */
+export async function pullLatest(repoPath: string): Promise<boolean> {
+    const [current, defaultBranch] = await Promise.all([getCurrentBranch(repoPath), getDefaultBranch(repoPath)]);
+
+    if (current !== null && current.startsWith(PUSH_BRANCH_PREFIX)) {
+        log.error(`The team repo is left on the push branch ${current} (a push origin refused). Check out ${defaultBranch} in ${repoPath}, then run this again.`);
+        process.exitCode = 1;
+
+        return false;
+    }
+
     const pullSpin = (await spinner('Pulling latest changes...')).start();
 
     try {
@@ -16,6 +32,8 @@ export async function pullLatest(repoPath: string): Promise<void> {
         DetachedTeamRepoError.rethrow(e);
         pullSpin.warn(`Pull failed: ${e instanceof Error ? e.message : String(e)}`);
     }
+
+    return true;
 }
 
 /**
@@ -34,7 +52,7 @@ export async function runManifestEdit(
     options: { dryRun?: boolean; skipPull?: boolean } = {},
 ): Promise<void> {
     if (!options.dryRun && localConfig.repo.kind !== 'self') {
-        if (!options.skipPull) await pullLatest(localConfig.repo.localPath);
+        if (!options.skipPull && !await pullLatest(localConfig.repo.localPath)) return;
         await fn(localConfig.repo.localPath, localConfig);
 
         return;
@@ -109,5 +127,22 @@ export async function pushManifestChange(input: {
     } catch (e) {
         log.error(`Push failed: ${e instanceof Error ? e.message : String(e)}`);
         process.exitCode = 1;
+
+        // Left on a branch origin never got, the next pull fails looking for it there
+        // and the next edit is cut from it, carrying this commit along (#2510).
+        try {
+            await leaveFailedBranch(repoPath, branchName);
+        } catch (cleanupErr) {
+            log.warn(`Warning: team repo may still be on ${branchName}. Check out its default branch in ${repoPath} manually. (${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)})`);
+        }
     }
+}
+
+async function leaveFailedBranch(repoPath: string, branchName: string): Promise<void> {
+    const git = createGit(repoPath);
+
+    if ((await git.branchLocal()).current !== branchName) return;
+    await git.reset(['--hard', 'HEAD']);
+    await git.clean('f', ['-d']);
+    await leaveAndDeletePushBranch(git, await getDefaultBranch(repoPath), branchName);
 }
