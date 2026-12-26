@@ -12,10 +12,11 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { unzipSync } from 'fflate';
+import { writeRegularFile } from '@teamai/shared/regular-file';
 import { z } from 'zod';
-import { ensureDir, remove, writeFile, pathExists, readFileSafe, readJson, writeJson } from './utils/fs.js';
+import { ensureDir, remove, pathExists, readFileSafe, readJson, writeJson } from './utils/fs.js';
 import { assertSafeResourceName, assertWithinRoot } from './utils/path-safety.js';
+import { MAX_ZIP_BYTES, readSafeZipEntries } from './utils/safe-zip.js';
 import { log } from '@teamai/shared/log';
 import { parseFrontmatter } from './utils/frontmatter.js';
 
@@ -33,9 +34,6 @@ export interface SkillCommand {
   /** Temporary, SMH-signed download URL (required for install/update). */
   download_url?: string;
 }
-
-/** Maximum accepted skill-package size (defensive limit). */
-const MAX_ZIP_BYTES = 50 * 1024 * 1024;
 
 /** Optional download host allowlist via env (comma-separated). Empty = allow all. */
 function downloadHostAllowlist(): string[] {
@@ -176,13 +174,7 @@ export async function installSkillZip(
 ): Promise<string> {
   assertSafeResourceName(slug);
 
-  let entries: Record<string, Uint8Array>;
-
-  try {
-    entries = unzipSync(zip);
-  } catch (e) {
-    throw new Error(`failed to unzip skill package: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
-  }
+  const entries = readSafeZipEntries(zip);
 
   const prefix = resolveSkillPrefix(entries, slug);
 
@@ -190,51 +182,87 @@ export async function installSkillZip(
     throw new Error(`skill package missing ${slug}/SKILL.md (no SKILL.md found at zip root or under any top-level dir — malformed package)`);
   }
 
-  // Clean up any prior install — both the slug dir and any previously mapped dir.
-  const destRoot = path.join(targetSkillsDir, slug);
-  await remove(destRoot);
-  const oldMap = await readSlugMap(targetSkillsDir);
+  await ensureDir(targetSkillsDir);
 
-  if (oldMap[slug] && oldMap[slug] !== slug) {
-    await remove(path.join(targetSkillsDir, oldMap[slug]));
-  }
+  // Stage extraction into a temp directory inside `targetSkillsDir` (same
+  // filesystem for atomic rename) so any mid-extraction failure discards the
+  // incomplete output without deleting or corrupting a previously usable version.
+  const workDir = await fs.mkdtemp(path.join(targetSkillsDir, `.${slug}-staging-`));
+  const stagingDir = path.join(workDir, 'staged');
+  const backupDir = path.join(workDir, 'backup');
 
-  await ensureDir(destRoot);
+  try {
+    await ensureDir(stagingDir);
 
-  for (const [entryPath, bytes] of Object.entries(entries)) {
-    if (prefix && !entryPath.startsWith(prefix)) continue;
+    for (const [entryPath, bytes] of Object.entries(entries)) {
+      const normalizedEntry = entryPath.replaceAll('\\', '/');
 
-    if (entryPath.endsWith('/')) continue;
+      if (prefix && !normalizedEntry.startsWith(prefix)) continue;
 
-    const rel = prefix ? entryPath.slice(prefix.length) : entryPath;
+      if (normalizedEntry.endsWith('/')) continue;
 
-    if (!rel) continue;
-    const outPath = path.resolve(destRoot, rel);
-    assertWithinRoot(destRoot, outPath, `path traversal detected in skill package: ${entryPath}`);
-    await ensureDir(path.dirname(outPath));
-    await writeFile(outPath, Buffer.from(bytes).toString('utf-8'));
-  }
+      const rel = prefix ? normalizedEntry.slice(prefix.length) : normalizedEntry;
 
-  // Rename directory to match SKILL.md name when it differs from the slug.
-  const skillName = await readSkillNameFromExtracted(destRoot);
-  let actualDir = slug;
+      if (!rel) continue;
+      const outPath = path.resolve(stagingDir, rel);
+      assertWithinRoot(stagingDir, outPath, `path traversal detected in skill package: ${entryPath}`);
 
-  if (skillName && skillName !== slug) {
-    try {
-      assertSafeResourceName(skillName);
-      const finalDest = path.join(targetSkillsDir, skillName);
-      await remove(finalDest);
-      await fs.rename(destRoot, finalDest);
-      actualDir = skillName;
-      log.debug(`[skill-command] renamed ${slug}/ → ${skillName}/ (SKILL.md name)`);
-    } catch {
-      log.debug(`[skill-command] keeping slug "${slug}" as dir name (SKILL.md name "${skillName}" failed safety check or rename)`);
+      if (outPath === stagingDir) {
+        throw new Error(`path traversal detected in skill package: ${entryPath}`);
+      }
+
+      await ensureDir(path.dirname(outPath));
+      await writeRegularFile(outPath, bytes);
     }
+
+    // Determine final directory name from SKILL.md name when it differs from the slug.
+    const skillName = await readSkillNameFromExtracted(stagingDir);
+    let actualDir = slug;
+
+    if (skillName && skillName !== slug) {
+      try {
+        assertSafeResourceName(skillName);
+        actualDir = skillName;
+      } catch {
+        log.debug(`[skill-command] keeping slug "${slug}" as dir name (SKILL.md name "${skillName}" failed safety check)`);
+      }
+    }
+
+    const oldMap = await readSlugMap(targetSkillsDir);
+    const prevMapped = oldMap[slug];
+    const finalDest = path.join(targetSkillsDir, actualDir);
+    let backedUp = false;
+
+    if (await pathExists(finalDest)) {
+      await fs.rename(finalDest, backupDir);
+      backedUp = true;
+    }
+
+    try {
+      await fs.rename(stagingDir, finalDest);
+    } catch (error) {
+      if (backedUp) {
+        await fs.rename(backupDir, finalDest).catch(() => undefined);
+      }
+
+      throw error;
+    }
+
+    if (actualDir !== slug) {
+      log.debug(`[skill-command] renamed ${slug}/ → ${actualDir}/ (SKILL.md name)`);
+      await remove(path.join(targetSkillsDir, slug));
+    }
+
+    if (prevMapped && prevMapped !== actualDir && prevMapped !== slug) {
+      await remove(path.join(targetSkillsDir, prevMapped));
+    }
+
+    await writeSlugMapEntry(targetSkillsDir, slug, actualDir);
+
+    return actualDir;
+  } finally {
+    await remove(workDir).catch(() => undefined);
   }
-
-  await writeSlugMapEntry(targetSkillsDir, slug, actualDir);
-
-  return actualDir;
 }
 
 /**
