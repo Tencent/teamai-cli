@@ -1857,15 +1857,54 @@ steps:
     expect(result.cached).toEqual(['build']);
   });
 
-  it('reports recursion in every file of the cycle', async () => {
+  it.each(['unique', 'invalid duplicate', 'kept alias', 'name wins'])('resolves a chain of workflow aliases (%s)', async (state) => {
+    const config = testConfig();
+    const check = VALID.replace('name: build', 'name: check\nalias: lint');
+    writeWorkflow(config, 'check', check);
+
+    if (state === 'invalid duplicate') {
+      writeWorkflow(config, 'extra', check.replace('name: check', 'name: extra').replace('command: node compile.js', 'workflow: missing'));
+    } else if (state === 'kept alias') {
+      await syncScorersThenWorkflows(config);
+      writeWorkflow(config, 'check', check.replace('alias: lint', 'alias: next').replace('command: node compile.js', 'workflow: missing'));
+    } else if (state === 'name wins') {
+      writeWorkflow(config, 'extra', check.replace('name: check', 'name: extra'));
+      writeWorkflow(config, 'lint', VALID.replace('name: build', 'name: lint'));
+    }
+
+    writeWorkflow(config, 'build', VALID.replace('name: build', 'name: build\nalias: compile').replace('command: node compile.js', 'workflow: lint'));
+    writeWorkflow(config, 'ship', VALID.replace('name: build', 'name: ship').replace('command: node compile.js', 'workflow: compile'));
+
+    const result = await syncScorersThenWorkflows(config);
+
+    expect(result.invalid).toHaveLength(state === 'invalid duplicate' || state === 'kept alias' ? 1 : 0);
+    expect(result.cached).toEqual(expect.arrayContaining(['build', 'ship']));
+    expect((await loadCachedWorkflow(config, 'lint'))?.definition.name).toBe(state === 'name wins' ? 'lint' : 'check');
+  });
+
+  it('names both workflows when a step uses an ambiguous alias', async () => {
+    const config = testConfig();
+    for (const name of ['check', 'extra']) writeWorkflow(config, name, VALID.replace('name: build', `name: ${name}\nalias: lint`));
+    writeWorkflow(config, 'build', VALID.replace('command: node compile.js', 'workflow: lint'));
+
+    const result = await syncScorersThenWorkflows(config);
+
+    expect(result.invalid.map(formatDiagnostic)).toEqual([
+      'workflows/build.yaml:6: field "steps[0].workflow": step "compile" uses ambiguous workflow alias "lint". Use one of the workflow names (check, extra).',
+    ]);
+    expect(result.cached).toEqual(['check', 'extra']);
+    expect(await loadCachedWorkflow(config, 'lint')).toBeNull();
+  });
+
+  it.each(['', 'alias-'])('reports recursion in every file of the cycle through %s names', async (prefix) => {
     const config = testConfig();
     const runs = (name: string, id: string, child: string): string => `schemaVersion: v1alpha1
 name: ${name}
 description: Run ${child}.
 steps:
   - id: ${id}
-    workflow: ${child}
-`;
+    workflow: ${prefix}${child}
+${prefix ? `alias: ${prefix}${name}\n` : ''}`;
     writeWorkflow(config, 'ship', runs('ship', 'check', 'check'));
     writeWorkflow(config, 'check', runs('check', 'again', 'ship'));
     writeWorkflow(config, 'loop', runs('loop', 'self', 'loop'));
@@ -1874,9 +1913,9 @@ steps:
     const result = await syncAndStart(config);
 
     expect(result.invalid.map(formatDiagnostic)).toEqual([
-      'workflows/check.yaml:6: field "steps[0].workflow": step "again" runs workflow "ship" in a cycle: check -> ship -> check',
-      'workflows/loop.yaml:6: field "steps[0].workflow": step "self" runs workflow "loop" in a cycle: loop -> loop',
-      'workflows/ship.yaml:6: field "steps[0].workflow": step "check" runs workflow "check" in a cycle: ship -> check -> ship',
+      `workflows/check.yaml:6: field "steps[0].workflow": step "again" runs workflow "${prefix}ship" in a cycle: check -> ship -> check`,
+      `workflows/loop.yaml:6: field "steps[0].workflow": step "self" runs workflow "${prefix}loop" in a cycle: loop -> loop`,
+      `workflows/ship.yaml:6: field "steps[0].workflow": step "check" runs workflow "${prefix}check" in a cycle: ship -> check -> ship`,
     ]);
     expect(result.cached).toEqual(['build']);
   });

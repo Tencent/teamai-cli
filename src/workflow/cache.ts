@@ -705,25 +705,11 @@ export async function syncWorkflowDefinitions(config: LocalConfig, options: Sync
 
   // A default is checked against the team versions this sync settled on, as a team file is, so a team replacement of a
   // workflow it runs that takes other inputs is reported here, not by a run that fails after its first steps.
-  // Resolved as `loadCachedWorkflow` resolves a start: the team file of that name, else the one team alias, else the default.
-  const settledTeam = (name: string): WorkflowDefinition | null | undefined => {
-    const named = versions.find(({ definition }) => definition.name === name);
-
-    if (named) return named.definition;
-    const aliased = versions.filter(({ definition }) => definition.alias === name);
-
-    return aliased.length === 1 ? aliased[0]?.definition : aliased.length > 1 ? null : undefined;
-  };
-
-  const runnable = (name: string): WorkflowDefinition | null => {
-    const team = settledTeam(name);
-
-    return team === undefined ? shipped.get(name)?.definition ?? null : team;
-  };
+  const { team, runnable, aliases } = referenceTargets(versions.map(({ definition }) => definition), shipped);
 
   for (const entry of shipped.values()) {
-    if (settledTeam(entry.definition.name) !== undefined || entry.content === undefined) continue;
-    const parsed = parseWorkflow(entry.relativePath, entry.content, { runnable, cycle: () => undefined });
+    if (team(entry.definition.name) !== undefined || entry.content === undefined) continue;
+    const parsed = parseWorkflow(entry.relativePath, entry.content, { runnable, aliases, cycle: () => undefined });
 
     const retypedBy = workflowsRunBy(entry.definition).flatMap((run) => {
       const child = runnable(run.workflow);
@@ -1146,6 +1132,32 @@ async function declaredRoleIds(knowledgeRoot: string): Promise<ReadonlySet<strin
   }
 }
 
+/** Resolve references as `loadCachedWorkflow` does. An ambiguous alias also hides a default of that name. */
+function referenceTargets(definitions: WorkflowDefinition[], shipped: ReadonlyMap<string, CachedWorkflow>) {
+  const named = new Map(definitions.map((definition) => [definition.name, definition]));
+  const aliases = new Map<string, WorkflowDefinition[]>();
+
+  for (const definition of definitions) {
+    const { alias } = definition;
+
+    if (alias) aliases.set(alias, [...aliases.get(alias) ?? [], definition]);
+  }
+
+  const team = (name: string): WorkflowDefinition | null | undefined => {
+    const matches = aliases.get(name);
+
+    return named.get(name) ?? (matches && matches.length > 1 ? null : matches?.[0]);
+  };
+
+  const runnable = (name: string): WorkflowDefinition | null => {
+    const target = team(name);
+
+    return target === undefined ? shipped.get(name)?.definition ?? null : target;
+  };
+
+  return { team, runnable, aliases };
+}
+
 /**
  * Settles what each file runs after this sync, checking every version only against the versions the others settle to.
  * Each file starts at this revision when it passed its own checks, else at the kept copy unless a code dropped it.
@@ -1177,8 +1189,8 @@ function checkReferences(
     return version === 'kept' ? kept.get(workflow)?.definition ?? null : null;
   };
 
-  // A name no team version is chosen for runs teamai's default of that name, as `loadCachedWorkflow` resolves it.
-  const runs = (workflow: string): WorkflowDefinition | null => own(workflow) ?? shipped.get(workflow)?.definition ?? null;
+  const targets = () => referenceTargets([...chosen.keys()].flatMap((name) => own(name) ?? []), shipped);
+  let current = targets();
 
   // Every workflow a file runs at its version, directly or not; the file itself when it runs in a cycle.
   const reach = (stem: string): Set<string> => {
@@ -1186,13 +1198,25 @@ function checkReferences(
 
     const visit = (definition: WorkflowDefinition | null): void => {
       for (const { workflow } of definition ? workflowsRunBy(definition) : []) {
-        if (found.has(workflow)) continue;
-        found.add(workflow);
-        visit(runs(workflow));
+        const child = current.runnable(workflow);
+
+        // A failing revision can remove a duplicate alias or restore the alias of its kept copy.
+        const providers = own(workflow) ? [] : [...chosen.keys()].flatMap((name) => {
+          const active = own(name);
+          const previous = chosen.get(name) === 'revision' ? kept.get(name)?.definition : undefined;
+
+          return active && (active.alias === workflow || previous?.alias === workflow) ? [active] : [];
+        });
+
+        for (const target of [child, ...providers]) {
+          if (!target || found.has(target.name)) continue;
+          found.add(target.name);
+          visit(target);
+        }
       }
     };
 
-    visit(runs(stem));
+    visit(own(stem));
 
     return found;
   };
@@ -1201,14 +1225,16 @@ function checkReferences(
     const seen = new Set<string>();
 
     const walk = (workflow: string, through: string[]): string[] | undefined => {
-      if (workflow === to) return [...through, workflow];
+      const definition = current.runnable(workflow);
+      const name = definition?.name ?? workflow;
 
-      if (seen.has(workflow)) return undefined;
-      seen.add(workflow);
-      const definition = runs(workflow);
+      if (name === to) return [...through, name];
+
+      if (seen.has(name)) return undefined;
+      seen.add(name);
 
       for (const { workflow: next } of definition ? workflowsRunBy(definition) : []) {
-        const cycle = walk(next, [...through, workflow]);
+        const cycle = walk(next, [...through, name]);
 
         if (cycle) return cycle;
       }
@@ -1220,10 +1246,11 @@ function checkReferences(
   };
 
   const check = (stem: string, version: Version): WorkflowDiagnostic[] => {
-    const files: WorkflowFiles = { runnable: runs, cycle: (workflow) => cycleBack(workflow, stem) };
+    const files: WorkflowFiles = { runnable: current.runnable, aliases: current.aliases, cycle: (workflow) => cycleBack(workflow, stem) };
 
     if (roles) files.roles = roles;
-    files.isRunByName = [...chosen.keys()].some((other) => other !== stem && workflowsRunBy(runs(other) ?? { steps: [] }).some(({ workflow }) => workflow === stem));
+    files.isRunByName = [...chosen.keys()].some((other) => other !== stem
+      && workflowsRunBy(own(other) ?? { steps: [] }).some(({ workflow }) => current.runnable(workflow)?.name === stem));
     const parsed = parseWorkflow(version.relativePath, version.content, files);
     const diagnostics = parsed.ok ? [] : parsed.diagnostics;
 
@@ -1294,6 +1321,8 @@ function checkReferences(
         chosen.delete(stem);
       }
     }
+
+    current = targets();
   }
 
   return (stem) => ({ definition: own(stem), revision: revisionProblems.get(stem) ?? [], kept: keptProblems.get(stem) ?? [] });

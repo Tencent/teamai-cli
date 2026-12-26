@@ -59,6 +59,7 @@ export interface ParseContext {
 export interface WorkflowFiles {
   /** The version of `name` a step would run after this sync, or null when it has none. */
   runnable(name: string): WorkflowDefinition | null;
+  aliases?: ReadonlyMap<string, readonly WorkflowDefinition[]>;
   /** The workflows running `name` from this file passes through until it runs this file again, such as ship -> check -> ship. */
   cycle(name: string): string[] | undefined;
   /**
