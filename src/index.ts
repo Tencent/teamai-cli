@@ -1994,8 +1994,25 @@ const codebaseCommand = program
   .addOption(new Option('--severity <level>', 'Minimum severity to report: high|medium|low|info').choices(['high', 'medium', 'low', 'info']).default('info').hideHelp())
   .option('--json', 'Output report as JSON (suitable for CI)')
   .addOption(new Option('--output <path>', 'Use <path>/teamwiki, as written by `teamai import --output <path>`, instead of the team repo\'s').hideHelp())
-  .action(async (cmdOpts) => {
+  .action(async (cmdOpts, cmd: Command) => {
     const globalOpts = program.opts<GlobalOptions>();
+    const mode = cmdOpts.lint || cmdOpts.reconcile || cmdOpts.deepEnrich || cmdOpts.status || cmdOpts.upgradeWiki;
+
+    // --severity has a default, so only the command knows whether the member gave it.
+    const reporting = [
+      cmdOpts.json ? '--json' : undefined,
+      cmd.getOptionValueSource('severity') === 'cli' ? '--severity' : undefined,
+      cmdOpts.output ? '--output' : undefined,
+      cmdOpts.project ? '--project' : undefined,
+    ].filter((flag): flag is string => flag !== undefined);
+
+    if (!mode && reporting.length > 0) {
+      log.error(`invalid_arguments: ${reporting.join(', ')} ${reporting.length === 1 ? 'needs' : 'need'} a mode. Add --lint, --reconcile, --deep-enrich or --status.`);
+      process.exitCode = 1;
+
+      return;
+    }
+
     const { codebaseCmd } = await import('./codebase-cmd.js');
     await codebaseCmd({ ...globalOpts, ...cmdOpts });
   });
