@@ -61,6 +61,28 @@ function adapterFixture() {
 }
 
 describe('ZCode model-I/O parser', () => {
+  it('preserves the inline image type when a rollout omits mediaType', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-zcode-image-'));
+    roots.push(root);
+    const id = '00000000-0000-0000-0000-000000000000';
+    const file = path.join(root, `model-io-sess_${id}.jsonl`);
+    const content = [
+      { type: 'image', dataUrl: 'data:image/jpeg;base64,/9j/' },
+      { type: 'image', dataUrl: 'data:application/octet-stream;base64,YQ==', mediaType: 'image/webp' },
+    ];
+    fs.writeFileSync(file, JSON.stringify({
+      type: 'model_io', sessionId: `sess_${id}`, turnId: 'turn', requestId: 'request', attempt: 1,
+      model: {}, startedAt: '2026-11-15T10:00:00Z', completedAt: '2026-11-15T10:00:01Z',
+      request: { messagesKind: 'full', messageOffset: 0, messages: [{ role: 'user', content }] },
+      response: { text: 'Done' },
+    }));
+
+    expect(parseZCodeFile(file)!.messages[0]!.content).toMatchObject([
+      { type: 'image', mimeType: 'image/jpeg', data: '/9j/' },
+      { type: 'image', mimeType: 'image/webp', data: 'YQ==' },
+    ]);
+  });
+
   it('reconstructs full and delta turns with reasoning, images and tool calls', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-zcode-session-'));
     roots.push(root);
