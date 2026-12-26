@@ -159,6 +159,10 @@ describe('dashboard self-improvement setup', () => {
       '        - name: Run regressions', '          script:',
       '            - npx teamai-cli benchmark run regressions --sandbox', '',
     ].join('\n'));
+    const cnb = path.join(teamRepo, '.cnb');
+    fs.mkdirSync(cnb);
+    fs.copyFileSync(path.join(teamRepo, '.cnb.yml'), path.join(cnb, 'improve.yml'));
+    fs.copyFileSync(path.join(teamRepo, '.orange-ci.yml'), path.join(cnb, 'proof.yaml'));
     for (const args of [['init', '-q', '-b', 'main'], ['add', '.'], ['commit', '-qm', 'Configure CI']]) {
       execFileSync('git', args, { cwd: teamRepo });
     }
@@ -169,6 +173,13 @@ describe('dashboard self-improvement setup', () => {
     expect(await response.json()).toMatchObject({
       configured: true,
       setup: { jobs: { improve: '.cnb.yml', proof: '.orange-ci.yml' } },
+    });
+
+    fs.unlinkSync(path.join(teamRepo, '.cnb.yml'));
+    fs.unlinkSync(path.join(teamRepo, '.orange-ci.yml'));
+    const split = await fetch(`${base}/api/self-improvement?workspace=user`);
+    expect(await split.json()).toMatchObject({
+      setup: { jobs: { improve: '.cnb/improve.yml', proof: '.cnb/proof.yaml' } },
     });
   });
 });
