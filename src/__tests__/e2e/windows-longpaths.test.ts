@@ -16,7 +16,7 @@ describe.skipIf(process.platform !== 'win32')('Windows team-repo long paths', ()
     if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true });
   });
 
-  it('pulls an inactive namespace with long paths and delivers the active skill without changing Git config', () => {
+  it('handles long paths during pull and initial clone without changing global Git config', () => {
     sandbox = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-longpaths-')));
     const home = path.join(sandbox, 'home');
     const workspace = path.join(sandbox, 'workspace');
@@ -33,8 +33,8 @@ describe.skipIf(process.platform !== 'win32')('Windows team-repo long paths', ()
     const git = (args: string[], cwd = sandbox) => execFileSync('git', args, {
       cwd, env, encoding: 'utf8', timeout: 30_000, windowsHide: true,
     }).trim();
-    const cli = (args: string[]) => execFileSync(process.execPath, [CLI, ...args], {
-      cwd: workspace, env, encoding: 'utf8', timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    const cli = (args: string[], cwd = workspace, userHome = home) => execFileSync(process.execPath, [CLI, ...args], {
+      cwd, env: { ...env, HOME: userHome, USERPROFILE: userHome }, encoding: 'utf8', timeout: 45_000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
     git(['config', '--global', 'core.hooksPath', path.join(sandbox, 'no-hooks')]);
     git(['config', '--global', 'gc.auto', '0']);
@@ -93,5 +93,19 @@ describe.skipIf(process.platform !== 'win32')('Windows team-repo long paths', ()
     expect(fs.readFileSync(path.join(config.repo.localPath, relative), 'utf8')).toBe('inactive asset\n');
     expect(fs.readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8')).toBe(globalBefore);
     expect(fs.readFileSync(path.join(config.repo.localPath, '.git', 'config'), 'utf8')).toBe(localBefore);
+
+    // A new member has no previously cloned team repo to refresh.
+    const freshWorkspace = path.join(sandbox, 'fresh-workspace');
+    const freshHome = path.join(sandbox, 'fresh-home');
+    for (const dir of [freshWorkspace, freshHome]) fs.mkdirSync(dir);
+    cli(['init', REPO_URL, '--provider', 'git', '--scope', 'workspace', '--role', 'dev', '--agent', 'cursor', '--force'], freshWorkspace, freshHome);
+    const freshConfig = YAML.parse(fs.readFileSync(path.join(freshWorkspace, '.teamai', 'config.yaml'), 'utf8')) as typeof config;
+    expect(freshConfig.repo.localPath).not.toBe(config.repo.localPath);
+    const freshAsset = path.join(freshConfig.repo.localPath, relative);
+    expect(freshAsset.length).toBeGreaterThan(260);
+    expect(fs.readFileSync(freshAsset, 'utf8')).toBe('inactive asset\n');
+    expect(fs.readFileSync(path.join(freshConfig.repo.localPath, 'skills', 'active', 'demo', 'SKILL.md'), 'utf8'))
+      .toContain('Updated active skill');
+    expect(fs.readFileSync(env.GIT_CONFIG_GLOBAL, 'utf8')).toBe(globalBefore);
   });
 });
