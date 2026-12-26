@@ -103,7 +103,14 @@ function writeTeamFiles(root: string): void {
     '',
   ].join('\n'));
   fs.writeFileSync(path.join(root, 'docs', 'payments-overview.md'), 'How the payment flow works: every payment goes through `LedgerReceipts`.\n');
-  fs.writeFileSync(path.join(root, 'skills', 'release', 'SKILL.md'), '---\nname: release\ndescription: Release workflow\n---\n\n# Release\n');
+  fs.writeFileSync(path.join(root, 'docs', 'ledger-retries.md'), [
+    '---', 'related:', '  REFERENCES: learnings/alpha/ledger-timeout.md', '---', 'Ledger retry policy.', '',
+  ].join('\n'));
+  fs.writeFileSync(path.join(root, 'docs', 'rollout.md'), '# Rollout checklist\n');
+  fs.writeFileSync(path.join(root, 'skills', 'release', 'SKILL.md'), [
+    '---', 'name: release', 'description: Release workflow', '---', '',
+    '# Release', 'See the [rollout checklist](docs/rollout.md).', '',
+  ].join('\n'));
   fs.writeFileSync(path.join(root, 'skills', 'pay', 'deploy', 'SKILL.md'), '---\nname: deploy\ndescription: Pay deploy workflow\n---\n\n# Pay deploy\n');
   fs.writeFileSync(path.join(root, 'teamwiki', 'evidence', 'code', 'pay', 'modules', 'ledger-receipts.md'), [
     '---', 'title: ledger-receipts', 'source:', '  - src/ledger/receipts.ts', '---', '', '# Ledger receipts module', '',
@@ -167,13 +174,14 @@ describe('resource relations e2e (#1552 first slice)', () => {
     // A namespaced skill resolves under its full team-tree path.
     expect(withRelations).toContain(`Related: → REFERENCES ${path.join(teamRepo, 'skills', 'pay', 'deploy', 'SKILL.md')}`);
     // Declared REFERENCES beats the same link-derived relation.
-    expect(withRelations.match(new RegExp(`Related: → REFERENCES ${docPath.replace(/[/.]/g, '\\$&')}`, 'g'))?.length).toBe(1);
+    const lines = withRelations.split(/\r?\n/);
+    expect(lines.filter((line) => line === `Related: → REFERENCES ${docPath}`)).toHaveLength(1);
     // The other ends answer with ←.
     expect(withRelations).toContain(`Related: ← MAPS_TO ${rulePath}`);
     // Derived from the rule's paths: glob → the page's source file.
     const scopedPath = path.join(teamRepo, 'rules', 'ledger-scoped.md');
     expect(withRelations).toContain(`Related: → MAPS_TO ${wikiPath}`);
-    expect(withRelations.match(new RegExp(`Related: → MAPS_TO ${wikiPath.replace(/[/.]/g, '\\$&')}`, 'g'))?.length).toBe(2); // declared + derived
+    expect(lines.filter((line) => line === `Related: → MAPS_TO ${wikiPath}`)).toHaveLength(2); // declared + derived
     expect(withRelations).toContain(`Related: ← MAPS_TO ${scopedPath}`);
 
     // Ranking output is byte-identical once the Related: lines drop out.
@@ -184,6 +192,17 @@ describe('resource relations e2e (#1552 first slice)', () => {
     // --check is unaffected.
     const check = run(['recall', '--check', 'payments ledger'], projectRoot);
     expect(check).toMatch(/RELEVANT|NOT_RELEVANT/);
+  });
+
+  it('ignores links from skills while keeping references to them', () => {
+    const out = run(['recall', 'release rollout checklist'], projectRoot);
+    const skill = path.join(teamRepo, 'skills', 'release', 'SKILL.md');
+    const doc = path.join(teamRepo, 'docs', 'rollout.md');
+    expect(out).toContain(`File: ${skill}`);
+    expect(out).not.toContain(`Related: → REFERENCES ${doc}`);
+    expect(out).toContain(`File: ${doc}`);
+    expect(out).not.toContain(`Related: ← REFERENCES ${skill}`);
+    expect(out).toContain(`Related: ← REFERENCES ${path.join(teamRepo, 'rules', 'payments.md')}`);
   });
 
   it('contribute warns on relations outside the table and still publishes', () => {
@@ -280,11 +299,8 @@ expect(result.stdout + result.stderr).toContain('); all of it is ignored.');
     expect(git(['status', '--porcelain'], teamRepo)).toBe(before);
   });
 
-  it('a link whose source learning lives in the learnings worktree reaches the other end', () => {
-    // Learnings are published to the `teamai-learnings` branch, checked out in
-    // a worktree beside the team clone — not under `repo.localPath`. A
-    // relation declared there has to resolve against that checkout, and this
-    // was enforced in code with no test of its own (#1552 closing follow-up).
+  it('resolves a worktree learning as source and target only in its active project', () => {
+    // The overview also references the payments rule. Check the learning's own path.
     const worktree = path.join(path.dirname(teamRepo), 'learnings-wt');
     const learningsDir = path.join(worktree, 'learnings');
 
@@ -304,13 +320,61 @@ expect(result.stdout + result.stderr).toContain('); all of it is ignored.');
       '',
     ].join('\n'));
     commitLearningsWorktree(worktree);
+    git(['push', '-q', remote, 'teamai-learnings'], worktree);
+    const config = path.join(projectRoot, '.teamai', 'config.yaml');
+    const original = fs.readFileSync(config, 'utf8');
+    const doc = path.join(teamRepo, 'docs', 'ledger-retries.md');
+    const recall = (configText: string) => {
+      fs.writeFileSync(config, configText);
+      run(['pull'], projectRoot);
+      return run(['recall', 'ledger retries payments timeout'], projectRoot);
+    };
 
-    const out = run(['recall', 'payments ledger'], projectRoot);
+    // A project manifest changes which skills pull delivers. Scope it to this case.
+    fs.mkdirSync(path.join(teamRepo, 'manifest'), { recursive: true });
+    fs.writeFileSync(path.join(teamRepo, 'manifest', 'projects.yaml'), [
+      'version: 1', 'projects:', '  - id: alpha', '    resources: { learnings: [alpha] }', '',
+    ].join('\n'));
+    try {
+      const active = recall(original + '\nprojects: [alpha]\n');
+      expect(active).toContain(`Related: ← REFERENCES ${learningFile}`);
+      expect(active).toContain(`Related: → REFERENCES ${learningFile}`);
+      expect(active).toContain(`Related: ← REFERENCES ${doc}`);
 
-    // The rule's hit answers ← for the learning's REFERENCES, so the relation
-    // resolves with its source in the worktree rather than under
-    // repo.localPath — the case the follow-up asked for.
-    const rulePath = path.join(teamRepo, 'rules', 'payments.md');
-    expect(out).toContain(`Related: ← REFERENCES ${rulePath}`);
-  });
+      const inactive = recall(original);
+      expect(inactive).toContain(`File: ${doc}`);
+      expect(inactive).not.toContain(learningFile);
+    } finally {
+      fs.writeFileSync(config, original);
+      fs.rmSync(path.join(teamRepo, 'manifest', 'projects.yaml'), { force: true });
+    }
+  }, 120_000);
+
+  it('pull drops a removed reverse reference even when the target doc is unchanged', () => {
+    git(['checkout', '-q', 'main'], teamRepo);
+    // payments.md also links to the overview in its body. Use a rule with
+    // only a declaration so no Markdown link can recreate this relation.
+    const rule = 'rules/settlement.md';
+    const body = 'Check settlement totals before closing the batch.\n';
+    const publish = (contents: string) => {
+      fs.writeFileSync(path.join(seed, rule), contents);
+      git(['add', rule], seed);
+      if (git(['status', '--porcelain', '--', rule], seed).trim()) {
+        git(['commit', '-q', '-m', 'update settlement rule'], seed);
+      }
+      git(['push', '-q', remote, 'main'], seed);
+      run(['pull'], projectRoot);
+      return run(['recall', 'payments ledger'], projectRoot);
+    };
+
+    const doc = `File: ${path.join(teamRepo, 'docs', 'payments-overview.md')}`;
+    const reverse = `Related: ← REFERENCES ${path.join(teamRepo, rule)}`;
+    const before = publish(`---\nrelated:\n  REFERENCES: docs/payments-overview.md\n---\n${body}`);
+    expect(before).toContain(doc);
+    expect(before).toContain(reverse);
+
+    const after = publish(body);
+    expect(after).toContain(doc);
+    expect(after).not.toContain(reverse);
+  }, 120_000);
 });
