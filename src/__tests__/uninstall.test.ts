@@ -5368,6 +5368,9 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     { target: 'Codex', agent: 'codex', keep: false },
     { target: 'Claude', agent: 'claude', keep: true },
   ])('withdraws only the recorded Codex project grant when removing $target', async ({ agent, keep }) => {
+    // The enclosing beforeEach mocks Linux for shell-profile tests, which would
+    // make the fake Codex launcher emit a POSIX script on Windows.
+    vi.spyOn(process, 'platform', 'get').mockRestore();
     const home = path.join(tmpDir, 'home');
     const codexHome = path.join(home, '.codex');
     const bin = installFakeCodex({ dir: path.join(tmpDir, 'bin'), version: '9999.0.0' });
