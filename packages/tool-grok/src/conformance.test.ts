@@ -64,6 +64,12 @@ describe('grok session reads', () => {
 describe('grok headless prompt', () => {
   const prompt = 'Classify this.';
 
+  it('reports cached input from a Grok call alongside its input and output', () => {
+    const stdout = JSON.stringify({ text: 'Vitest.', stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 8, cacheReadTokens: 16, cache_read_input_tokens: 16 } });
+
+    expect(family.launch.grok.call.read({ stdout, lastMessage: undefined })).toEqual({ ok: true, text: 'Vitest.', tokens: { input: 20, output: 8, cachedInput: 16 } });
+  });
+
   it('places the prompt immediately after -p', () => {
     const call = family.launch.grok.call.args({ prompt, promptFile: '/scratch/prompt.md', lastMessageFile: '/scratch/last-message.txt', opencodeMajor: 1 });
     const step = family.launch.grok.step.args(
