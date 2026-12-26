@@ -36,16 +36,27 @@ export function listedCounts(m: AgentSessionListed, { includeSize = false } = {}
 }
 
 /**
- * Strip terminal control sequences before printing untrusted text.
+ * Strip terminal control characters before printing untrusted text.
  *
  * Session titles, author names, repo identities, and search snippets all come
  * from the team repo — anything a member pushes lands in someone else's
  * terminal. ANSI/OSC sequences can move the cursor, clear the screen, change
  * the title, or even disguise the output as another command's result (the
  * same class of overwrite as `\r`). Always strip control characters before display.
+ *
+ * A line break is the same class: `_index.json`, `meta.json` and a title are
+ * hand-editable, so `\n` in one would not break a line of its own text but add
+ * one that reads as this command's output (`✓ Pushed …`). A tab moves the
+ * columns of a table the same way. Every C0 and C1 control goes, `\t` and
+ * `\n` among them, replaced with a space so one line stays one line.
+ *
+ * The escape byte is what a sequence loses: its body stays readable as literal
+ * text (`pay\u001b[31mment` prints `pay [31mment`), which `session resume`
+ * --dry-run's test pins. Never an escape byte reaches the terminal, so no
+ * sequence runs.
  */
 // oxlint-disable-next-line no-control-regex
-const CONTROL_SEQ_RE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+const CONTROL_SEQ_RE = /[\u0000-\u001f\u007f-\u009f]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
 export function safeText(value: string): string {
   return String(value ?? '').replace(CONTROL_SEQ_RE, ' ');
