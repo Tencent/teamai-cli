@@ -1424,9 +1424,10 @@ export const StateSchema = z.object({
      */
     ruleFolderGrants: z.record(z.string(), z.array(z.string())).optional(),
     /**
-     * The directories pull made to deliver a rule into, the topmost missing one each time (#2447). A tool's rules
-     * directory goes once teamai's last rule leaves it only when it is one of these or under one: a directory the member
-     * made stays. A record without it, from an older CLI, keeps every rules directory.
+     * The directories teamai made to deliver a rule or an instruction file into, the topmost missing one each time
+     * (#2447). A tool's rules directory goes once teamai's last rule or instruction file leaves it only when it is one
+     * of these or under one: a directory the member made stays. A record without it, from an older CLI, keeps every
+     * rules directory.
      */
     createdRuleDirs: z.array(z.string()).optional(),
   })).optional(),

@@ -404,6 +404,56 @@ describe('recall toggle reaches Codex AGENTS.md with the default tool paths', ()
   });
 });
 
+describe('recall toggle owns the rules directory its instruction file makes', () => {
+  let tmpDir: string;
+  let homeDir: string;
+  let projectRoot: string;
+  let localConfig: LocalConfig;
+  const teamConfig = TeamaiConfigSchema.parse({
+    team: 'test',
+    repo: 'https://example.invalid/x/team.git',
+    toolPaths: { claude: { skills: '.claude/skills', rules: '.claude/rules', agents: '.claude/agents' } },
+  });
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    tmpDir = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-recall-rules-dir-'));
+    homeDir = path.join(tmpDir, 'home');
+    projectRoot = path.join(tmpDir, 'project');
+    await fse.ensureDir(homeDir);
+    await fse.ensureDir(path.join(projectRoot, '.claude', 'skills'));
+    vi.stubEnv('HOME', homeDir);
+    localConfig = {
+      repo: { localPath: path.join(tmpDir, 'team-repo'), remote: 'https://example.invalid/x/team.git' },
+      username: 'testuser',
+      updatePolicy: 'auto',
+      additionalRoles: [],
+      scope: 'project',
+      projectRoot,
+      enabledAgents: ['claude'],
+    } as LocalConfig;
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await fse.remove(tmpDir);
+  });
+
+  it('records the rules directory it creates, and removes it once the recall block goes', async () => {
+    await recordDelivery(localConfig, { rev: 'abc123', targets: ['claude'] });
+    const rulesDir = path.join(projectRoot, '.claude', 'rules');
+
+    await recallEnable({});
+    expect(await fse.pathExists(path.join(rulesDir, 'teamai-context.md'))).toBe(true);
+    const state = await loadStateForScope(localConfig);
+    expect(Object.values(state.lastPullByWorkspace ?? {})[0]?.createdRuleDirs).toContain(rulesDir);
+
+    await recallDisable({});
+    expect(await fse.pathExists(rulesDir)).toBe(false);
+  });
+});
+
 describe('TEAMAI_RECALL_DISABLED turns recall off (#1457)', () => {
   const off = { TEAMAI_RECALL_DISABLED: '1' } as NodeJS.ProcessEnv;
   const teamOn = { sharing: { recall: { enabled: true } } };
