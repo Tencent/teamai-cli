@@ -132,7 +132,21 @@ describe('workflow engine', () => {
       outcome: 'success',
       driver: driverA,
       tokens: { input: Number.NaN },
-    })).toBe('tokens.input must be a finite number');
+    })).toBe('tokens.input must be a non-negative safe integer');
+  });
+
+  it.each([
+    [{ input: -1 }, 'tokens.input must be a non-negative safe integer'],
+    [{ output: 1.5 }, 'tokens.output must be a non-negative safe integer'],
+    [{ cachedInput: 9007199254740992 }, 'tokens.cachedInput must be a non-negative safe integer'],
+  ])('rejects a token count that is not a non-negative safe integer', (tokens, message) => {
+    expect(parseReport({
+      attempt: 'a00000000',
+      revision: 1,
+      outcome: 'success',
+      driver: driverA,
+      tokens,
+    })).toBe(message);
   });
 
   it('keeps the duration a driver measured and the cost its tool stated on the settled step', async () => {
