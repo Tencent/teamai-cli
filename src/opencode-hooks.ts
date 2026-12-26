@@ -367,6 +367,8 @@ const teamaiMcp = async (directory) => {
   for (const [name, server] of Object.entries(servers && typeof servers === 'object' ? servers : {})) {
     if (!server || typeof server !== 'object' || Array.isArray(server)) continue;
     const { enabled, ...config } = server;
+    // The plugin bypasses OpenCode's conversion of a V1 request timeout.
+    if (typeof config.timeout === 'number') config.timeout = { catalog: config.timeout, execution: config.timeout };
     v2[name] = enabled === false ? { ...config, disabled: true } : config;
   }
   return v2;
