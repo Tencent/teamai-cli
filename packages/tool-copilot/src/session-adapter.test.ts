@@ -64,6 +64,21 @@ describe('CopilotAdapter', () => {
     expect(session.metadata).toEqual({ model: 'gpt-5', version });
   });
 
+  it('keeps delegated work out of the parent transcript and model', async () => {
+    const { adapter, file, id } = fixture();
+    const child = [
+      { type: 'assistant.message', data: { content: 'child plan', model: 'worker-model' } },
+      { type: 'tool.execution_complete', data: { toolCallId: 'nested', result: { content: 'child output' } } },
+    ];
+    fs.appendFileSync(file, child.map((event) => JSON.stringify({ ...event, agentId: 'worker' })).join('\n'));
+
+    const session = await adapter.readSession({ sessionId: id, filePath: file });
+    expect(session.messages).toHaveLength(4);
+    expect(session.messages[2]!.content).toMatchObject([{ type: 'tool_result', content: 'source' }]);
+    expect(session.metadata?.model).toBe('gpt-5');
+    expect(await adapter.listConversations()).toMatchObject([{ messageCount: 4 }]);
+  });
+
   it('recovers the project from workspace.yaml and matches symlinked cwd values', async () => {
     const { adapter, cwd, id } = fixture('1.0.107', true);
     const linked = path.join(path.dirname(cwd), 'linked-app');

@@ -19,6 +19,7 @@ const ToolRequest = z.object({
 const ResultText = z.union([z.string(), JsonValueSchema.transform((value) => JSON.stringify(value))]);
 
 const Event = z.object({
+  agentId: z.string().optional().catch(undefined),
   type: z.string(),
   timestamp: z.string().optional(),
   data: z.object({
@@ -88,6 +89,9 @@ function parseCopilotFile(filePath: string): ParsedCopilot | undefined {
 
     if (!parsed.success) continue;
     const event = parsed.data;
+
+    // Copilot forwards child events into this journal. The parent receives its own task result.
+    if (event.agentId) continue;
     const timestamp = event.timestamp;
 
     if (timestamp && !Number.isNaN(Date.parse(timestamp))) {
