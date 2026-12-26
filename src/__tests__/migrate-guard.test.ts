@@ -190,8 +190,26 @@ describe('fidelityFromSession — 真实统计', () => {
     expect(toCC.preservedBlocks).toBe(1);
     expect(toCC.score).toBe(1);
 
-    const toCodex = fidelityFromSession(session, 'codex');
-    expect(toCodex.preservedBlocks).toBe(1);
+    const mixedImages = makeSession({
+      messages: [
+        ...session.messages,
+        { role: 'user', content: [{ type: 'image', mimeType: 'image/png', filePath: 'https://example.invalid/shot.png' }] },
+        { role: 'assistant', content: [{ type: 'image', mimeType: 'image/png', data: 'aGVsbG8=' }] },
+      ],
+    });
+    useToolInstances(new Map([['acme-codex', {
+      kind: 'instance', name: 'acme-codex', extends: 'codex', home: { dir: '.acme-codex' }, source: 'team',
+      file: '/repo/tools/acme-codex.yaml', location: 'tools/acme-codex.yaml', revision: 'r1',
+    }]]));
+
+    for (const target of ['codex', 'codex-internal', 'tcodex', 'joycode', 'acme-codex']) {
+      expect(fidelityFromSession(session, target).preservedBlocks, target).toBe(1);
+      expect(fidelityFromSession(mixedImages, target), target).toMatchObject({
+        preservedBlocks: 1,
+        degradedBlocks: 2,
+        degradations: ['image_blocks_degraded_to_placeholder (2)'],
+      });
+    }
 
     useAcmeClaude();
     expect(fidelityFromSession(session, 'acme-claude')).toMatchObject({ preservedBlocks: 1, degradations: [], score: 1 });

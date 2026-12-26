@@ -26,7 +26,8 @@ export interface SessionPlatformFacts<TTool extends string = string> {
   /** The command that continues a session of this platform in its CLI. */
   resume: (sessionId: string) => string;
   thinking: boolean;
-  images: boolean;
+  /** Some formats keep only images with inline data in user messages. */
+  images: boolean | 'inline-user';
   nativeTools: ReadonlySet<string>;
   legacyIdWithoutWorkspace: boolean;
   sqliteRegistrationOnWindows: boolean;
