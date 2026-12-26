@@ -28,3 +28,7 @@ rule.invalid('rejects any teamai variable a runtime package reads from its reque
 rule.valid('allows an unrelated property of an env object', 'const home = request.env.HOME;');
 rule.valid('allows a runtime package\'s test support under src/testing/ to spell a teamai variable', `const name = 'TEAMAI_WORKFLOW_RESULT';`, { filename: 'packages/runtime-unlisted/src/testing/harness.ts' });
 rule.valid('allows test support under src/testing/ to spell a launch variable', `const env = { TEAMAI_MODE: 'attended' };`, { filename: 'packages/tool-claude/src/testing/index.ts' });
+rule.valid('ignores a runtime-package ancestor of the workspace', `const kept = process.env.TEAMAI_NEXT_THING;`, {
+  filename: 'packages/runtime-sandbox/src/checkout/src/environment.ts',
+  files: { 'packages/runtime-sandbox/src/checkout/package.json': '{}' },
+});

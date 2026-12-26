@@ -63,3 +63,10 @@ rule.valid('allows it outside src/workflow', `export const run = (attempt: { can
 rule.valid('allows it in a test', `export const run = (attempt: { cancel: () => Promise<void> }, signal: AbortSignal) => {
   signal.addEventListener('abort', () => attempt.cancel());
 };`, { filename: 'src/__tests__/x.test.ts' });
+
+rule.valid('ignores a src/workflow ancestor of the workspace', `export const run = (attempt: { cancel: () => Promise<void> }, signal: AbortSignal) => {
+  signal.addEventListener('abort', () => attempt.cancel());
+};`, {
+  filename: 'src/workflow/checkout/src/commands/x.ts',
+  files: { 'src/workflow/checkout/package.json': '{}' },
+});

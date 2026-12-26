@@ -1,7 +1,7 @@
 /** @import { ESTree } from '@oxlint/plugins' */
 import { defineRule } from '@oxlint/plugins';
 
-import { inProductionSource, isOneOf, lintedPath, stringLiteralValue, variableOf } from '../utils.js';
+import { inProductionSource, isOneOf, repositoryPath, stringLiteralValue, variableOf } from '../utils.js';
 
 /** The module that owns the step's abort signal: `AttemptRun.open` and `setup` follow it. */
 const OWNER = 'src/workflow/runtimes/attempt.ts';
@@ -46,7 +46,7 @@ export default defineRule({
     docs: { description: 'Let the attempt own the step\'s abort signal: no listener of a caller under src/workflow cancels or stops an attempt on abort.' },
   },
   create(context) {
-    if (!inProductionSource(context) || !lintedPath(context).includes('/src/workflow/') || isOneOf(context, [OWNER])) return {};
+    if (!inProductionSource(context) || !repositoryPath(context).relative.startsWith('src/workflow/') || isOneOf(context, [OWNER])) return {};
     const { sourceCode } = context;
     /** @type {Set<ESTree.Node>} Every function that encloses a call of `.cancel()` or `.stop()`. */
     const stopping = new Set();

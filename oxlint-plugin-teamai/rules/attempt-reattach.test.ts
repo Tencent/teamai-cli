@@ -28,3 +28,11 @@ rule.valid('allows the attempt\'s reattached', `export const attempt = (runtime:
 rule.valid('allows the composed runtime, which reattaches its parts', `export const reattach = async (outer: { reattach: (handle: string) => Promise<unknown> }, handle: string) => outer.reattach(handle);`, { filename: 'src/workflow/runtimes/composed.ts' });
 
 rule.valid('allows a runtime package outside src/workflow', `export const reattach = async (inner: { reattach: (handle: string) => Promise<unknown> }, handle: string) => inner.reattach(handle);`, { filename: 'packages/runtime-sandbox/src/runtime.ts' });
+
+rule.valid('ignores a src/workflow ancestor of the workspace', `export const answer = () => handlers.reattach(request);`, {
+  filename: 'src/workflow/checkout/packages/runtime-kit/src/answering.ts',
+  files: {
+    'src/workflow/checkout/package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+    'src/workflow/checkout/packages/runtime-kit/package.json': '{}',
+  },
+});
