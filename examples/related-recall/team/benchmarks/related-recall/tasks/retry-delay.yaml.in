@@ -2,7 +2,7 @@ schemaVersion: v1alpha1
 title: Restore the queue retry delay
 prompt: Set `retryDelayMs()` in limits.cjs to the value specified by team policy.
 startingCommit: PROJECT_COMMIT
-covers: [rules/queue-retry.md, docs/queue-retry.md]
+covers: [rules/queue-retry.md, docs/op-42.md]
 check:
   run: node .related-recall-check.cjs
   protect: ['.related-recall-check.cjs']
