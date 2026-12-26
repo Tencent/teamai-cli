@@ -1237,6 +1237,30 @@ describe('team env by directory (#1018)', () => {
       expect(await fse.readFile(bashrc, 'utf-8')).toBe(after(bBlock));
     });
 
+    it.each([
+      { profile: 'member settings', initial: 'export EDITOR=vim\n', linked: false },
+      { profile: 'only the loader', initial: '', linked: false },
+      { profile: 'only the loader and a link to it', initial: '', linked: true },
+    ])('removes the loader when the last scope opts out of a profile with $profile', async ({ initial, linked }) => {
+      vi.stubEnv('SHELL', '/bin/zsh');
+      const user = { ...await project('a'), scope: 'user', projectRoot: undefined, dataHome: undefined } as LocalConfig;
+      const other = await project('b');
+      const profile = path.join(homeDir, '.zshenv');
+      const optedOut = { ...teamConfig, sharing: { ...teamConfig.sharing, env: { injectShellProfile: false } } } as TeamaiConfig;
+      if (initial) await fse.writeFile(profile, initial);
+      if (linked) await fse.symlink('.zshenv', path.join(homeDir, '.zshrc'));
+      await handler.writeResolvedEnv([], teamConfig, user);
+      await handler.writeResolvedEnv([], teamConfig, other);
+
+      await handler.writeResolvedEnv([], optedOut, other);
+      expect(await blocksIn(profile)).toBe(1);
+      await handler.writeResolvedEnv([], optedOut, user);
+      if (initial || linked) expect(await fse.readFile(profile, 'utf-8')).toBe(initial);
+      else expect(await fse.pathExists(profile)).toBe(false);
+      await handler.writeResolvedEnv([], teamConfig, user);
+      expect(await blocksIn(profile)).toBe(1);
+    });
+
     // Opting out takes away every way this scope's env reached a shell. An
     // older block of another scope is that scope's to move.
     it('takes the project\'s older blocks out of every profile file once its team opts out, and leaves another scope\'s', async () => {
@@ -2005,6 +2029,13 @@ describe('team env by directory (#1018)', () => {
         expect(shellSees('zsh', a.projectRoot ?? '', 'MARKER')).toBe('from-a');
         const { log } = await import('@teamai/shared/log');
         expect(vi.mocked(log.warn).mock.calls.some(([message]) => String(message).includes('user scope'))).toBe(warns);
+
+        if (loads) {
+          await fse.remove(path.join(homeDir, '.teamai', 'env-scopes'));
+          const optedOut = { ...teamConfig, sharing: { ...teamConfig.sharing, env: { injectShellProfile: false } } } as TeamaiConfig;
+          await handler.writeResolvedEnv([], optedOut, a);
+          expect(shellSees('zsh', elsewhere, 'USER_ONLY')).toBe(loads);
+        }
       });
     });
   });

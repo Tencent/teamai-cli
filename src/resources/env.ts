@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath, unlink } from 'node:fs/promises';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { z } from 'zod';
 import YAML from 'yaml';
@@ -336,16 +336,16 @@ const SOURCES_ENV_SH = /(?:^|[\s;&|])(?:source|\.)\s[^\n;&|]*env\.sh/m;
 /**
  * `content` without the per-scope blocks versions before #1018 wrote: a block
  * that sources an env.sh, or the inline-export format from before env.sh.
- * The loader's own block, an unclosed one, and anything else stay. With
- * `scopeEnvSh`, only that scope's blocks go: the ones that source its env.sh,
- * and for the user scope the inline-export one, which only it ever wrote
- * (project scopes came after env.sh).
+ * With `scopeEnvSh`, the last scope has opted out: remove the loader and
+ * only that scope's older blocks. Only the user scope wrote inline exports.
  */
 function withoutOldBlocks(content: string, loaderPath: string, scopeEnvSh?: string) {
   const userEnvSh = path.join(getTeamaiHome('user'), 'env.sh');
 
   const dropped = findEnvBlocks(content).filter((block): block is EnvBlock & { end: number } => {
-    if (block.end === null || envBlockReferencesDataHome(block.text, loaderPath)) return false;
+    if (block.end === null) return false;
+
+    if (envBlockReferencesDataHome(block.text, loaderPath)) return scopeEnvSh !== undefined;
 
     if (SOURCES_ENV_SH.test(block.text)) return scopeEnvSh === undefined || envBlockReferencesDataHome(block.text, scopeEnvSh);
     const inline = block.text.split('\n').slice(1).every((line) => line === '' || line.startsWith('#') || line.startsWith('export '));
@@ -640,10 +640,8 @@ export class EnvHandler extends ResourceHandler {
   }
 
   /**
-   * Install the loader while any registered scope loads env. Otherwise no
-   * shell loads this scope's env through it, so the blocks an older version
-   * wrote to source this scope's env.sh are the only way left, and they go;
-   * another scope's stay for its own pull to move.
+   * Keep the loader while any scope uses it. Otherwise remove its profile
+   * block along with this scope's older blocks, leaving other scopes' alone.
    */
   private async updateShellProfile(teamConfig: TeamaiConfig, envShPath: string, inject: boolean, localConfig?: LocalConfig): Promise<void> {
     if (inject || await hasEnvLoadingScope(localConfig)) return this.installEnvLoader(teamConfig);
@@ -822,7 +820,7 @@ export class EnvHandler extends ResourceHandler {
    * loads its scope's env on top of the directory's, so a failed write puts
    * back every file this one changed, and the failure propagates.
    *
-   * With no `loader`, only the older blocks that source `scopeEnvSh` go.
+   * With no `loader`, remove its block and the older blocks for `scopeEnvSh`.
    *
    * Each file is planned and written once, by the file its links end at: a
    * `.zshrc` linked to `.zshenv` is one file, and a second write through the
@@ -836,11 +834,14 @@ export class EnvHandler extends ResourceHandler {
     const home = getUserHome();
     // The loader's files first: if its block cannot go in, no older block is touched.
     const files = new Map<string, string>();
+    const shared = new Set<string>();
 
     for (const file of [...loader?.files ?? [], ...overridden, ...SHELL_PROFILE_CANDIDATE_NAMES.map((name) => path.join(home, name))]) {
       const target = await realpath(file).catch(() => symlinkTarget(file));
+      const known = [...files.keys()].find((key) => sameFile(key, target));
 
-      if (![...files.keys()].some((known) => sameFile(known, target))) files.set(target, file);
+      if (known === undefined) files.set(target, file);
+      else if (files.get(known) !== file) shared.add(known);
     }
 
     // `created` is the first directory a write makes on the way to a new
@@ -850,7 +851,8 @@ export class EnvHandler extends ResourceHandler {
     for (const [target, file] of files) {
       const original = await readFileIfExists(file);
       const stripped = withoutOldBlocks(original ?? '', loaderPath, scopeEnvSh);
-      removed.push(...stripped.dropped);
+
+      if (loader) removed.push(...stripped.dropped);
       let content = stripped.content;
 
       if (loader?.files.includes(file)) {
@@ -882,8 +884,12 @@ export class EnvHandler extends ResourceHandler {
       for (const write of writes) {
         // Before the write: one that fails part way has emptied the file.
         written.push(write);
-        // Through the end of the link, so its directory is made too.
         await writeFile(write.target, write.content);
+
+        // Write first so a read-only profile still refuses the change. Keep links and their targets.
+        if (!loader && write.content === '' && !shared.has(write.target) && (await lstat(write.file)).isFile()) {
+          await unlink(write.file);
+        }
       }
     } catch (error) {
       const unrestored: string[] = [];
