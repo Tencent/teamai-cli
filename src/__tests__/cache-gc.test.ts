@@ -191,7 +191,10 @@ describe('cache-gc', () => {
             updated_at: new Date().toISOString(),
             entries: [{ key: 'github/owner/stale', size_bytes: 100, last_used: daysAgo(60) }],
         });
-        const removeSpy = vi.spyOn(fs, 'remove').mockRejectedValueOnce(new Error('EPERM'));
+        const removeSpy = vi.spyOn(fs, 'remove').mockImplementation(async (target) => {
+            if (target === path.join(tmpDir, 'github/owner/stale')) throw new Error('EPERM');
+            await fs.promises.rm(target, { recursive: true, force: true });
+        });
         try {
             const result = await gcCache({ staleDays: 30 });
             expect(result.skipped).toEqual([{ key: 'github/owner/stale', reason: 'failed to delete: Error: EPERM' }]);
@@ -226,7 +229,10 @@ describe('cache-gc', () => {
                 updated_at: new Date().toISOString(),
                 entries: [{ key: 'github/owner/stale', size_bytes: 100, last_used: daysAgo(60) }],
             });
-            vi.spyOn(fs, 'remove').mockRejectedValueOnce(new Error('EPERM'));
+            vi.spyOn(fs, 'remove').mockImplementation(async (target) => {
+                if (target === path.join(tmpDir, 'github/owner/stale')) throw new Error('EPERM');
+                await fs.promises.rm(target, { recursive: true, force: true });
+            });
 
             await gcCache({ staleDays: 30 });
 

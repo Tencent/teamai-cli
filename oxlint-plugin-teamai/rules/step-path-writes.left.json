@@ -55,7 +55,6 @@
   "src/source.ts": 2,
   "src/todowrite-hint.ts": 1,
   "src/update.ts": 2,
-  "src/utils/cache-index.ts": 1,
   "src/utils/data-branches.ts": 3,
   "src/utils/fs.ts": 3,
   "src/utils/git.ts": 1,
