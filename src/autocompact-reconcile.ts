@@ -12,6 +12,7 @@ import { withFileLock } from './update.js';
 import { pathExists, readFileSafe, readJsonObject, writeFile, writeJson, writeJsonAtomic, writeJsonKeepingComments } from './utils/fs.js';
 import type { JsonObjectRead } from './utils/fs.js';
 import { getUserHome } from '@teamai/shared/home';
+import { settingsReconcileLockPath } from './settings-reconcile-lock.js';
 
 // ─── Auto-compact reconcile engine ───────────────────────────
 //
@@ -119,15 +120,16 @@ export async function saveAutoCompactRecord(record: Readonly<Record<string, stri
 const RECORD_LOCK_WAIT = { attempts: 20, delayMs: 100 };
 
 /**
- * Read the record, reconcile and save it under the record's lock, so pulls in
- * two projects cannot drop each other's entries. Null when another teamai
- * process held the lock throughout: nothing was written, the next pull retries.
+ * Read the record and reconcile under the shared settings lock, so pulls in
+ * two projects cannot drop each other's entries or overwrite another settings
+ * field. Null when another teamai process held the lock throughout: nothing
+ * was written, the next pull retries.
  */
 export async function reconcileAutoCompactLocked(
   teamConfig: TeamaiConfig,
   localConfig: LocalConfig,
 ): Promise<AutoCompactChange[] | null> {
-  const run = await withFileLock(`${autoCompactRecordPath()}.lock`, RECORD_LOCK_WAIT, async () => {
+  const run = await withFileLock(settingsReconcileLockPath(), RECORD_LOCK_WAIT, async () => {
     const record = await loadAutoCompactRecord();
     const { changes, managed } = await reconcileAutoCompactForConfig(teamConfig, localConfig, record);
 

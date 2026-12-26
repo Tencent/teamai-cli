@@ -277,6 +277,9 @@ variables:
   - key: API_ENDPOINT
     value: https://api.example.com
     description: 团队 API 地址
+  - key: CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS
+    value: "1"
+    agents: [claude]
 ```
 
 ```yaml
@@ -303,6 +306,8 @@ shell 获得其启动目录的团队环境变量，因此同时打开的多个�
 - 尚未被 pull 登记的项目：什么都不加载，直到你在那里 pull。
 - 其他位置：加载用户级 scope 的环境变量。
 - git 无法读取仓库时（未安装 git、`.git` 损坏、`safe.directory`）：什么都不加载。
+
+`agents: [claude]` 还会把变量写入 Claude Code `settings.json` 的 `env`。这样即使宿主程序没有加载 shell，Claude 及其启动的 MCP server 也能拿到该变量。TeamAI 不会覆盖你已设置的值；之后只有在条目仍与 TeamAI 写入的值一致时才会删除。宿主程序启动 Claude 时设置的环境变量优先于这个值。
 
 `injectShellProfile: false` 会为该团队的 scope 关闭此功能。
 
