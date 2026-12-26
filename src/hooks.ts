@@ -4393,7 +4393,7 @@ export async function reconcileHooksToAllTools(
 
         await reconcileBridged(tool);
 
-        if (opts.removeAll || await pathExists(toolHome('agy'))) await reconcileAgyHooks({ removeAll: opts.removeAll });
+        if (opts.removeAll || await pathExists(toolHome('agy'))) await reconcileAgyHooks({ removeAll: opts.removeAll, builtinOverride: opts.builtinOverride });
       } catch (e) {
         log.warn(`Failed to reconcile Antigravity hooks: ${e instanceof Error ? e.message : String(e)}`);
         opts.unwritten?.push(tool);
