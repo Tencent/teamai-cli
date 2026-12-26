@@ -2144,6 +2144,78 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     expect([await fse.pathExists(path.join(projectRoot, '.codex', 'agents')), await fse.pathExists(path.join(projectRoot, '.claude', 'agents', 'mine.md'))]).toEqual([false, true]);
   });
 
+  // Self mode's init seeds each enabled tool's skills folder, recording only the ones it created (#1934).
+  // An empty directory that predated TeamAI survives uninstall, while one TeamAI created is removed when empty.
+  it('removes an empty self-mode skills folder TeamAI created while preserving one that predated init', async () => {
+    const { homeDir, repoPath } = await setupFixture(tmpDir);
+    const projectRoot = path.join(tmpDir, 'business-repo');
+    const preexistingSkills = path.join(projectRoot, '.claude', 'skills');
+    const createdSkills = path.join(projectRoot, '.codex', 'skills');
+    const memberSkill = path.join(projectRoot, '.cursor', 'skills', 'mine', 'SKILL.md');
+    vi.stubEnv('HOME', homeDir);
+    vi.stubEnv('SHELL', '/bin/zsh');
+    await fse.ensureDir(preexistingSkills);
+    await fse.outputFile(memberSkill, '# Mine\n');
+    const dataHome = path.join(homeDir, '.teamai', 'projects', 'business-repo-0123456789abcdef');
+    await fse.ensureDir(dataHome);
+    const localConfig = makeLocalConfig(homeDir, repoPath, {
+      scope: 'project',
+      projectRoot,
+      dataHome,
+      enabledAgents: ['claude', 'codex', 'cursor'],
+      repo: { localPath: repoPath, remote: '', kind: 'self', businessRepoRoot: projectRoot },
+    });
+    const teamConfig = makeTeamConfig({
+      toolPaths: {
+        claude: { skills: '.claude/skills' },
+        codex: { skills: '.codex/skills' },
+        cursor: { skills: '.cursor/skills' },
+      },
+    });
+    const { seedSelfModeToolDirs } = await import('../known-agents.js');
+    await seedSelfModeToolDirs(localConfig, teamConfig);
+    expect(await fse.pathExists(createdSkills)).toBe(true);
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig });
+
+    await uninstall({ force: true });
+
+    expect(await fse.pathExists(createdSkills)).toBe(false);
+    expect(await fse.pathExists(preexistingSkills)).toBe(true);
+    expect(await fse.readFile(memberSkill, 'utf8')).toBe('# Mine\n');
+  });
+
+  it('keeps empty self-mode skills directories when an older install has no ownership record', async () => {
+    const { homeDir, repoPath } = await setupFixture(tmpDir);
+    const projectRoot = path.join(tmpDir, 'business-repo');
+    const claudeSkills = path.join(projectRoot, '.claude', 'skills');
+    const codexSkills = path.join(projectRoot, '.codex', 'skills');
+    vi.stubEnv('HOME', homeDir);
+    vi.stubEnv('SHELL', '/bin/zsh');
+    await fse.ensureDir(claudeSkills);
+    await fse.ensureDir(codexSkills);
+    const dataHome = path.join(homeDir, '.teamai', 'projects', 'business-repo-0123456789abcdef');
+    await fse.ensureDir(dataHome);
+    const localConfig = makeLocalConfig(homeDir, repoPath, {
+      scope: 'project',
+      projectRoot,
+      dataHome,
+      enabledAgents: ['claude', 'codex'],
+      repo: { localPath: repoPath, remote: '', kind: 'self', businessRepoRoot: projectRoot },
+    });
+    const teamConfig = makeTeamConfig({
+      toolPaths: {
+        claude: { skills: '.claude/skills' },
+        codex: { skills: '.codex/skills' },
+      },
+    });
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig });
+
+    await uninstall({ force: true });
+
+    expect(await fse.pathExists(claudeSkills)).toBe(true);
+    expect(await fse.pathExists(codexSkills)).toBe(true);
+  });
+
   // Self mode's init makes each tool's rules folder before a rule is in it (known-agents.ts), so a team with no rule leaves
   // it empty; so does an earlier pull that made it and removed the team's last rule. One the member made stays, also once
   // uninstall takes teamai's rule out of it.

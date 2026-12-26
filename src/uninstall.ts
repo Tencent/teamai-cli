@@ -1350,6 +1350,7 @@ async function buildRemovalPlan(
   const perTool = new Map<string, ToolResources>();
   const rulesDirsByTool = new Map<string, readonly string[]>();
   const agentDirsByTool = new Map<string, readonly string[]>();
+  const skillsDirsByTool = new Map<string, readonly string[]>();
   const globalAdapters = localConfig.scope === 'user';
   const otherInstalls = globalAdapters ? [] : await installsSharingHome(getDataHome(localConfig));
   const { loadLocalAgentConfig } = await import('./local-agent.js');
@@ -1368,6 +1369,7 @@ async function buildRemovalPlan(
     const hooks = await locate(tool, 'hooks', install);
     const skillLocation = await locate(tool, 'skills', install);
     const skillWrites = new Set(writesOf(skillLocation).map((place) => place.path));
+    skillsDirsByTool.set(tool, [...skillWrites]);
 
     // Hermes, Oh My Pi and OpenCode can keep writing skills in an earlier home
     // after a re-init/profile switch. The home history is authoritative for
@@ -1610,10 +1612,15 @@ async function buildRemovalPlan(
 
   // The rules directories each checkout's pulls made: one the member made stays even once it is empty (#2447). A record
   // from an older CLI does not say, and leaves each to go once empty, as before.
-  const checkoutRecords = Object.values((await loadStateForScope(localConfig)).lastPullByWorkspace ?? {});
+  // Self-mode skills directories use explicit ownership (`seededSkillDirs`, #1934): one that predated TeamAI or an
+  // older install with no ownership record stays.
+  const scopeState = await loadStateForScope(localConfig);
+  const checkoutRecords = Object.values(scopeState.lastPullByWorkspace ?? {});
   const madeRuleDirs = checkoutRecords.flatMap((record) => record.createdRuleDirs ?? []);
   const pullMade = (dir: string): boolean => madeRuleDirs.some((made) => isWithin(dir, made));
   const tracksMadeDirs = !isSelfMode(localConfig) && checkoutRecords.some((record) => record.createdRuleDirs !== undefined);
+  const seededSkillDirs = new Set((scopeState.seededSkillDirs ?? []).map((dir) => path.resolve(dir)));
+  const initSeededSkillDir = (dir: string): boolean => seededSkillDirs.has(path.resolve(dir));
 
   const plan: RemovalPlan = {
     sharedRetentionOnly: false,
@@ -1644,7 +1651,11 @@ async function buildRemovalPlan(
     ruleDirs: [...new Set([...rulesDirsByTool.values()].flat())],
     agentDirs: [...new Set([...agentDirsByTool.values()].flat())],
     seededDirs: [...new Set(toolsToMerge.flatMap((tool) => isSelfMode(localConfig)
-      ? [...rulesDirsByTool.get(tool) ?? [], ...agentDirsByTool.get(tool) ?? []]
+      ? [
+          ...rulesDirsByTool.get(tool) ?? [],
+          ...agentDirsByTool.get(tool) ?? [],
+          ...(skillsDirsByTool.get(tool) ?? []).filter(initSeededSkillDir),
+        ]
       : (rulesDirsByTool.get(tool) ?? []).filter(pullMade)))],
     membersRuleDirs: tracksMadeDirs ? [...new Set([...rulesDirsByTool.values()].flat())].filter((dir) => !pullMade(dir)) : [],
     instanceFolders: instanceFoldersOf(toolsToMerge, toolPaths, baseDir),
@@ -3607,8 +3618,6 @@ async function sweepCreatedLeftovers(plan: RemovalPlan, hooksLeft: ReadonlyArray
     // Reconciling a bridged tool's team hooks makes it even when the team has none.
     bridgedTeamHookDir(),
   ];
-
-  if (plan.projectRoot) dirs.push(path.join(plan.projectRoot, '.claude', 'skills'));
 
   for (const dir of dirs) {
     if (await pruneEmptyDirs(dir)) log.debug(`Removed empty ${dir}/`);
