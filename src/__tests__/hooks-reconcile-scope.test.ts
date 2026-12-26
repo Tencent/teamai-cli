@@ -396,7 +396,7 @@ hooks:
     const codex = await codexSettings();
     expect(codex.hooks.Stop.some((h) => h.hooks[0].command === 'npm run lint')).toBe(false);
     expect(codex.hooks.Stop).toHaveLength(1);
-    expect((await claudeLocal()).hooks.Stop).toEqual([]);
+    expect(await fse.pathExists(path.join(project, '.claude', 'settings.local.json'))).toBe(false);
     expect((await codexProject()).hooks.Stop).toEqual([]);
 
     const m = await manifest();
@@ -405,6 +405,90 @@ hooks:
     expect(m.codex).toBeUndefined();
     expect(await mainManifest()).toEqual({});
   });
+
+  it('heals the empty Claude shell left by an earlier pull without another add/remove cycle', async () => {
+    const file = path.join(project, '.claude', 'settings.local.json');
+    await fse.outputJson(file, { hooks: { PreToolUse: [] } });
+    await writeYaml('hooks: []');
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.pathExists(file)).toBe(false);
+
+    // An empty document alone is not evidence of a previous hook.
+    await fse.outputJson(file, {});
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.readJson(file)).toEqual({});
+
+    const member = { model: 'sonnet', hooks: { Stop: [] } };
+    await fse.outputJson(file, member);
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.readJson(file)).toEqual(member);
+  });
+
+  it('removes an untracked legacy camelCase shell but keeps a tracked one', async () => {
+    const file = path.join(project, '.claude', 'settings.local.json');
+    const shell = { hooks: { stop: [] } };
+    execFileSync('git', ['init', '-q'], { cwd: project });
+    await fse.outputJson(file, shell);
+    await writeYaml('hooks: []');
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.pathExists(file)).toBe(false);
+
+    await fse.outputJson(file, shell);
+    execFileSync('git', ['add', '-f', file], { cwd: project });
+    await reconcileTeamHooksForConfig(teamConfig, localConfig());
+    expect(await fse.readJson(file)).toEqual({ hooks: {} });
+  });
+
+  it.each(['codebuddy', 'qoder'])('cleans a %s project shell only on the team pass', async (tool) => {
+    const file = path.join(project, `.${tool}`, 'settings.local.json');
+    const opts = { teamOnly: true, manifestPath: path.join(project, '.teamai', 'managed-hooks.json') };
+    await fse.outputJson(file, { hooks: { PreToolUse: [] } });
+    await reconcileHooks(file, tool, [], { ...opts, removeAll: true });
+    expect(await fse.pathExists(file)).toBe(true);
+    await reconcileHooks(file, tool, [], opts);
+    expect(await fse.pathExists(file)).toBe(false);
+  });
+
+  it.each(['untracked', 'tracked', 'member setting', 'member hook'])(
+    'cleans an emptied Claude project event on pull (%s)',
+    async (kind) => {
+      const file = path.join(project, '.claude', 'settings.local.json');
+      const git = (...args: string[]): void => {
+        execFileSync('git', args, { cwd: project });
+      };
+
+      git('init', '-q');
+      await writeYaml(`
+hooks:
+  - id: guard
+    description: Guard bash
+    event: PreToolUse
+    matcher: Bash
+    command: echo guard
+    tools: [claude]
+`);
+      await reconcileTeamHooksForConfig(teamConfig, localConfig());
+      const settings = await claudeLocal();
+
+      expect(settings.hooks.PreToolUse).toHaveLength(1);
+      const member = { hooks: [{ type: 'command', command: 'echo member' }] };
+
+      if (kind === 'tracked') git('add', '-f', file);
+      if (kind === 'member setting') await fse.writeJson(file, { ...settings, model: 'sonnet' });
+      if (kind === 'member hook') await fse.writeJson(file, { hooks: { ...settings.hooks, Stop: [member] } });
+
+      await writeYaml('hooks: []');
+      await reconcileTeamHooksForConfig(teamConfig, localConfig());
+
+      if (kind === 'untracked') {
+        expect(await fse.pathExists(file)).toBe(false);
+      } else {
+        const expected = kind === 'member hook' ? { Stop: [member] } : {};
+
+        expect(await claudeLocal()).toEqual({ hooks: expected, ...(kind === 'member setting' ? { model: 'sonnet' } : {}) });
+      }
+    },
+  );
 
   it('a role switch removes the previous role\'s hooks and adds the new role\'s, built-in untouched', async () => {
     await fse.ensureDir(path.join(repo, 'manifest'));

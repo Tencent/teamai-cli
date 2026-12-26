@@ -2418,13 +2418,30 @@ async function reconcileClaudeFormat(
   const eventOrder = desiredEventOrder(defs, (e) => e);
   const events = [...eventOrder, ...Object.keys(settings.hooks).filter((e) => !eventOrder.includes(e))];
 
+  // Only pull owns the generated project file. HOME, DSH and explicit
+  // removal (including uninstall's own cleanup) retain their file lifecycle.
+  const projectPull = opts.teamOnly && !opts.removeAll && selfLocalSettingsOf(tool) !== null
+    && path.basename(expanded) === 'settings.local.json';
+
+  const legacyShell = projectPull && Object.keys(settings).every((key) => key === 'hooks')
+    && Object.values(settings.hooks).every((entries) => Array.isArray(entries) && entries.length === 0);
+
+  // The camelCase cleanup above can remove the last event before this loop.
+  let emptiedEvent = Boolean(projectPull && changed);
+
   for (const event of events) {
     const existing = settings.hooks[event] ?? [];
     const untouched = existing.filter((e, index) => isHeld(event, existing, index) || !isManaged(event, hookFileEntryOf(e)));
     const desiredEntries = defs.filter((d) => d.event === event).map(toClaudeEntry);
     const newArr = [...untouched, ...desiredEntries];
 
-    if (JSON.stringify(existing) !== JSON.stringify(newArr)) {
+    // Older pulls left empty event arrays. Reconcile those even when
+    // the team still has no hooks, without claiming a bare empty file.
+    if (projectPull && newArr.length === 0 && (existing.length > 0 || legacyShell)) {
+      delete settings.hooks[event];
+      emptiedEvent = true;
+      changed = true;
+    } else if (JSON.stringify(existing) !== JSON.stringify(newArr)) {
       settings.hooks[event] = newArr;
       changed = true;
     }
@@ -2432,6 +2449,17 @@ async function reconcileClaudeFormat(
 
   if (changed) {
     await writeHookFile(expanded, settings);
+
+    if (emptiedEvent) {
+      await removeEmptyHookFile(expanded);
+
+      if (!await pathExists(expanded)) {
+        log.success(`Removed ${settingsPath}: no hooks left in it`);
+
+        return;
+      }
+    }
+
     log.success(`${opts.removeAll ? 'Removed' : 'Updated'} teamai hooks in ${settingsPath}`);
   } else {
     log.debug(`teamai hooks already up-to-date in ${settingsPath}`);
