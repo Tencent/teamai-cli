@@ -123,4 +123,3 @@ describe('CopilotAdapter', () => {
     await expect(adapter.deleteSession(id)).resolves.toBe(false);
   });
 });
-
