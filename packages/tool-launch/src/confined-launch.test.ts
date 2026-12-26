@@ -15,6 +15,29 @@ describe('a confined launch', () => {
     expect(confinedStdin('codex', 'Score it.').endsWith('\nScore it.')).toBe(true);
   });
 
+  it('keeps StructuredOutput available to a schema-constrained CodeBuddy judge and reads streamed NDJSON', () => {
+    const schema = { type: 'object', required: ['verdict'], properties: { verdict: { type: 'string' } } };
+
+    expect(confinedArgs({ family: 'codebuddy', schema })).toEqual([
+      '-p',
+      '--tools',
+      'Read,Grep,Glob,StructuredOutput',
+      '--strict-mcp-config',
+      '--no-session-persistence',
+      '--setting-sources',
+      '',
+      '--permission-mode',
+      'dontAsk',
+      '--settings',
+      JSON.stringify({ permissions: { allow: ['Read(./**)'] } }),
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--json-schema',
+      JSON.stringify(schema),
+    ]);
+  });
+
   it('keeps the common variables and those the tool\'s confined profile reads', () => {
     const names = confinedVariables(BUILT_IN_TOOLS.codex.launch.codex.confined);
 
