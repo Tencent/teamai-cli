@@ -20,6 +20,7 @@ import { listMembers } from '../members.js';
 import { resolveProjectDataHome, saveLocalConfigForScope } from '../config.js';
 import { buildHandlerRegistry } from '../hook-handlers.js';
 import YAML from 'yaml';
+import { log } from '@teamai/shared/log';
 import { getUserHome } from '@teamai/shared/home';
 
 // A git with no German, or a system without that locale, speaks English, where the cases in another language prove nothing.
@@ -683,6 +684,102 @@ describe('git-kind reports: refresh before reading (#557)', () => {
     expect(fs.readFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'utf-8')).toBe('n: 2\n');
     const ahead = await wtGit.raw(['rev-list', '--count', 'origin/teamai-reports..HEAD']);
     expect(ahead.trim()).toBe('0');
+
+    expect(await publish(machineB, 'members/alice.yaml', 'username: alice\n')).toBe(true);
+    expect(await originReportsFile(origin, 'members/alice.yaml')).toBe('username: alice\n');
+  });
+
+  it('drops a conflicting unpushed commit even when uncommitted report files ride along, keeping those files (#2357)', async () => {
+    const { origin, clone } = await seedBareOrigin();
+    const machineA = gitConfig(clone, origin);
+    const machineB = await cloneCheckout(origin, 'machine-b');
+
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 1\n')).toBe(true);
+    const wtB = await ensureReportsWorktree(machineB);
+
+    // Machine B commits stale stats it never pushes, then writes them again without committing...
+    fs.writeFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'n: 100\n');
+    const wtGit = simpleGit(wtB);
+    await wtGit.add(['stats/alice.yaml']);
+    await wtGit.commit('stale stats');
+    fs.writeFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'n: 101\n');
+    // ...while machine A publishes a newer copy of the same file.
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 2\n')).toBe(true);
+
+    await refreshReportsWorktree(machineB, READ_ONLY);
+    const ahead = await wtGit.raw(['rev-list', '--count', 'origin/teamai-reports..HEAD']);
+    expect(ahead.trim()).toBe('0');
+    expect(fs.readFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'utf-8')).toBe('n: 101\n');
+    expect((await wtGit.status()).conflicted).toEqual([]);
+
+    expect(await publish(machineB, 'members/alice.yaml', 'username: alice\n')).toBe(true);
+    expect(await originReportsFile(origin, 'members/alice.yaml')).toBe('username: alice\n');
+  });
+
+  it('keeps an untracked report that origin also added when a tracked edit rides along, instead of taking origin\'s copy', async () => {
+    const { origin, clone } = await seedBareOrigin();
+    const machineA = gitConfig(clone, origin);
+    const machineB = await cloneCheckout(origin, 'machine-b');
+
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 1\n')).toBe(true);
+    expect(await publish(machineA, 'members/alice.yaml', 'username: alice\n')).toBe(true);
+    const wtB = await ensureReportsWorktree(machineB);
+
+    // Machine B commits stale stats it never pushes...
+    fs.writeFileSync(path.join(wtB, 'stats', 'alice.yaml'), 'n: 100\n');
+    const wtGit = simpleGit(wtB);
+    await wtGit.add(['stats/alice.yaml']);
+    await wtGit.commit('stale stats');
+    // ...while machine A publishes newer stats and a vote file machine B has not seen.
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 2\n')).toBe(true);
+    expect(await publish(machineA, 'votes/alice.yaml', 'v: 2\n')).toBe(true);
+
+    // Then machine B edits a tracked report and writes its own vote file, committing neither.
+    // The snapshot holds the tracked edit only; the untracked vote file makes the rebase refuse its checkout.
+    fs.writeFileSync(path.join(wtB, 'members', 'alice.yaml'), 'username: alice\nrole: dev\n');
+    fs.mkdirSync(path.join(wtB, 'votes'), { recursive: true });
+    fs.writeFileSync(path.join(wtB, 'votes', 'alice.yaml'), 'v: 9\n');
+
+    await refreshReportsWorktree(machineB, READ_ONLY);
+    expect(await wtGit.show(['origin/teamai-reports:votes/alice.yaml'])).toBe('v: 2\n');
+    expect(fs.readFileSync(path.join(wtB, 'votes', 'alice.yaml'), 'utf-8')).toBe('v: 9\n');
+    expect(fs.readFileSync(path.join(wtB, 'members', 'alice.yaml'), 'utf-8')).toBe('username: alice\nrole: dev\n');
+    expect((await wtGit.status()).conflicted).toEqual([]);
+    expect((await wtGit.raw(['rev-list', '--count', 'origin/teamai-reports..HEAD'])).trim()).toBe('1');
+
+    // Once the vote file is committed, the next refresh drops the conflicting commits as usual.
+    await wtGit.add(['votes/alice.yaml']);
+    await wtGit.commit('votes');
+    await refreshReportsWorktree(machineB, READ_ONLY);
+    const counts = await wtGit.raw(['rev-list', '--left-right', '--count', 'HEAD...origin/teamai-reports']);
+    expect(counts.trim().split(/\s+/)).toEqual(['0', '0']);
+    expect(fs.readFileSync(path.join(wtB, 'votes', 'alice.yaml'), 'utf-8')).toBe('v: 2\n');
+    expect(fs.readFileSync(path.join(wtB, 'members', 'alice.yaml'), 'utf-8')).toBe('username: alice\nrole: dev\n');
+  });
+
+  it('stops retrying a push whose rebase onto origin conflicts, and the next refresh drops that commit', async () => {
+    const { origin, clone } = await seedBareOrigin();
+    const machineA = gitConfig(clone, origin);
+    const machineB = await cloneCheckout(origin, 'machine-b');
+
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 1\n')).toBe(true);
+    const wtB = await ensureReportsWorktree(machineB);
+    expect(await publish(machineA, 'stats/alice.yaml', 'n: 2\n')).toBe(true);
+
+    // Machine B has not seen n: 2, so origin refuses its push and the rebase onto origin conflicts.
+    const debug = vi.spyOn(log, 'debug');
+    try {
+      expect(await publish(machineB, 'stats/alice.yaml', 'n: 100\n')).toBe(false);
+      const rebaseFailures = debug.mock.calls.filter(([message]) => String(message).includes('rebase failed'));
+      expect(rebaseFailures).toHaveLength(1);
+    } finally {
+      debug.mockRestore();
+    }
+    expect(await originReportsFile(origin, 'stats/alice.yaml')).toBe('n: 2\n');
+
+    await refreshReportsWorktree(machineB, READ_ONLY);
+    const counts = await simpleGit(wtB).raw(['rev-list', '--left-right', '--count', 'HEAD...origin/teamai-reports']);
+    expect(counts.trim().split(/\s+/)).toEqual(['0', '0']);
 
     expect(await publish(machineB, 'members/alice.yaml', 'username: alice\n')).toBe(true);
     expect(await originReportsFile(origin, 'members/alice.yaml')).toBe('username: alice\n');
