@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { AgentAdapter, ToolUnavailableError, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
 import { toolArgumentsFrom, type ContentBlock, type Message, type Session } from '@teamai/tool-core/sessions/ir';
 import { resolveRealCwd } from '@teamai/tool-core/sessions/fs';
-import { JsonValueSchema } from '@teamai/shared/json';
+import { JsonValueSchema, lenientList } from '@teamai/shared/json';
 import { readRegularFileSync } from '@teamai/shared/regular-file';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -29,8 +29,8 @@ const Envelope = z.object({
       payload: z.object({ prompt: z.string().optional() }).passthrough().nullable().optional().catch(undefined),
       body: z.string().optional().catch(undefined),
       session_metadata: z.object({ workspace_root: z.string().optional() }).passthrough().optional().catch(undefined),
-      tool_calls: z.array(z.object({ call_id: z.string(), name: z.string(), args: JsonValueSchema.optional() })).optional(),
-      results: z.array(z.object({ tool_call_id: z.string(), text: z.string() })).optional(),
+      tool_calls: lenientList(z.object({ call_id: z.string(), name: z.string(), args: JsonValueSchema.optional() })).optional(),
+      results: lenientList(z.object({ tool_call_id: z.string(), text: z.string() })).optional(),
     }).passthrough().optional(),
   }).passthrough().optional(),
 });
