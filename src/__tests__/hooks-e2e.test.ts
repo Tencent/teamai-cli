@@ -117,10 +117,9 @@ describe('hooks E2E — real file I/O', () => {
       const claudeHooks = claudeResult.hooks as Record<string, unknown[]>;
       const cursorHooks = cursorResult.hooks as Record<string, unknown[]>;
 
+      // An event with no built-in entry (PreToolUse, mapped for team hooks) is absent from both.
       for (const [claudeEvent, cursorEvent] of Object.entries(CLAUDE_TO_CURSOR_EVENTS)) {
-        expect(claudeHooks[claudeEvent]).toBeDefined();
-        expect(cursorHooks[cursorEvent]).toBeDefined();
-        expect(claudeHooks[claudeEvent].length).toBe(cursorHooks[cursorEvent].length);
+        expect(cursorHooks[cursorEvent]?.length, cursorEvent).toBe(claudeHooks[claudeEvent]?.length);
       }
     });
 

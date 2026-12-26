@@ -46,6 +46,14 @@ function git(args: string[], cwd: string, home?: string): string {
   }).trim();
 }
 
+/** The commands of the Cursor team hooks in teamai's bridge file, which Cursor's `hooks.json` dispatches to. */
+function cursorTeamCommands(home: string): string[] {
+  const file = path.join(home, '.teamai', 'team-hooks', 'cursor.json');
+  if (!fs.existsSync(file)) return [];
+  const hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> = JSON.parse(fs.readFileSync(file, 'utf8')).hooks ?? {};
+  return Object.values(hooks).flat().flatMap((group) => group.hooks.map((hook) => hook.command));
+}
+
 function cloneBare(seed: string, bare: string): void {
   // Copy Git objects, not transient files a concurrent repack may remove.
   git(['clone', '-q', '--bare', '--no-local', seed, bare], path.dirname(bare));
@@ -585,8 +593,7 @@ describe('a workspace delivers what the repos inside it select (#913)', () => {
 
     expect(pull.code, pull.output).toBe(0);
     expect(pull.output).toContain('[workspace] Workspace with 2 children: backend/svc-b, svc-a');
-    const stop: Array<{ command: string }> = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'hooks.json'), 'utf8')).hooks.stop;
-    const command = stop.find((entry) => entry.command.includes('ws-hook-ran'))!.command;
+    const command = cursorTeamCommands(home).find((entry) => entry.includes('ws-hook-ran'))!;
     const runIn = (cwd: string): string => execFileSync('sh', ['-c', command], { cwd, encoding: 'utf8', env: { ...process.env, PWD: cwd } });
     expect(runIn(ws)).toContain('ws-hook-ran');
     expect(runIn(svcA)).toBe('');
@@ -607,10 +614,7 @@ describe('a workspace delivers what the repos inside it select (#913)', () => {
     expect(excludes).toEqual(['/elsewhere/CLAUDE.md']);
   });
   it('keeps one copy of the workspace\'s Cursor hook, gated out of a child added between pulls', async () => {
-    const cursorCommands = (): string[] => {
-      const hooks: Record<string, Array<{ command: string }>> = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'hooks.json'), 'utf8')).hooks;
-      return Object.values(hooks).flat().map((entry) => entry.command).filter((command) => command.includes('ws-hook-ran'));
-    };
+    const cursorCommands = (): string[] => cursorTeamCommands(home).filter((command) => command.includes('ws-hook-ran'));
     expect((await run(['pull'], ws)).code).toBe(0);
     expect(cursorCommands()).toHaveLength(1);
     const late = path.join(ws, 'late-child');
@@ -705,10 +709,7 @@ describe('a workspace keeps what is installed for a name it holds back (#913)', 
   };
   const envSh = (): string => fs.readFileSync(path.join(ws, '.teamai', 'env.sh'), 'utf8');
   const claudeHooks = (): string => fs.readFileSync(path.join(ws, '.claude', 'settings.local.json'), 'utf8');
-  const cursorCommand = (marker: string): string | undefined => {
-    const hooks: Record<string, Array<{ command: string }>> = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'hooks.json'), 'utf8')).hooks;
-    return Object.values(hooks).flat().find((entry) => entry.command.includes(marker))?.command;
-  };
+  const cursorCommand = (marker: string): string | undefined => cursorTeamCommands(home).find((command) => command.includes(marker));
   const claudeLocalServer = (name: string): { url?: string } | undefined =>
     JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8')).projects?.[ws]?.mcpServers?.[name];
   const projectFileServer = (name: string): { url?: string } | undefined => {
