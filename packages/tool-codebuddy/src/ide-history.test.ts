@@ -109,6 +109,28 @@ describe('the CodeBuddy IDE history in its data directory', () => {
     expect(results.map((result) => result.toolName)).toEqual(['Read', 'Bash']);
   });
 
+  it('keeps separate images when their names differ only in case', () => {
+    fs.mkdirSync(instanceHistory(tmpHome), { recursive: true });
+    const labels = ['Shot.png', 'SHOT-1.PNG', 'shot.png'];
+    const timestamp = '2026-01-01T00:00:00.000Z';
+    const written = writeIdeSession({
+      sessionId: 'images',
+      platform: 'codebuddy-ide',
+      cwd: tmpHome,
+      title: 'Screenshots',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      messages: labels.map((label) => ({
+        role: 'user',
+        content: [{ type: 'image', label, mimeType: 'image/png', data: Buffer.from(label).toString('base64') }],
+      })),
+    }, tmpHome);
+    const dir = path.join(instanceHistory(tmpHome), workspaceFolderOf(tmpHome), written.convId!);
+    const files = readIdeConversation(dir).map((message) => path.basename(String(message.content[0].image)));
+    expect(new Set(files.map((file) => file.toLowerCase())).size).toBe(labels.length);
+    expect(files.map((file) => fs.readFileSync(path.join(dir, 'assets', file), 'utf8'))).toEqual(labels);
+  });
+
   describe('readIdeConversation', () => {
     it('follows the message order from index.json, not filename order', () => {
       const cwd = '/tmp/project-a';

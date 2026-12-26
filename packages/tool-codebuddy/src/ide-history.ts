@@ -376,8 +376,8 @@ function irToIdeMessages(session: Session) {
     const stem = base.slice(0, base.length - ext.length) || 'image';
     let name = `${safeFileName(stem, 'image')}${ext}`;
 
-    for (let i = 1; usedNames.has(name); i++) name = `${safeFileName(stem, 'image')}-${i}${ext}`;
-    usedNames.add(name);
+    for (let i = 1; usedNames.has(name.toLowerCase()); i++) name = `${safeFileName(stem, 'image')}-${i}${ext}`;
+    usedNames.add(name.toLowerCase());
 
     if (mayReadLocalImageFile(session, b.filePath) && b.filePath && fs.existsSync(b.filePath)) {
       assets.push({ name, sourcePath: b.filePath });
