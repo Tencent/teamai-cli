@@ -149,8 +149,14 @@ describe('models commands', () => {
       value: Object.assign(Readable.from(chunks), { isTTY }), configurable: true,
     });
     try {
+      await expect(modelsAdd('mine', { fromEnv: 'MY_MODEL_KEY', apiKeyStdin: true }))
+        .rejects.toThrow(/--from-env.*--api-key-stdin/);
+      expect(askQuestion).not.toHaveBeenCalled();
       await addMine();
       pipeStdin(['sk-pi', 'ped\r\n']);
+      await expect(modelsConfigure('local:mine', { fromEnv: 'OTHER_KEY', apiKeyStdin: true }))
+        .rejects.toThrow(/--from-env.*--api-key-stdin/);
+      expect(await loadModelInputs(getLocalValuesPath())).toEqual({ 'local:mine': { API_KEY: { env: 'MY_MODEL_KEY' } } });
       await modelsConfigure('local:mine', { apiKeyStdin: true });
       expect(Object.values(await loadModelInputs(getLocalValuesPath())).map((entry) => entry.API_KEY))
         .toEqual([{ value: 'sk-piped' }]);

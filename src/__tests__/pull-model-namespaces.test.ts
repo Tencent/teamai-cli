@@ -323,6 +323,17 @@ describe('pull: team model profiles by namespace', () => {
     expect(await fse.readFile(path.join(homeDir, '.claude', 'rules', 'later.md'), 'utf8')).toBe('# Later rule\n');
   });
 
+  it('rejects conflicting API key sources before binding legacy team values', async () => {
+    const file = getTeamValuesPath(configFor([]));
+    await saveModelInputs(file, { 'team:gw': { API_KEY: { env: 'COMPANY_KEY' } } });
+    const before = await fse.readFile(file, 'utf8');
+
+    await expect(modelsConfigure('team:gw', { fromEnv: 'CHECKOUT_KEY', apiKeyStdin: true }))
+      .rejects.toThrow(/--from-env.*--api-key-stdin/);
+
+    expect(await fse.readFile(file, 'utf8')).toBe(before);
+  });
+
   it('binds a key stored before namespaces existed to the root profile gateway', async () => {
     // What the 0.26.0 betas stored: keyed by profile id alone.
     await saveModelInputs(getTeamValuesPath(configFor([])), { 'team:gw': { API_KEY: { env: 'COMPANY_KEY' } } });
