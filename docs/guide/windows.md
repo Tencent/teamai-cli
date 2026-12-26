@@ -6,7 +6,7 @@
 
 ## TL;DR
 
-Hook commands use Git Bash by absolute path, so they do not land on WSL. WorkBuddy uses the shell it ships. ZCode uses Node. A tool with no shell is skipped. When `teamai doctor` passes, the hooks fire.
+Hook commands use Git Bash by absolute path, so they do not land on WSL. WorkBuddy uses the shell it ships. ZCode uses Node. A tool with no shell is skipped. `teamai doctor` checks hook configuration; it does not prove the agent fired a hook.
 
 ## Verify
 
@@ -14,9 +14,11 @@ Hook commands use Git Bash by absolute path, so they do not land on WSL. WorkBud
 teamai doctor                       # every installed tool should report healthy hooks
 teamai hooks list                   # the built-in hook set per tool
 
-# run one hook by hand; exit code 0 means the dispatch works
-& "C:\Program Files\Git\bin\bash.exe" -lc "teamai hook-dispatch session-start --tool claude 2>/dev/null"; $LASTEXITCODE
+# in a test workspace, invoke the dispatcher directly and keep stderr visible
+& "C:\Program Files\Git\bin\bash.exe" -lc "teamai hook-dispatch session-start --tool claude"; $LASTEXITCODE
 ```
+
+An exit code of 0 only tells you the manual command returned successfully; it does not confirm that the agent fires the hook or that background handlers finish. To verify delivery, start a fresh Claude Code session in the test workspace and check for the expected hook effect. Use a test workspace because session-start handlers can trigger a pull or reporting.
 
 What each event does is in [Core Harness](sharing.md#hooks).
 
