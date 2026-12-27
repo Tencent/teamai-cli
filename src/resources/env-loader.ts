@@ -1044,7 +1044,7 @@ $__teamai_f"
   # The selected files form one routing decision. If a file could not be
   # scanned, source none of them so an inherited user file cannot leak alone.
   if [ -n "$__teamai_unscanned" ]; then __teamai_keys=; fi
-  __teamai_plan=${windows ? '$(__teamai_env_spellings) || __teamai_unscanned=$__TEAMAI_ENV_FILES' : ''}
+  __teamai_plan=${windows ? '${__teamai_keys:+$(__teamai_env_spellings)} || __teamai_unscanned=$__TEAMAI_ENV_FILES' : ''}
   for __teamai_k in $__teamai_plan; do
     case $__teamai_k in
       'K '*)

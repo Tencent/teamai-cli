@@ -489,6 +489,24 @@ describe('team env by directory (#1018)', () => {
       }
     });
 
+    it.skipIf(!hasShell('bash'))('Windows bash starts without awk when the selected scope has no env file', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      vi.stubEnv('SHELL', '/bin/bash');
+      const a = await project('a');
+      const start = () => runs('bash', ['-xc', 'printf "%s" "${MARKER-unset}"'], a.projectRoot ?? '');
+
+      await handler.writeResolvedEnv([], teamConfig, a);
+      const empty = start();
+      expect(empty.status, empty.stderr).toBe(0);
+      expect(empty.stdout).toBe('unset');
+      expect(empty.stderr).not.toContain('command -p awk');
+
+      await handler.writeResolvedEnv([{ key: 'MARKER', value: 'from-a' }], teamConfig, a);
+      const populated = start();
+      expect(populated.stdout).toBe('from-a');
+      expect(populated.stderr).toContain('command -p awk');
+    });
+
     // A row the CLI takes for malformed (registry rows name absolute paths) routes no shell either.
     it.each([
       { field: 'env.sh', index: 2 },
