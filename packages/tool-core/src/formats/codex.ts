@@ -200,7 +200,7 @@ function parseCodexTimestamp(ts: JsonValue | undefined): string {
   const epochMs = z.number().safeParse(ts);
 
   if (epochMs.success) {
-    return new Date(epochMs.data).toISOString();
+    return new Date(epochMs.data).toJSON() ?? new Date().toISOString();
   }
 
   const text = z.string().safeParse(ts);
