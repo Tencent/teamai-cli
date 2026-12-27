@@ -22,6 +22,8 @@
 
 使用共享数据分区的项目中，完整卸载会先移除所有 checkout 的共享 hooks 和注册，再删除分区。`uninstall --agent <tool>` 只移除当前 checkout 中该工具的 hooks 和注册；若该工具是分区中最后一个工具，则会删除分区以及所有 checkout 的 hooks。bare 仓库的 worktree 分别拥有自己的 hook 文件。
 
+如果 Codex 无法撤销 TeamAI 记录的项目信任，警告会指出对应的 `config.toml` 文件和项目表。执行 `teamai uninstall --agent codex` 时，如果工作区仍保留，撤销失败的记录也会保留。解决警告中的问题后，重新执行该命令即可重试。完整卸载工作区后，记录已删除，无法再通过重复卸载来撤销这项信任。如果你不再信任该项目，请检查警告指明的表，只移除该项目的 `trust_level` 设置，保留其他项目和自己添加的配置。
+
 即使没有本地文件需要删除，排除项目中的指定工具也需要确认或 `--force`。`--dry-run` 或拒绝确认不会修改项目配置。
 
 ```bash

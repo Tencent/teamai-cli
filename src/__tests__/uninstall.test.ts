@@ -4,7 +4,7 @@ import os from 'node:os';
 import fse from 'fs-extra';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { installFakeCodex, readFakeCodexState } from '@teamai/tool-codex/testing';
+import { installFakeCodex, readFakeCodexState, writeFakeCodexOptions } from '@teamai/tool-codex/testing';
 import { shipped, shippedSkillDigestsMock } from './helpers/shipped-skills.js';
 import { commitTeamRepo } from './helpers/team-repo-history.js';
 
@@ -65,7 +65,7 @@ import { loadStateForScope, saveStateForScope } from '../config.js';
 import { checkoutKey } from '../pull.js';
 import { fileHash } from '../utils/fs.js';
 import { writeAnchorFile } from '../utils/partition.js';
-import { TeamaiConfigSchema, getDataHome, managedMcpManifestKey, managedMcpManifestPath } from '../types.js';
+import { TeamaiConfigSchema, getDataHome, getStatePath, managedMcpManifestKey, managedMcpManifestPath } from '../types.js';
 import { ModelProfileSchema, resolveProfile } from '../models/profile.js';
 import { renderRuleForTool } from '../resources/rule-format.js';
 import { entryHash } from '../resources/mcp-format.js';
@@ -5364,10 +5364,12 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
   });
 
   it.each([
-    { target: 'the workspace', agent: undefined, keep: false },
-    { target: 'Codex', agent: 'codex', keep: false },
-    { target: 'Claude', agent: 'claude', keep: true },
-  ])('withdraws only the recorded Codex project grant when removing $target', async ({ agent, keep }) => {
+    { target: 'the workspace', agent: undefined, keep: false, fail: false },
+    { target: 'Codex', agent: 'codex', keep: false, fail: false },
+    { target: 'Claude', agent: 'claude', keep: true, fail: false },
+    { target: 'the workspace', agent: undefined, keep: true, fail: true },
+    { target: 'Codex', agent: 'codex', keep: true, fail: true },
+  ])('withdraws only the recorded Codex project grant when removing $target (write fails: $fail)', async ({ agent, keep, fail }) => {
     // The enclosing beforeEach mocks Linux for shell-profile tests, which would
     // make the fake Codex launcher emit a POSIX script on Windows.
     vi.spyOn(process, 'platform', 'get').mockRestore();
@@ -5390,12 +5392,26 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
     const grant = { trust_level: 'trusted' };
     const other = path.join(home, 'other');
     await fse.outputJson(path.join(codexHome, 'fake-state.json'), { projects: { [project]: grant, [other]: grant }, hooksState: {}, calls: [] });
-    await saveStateForScope({ ...await loadStateForScope(localConfig), codexProjectTrust: [{ home: codexHome, project }] }, localConfig);
+    const receipts = [{ home: codexHome, project }];
+    await saveStateForScope({ ...await loadStateForScope(localConfig), codexProjectTrust: receipts }, localConfig);
+    if (fail) writeFakeCodexOptions(codexHome, { failMethod: 'config/batchWrite' });
 
     await uninstall({ force: true, agent });
 
     expect(readFakeCodexState(codexHome).projects).toEqual(keep ? { [project]: grant, [other]: grant } : { [other]: grant });
-    if (agent === 'codex') expect((await loadStateForScope(localConfig)).codexProjectTrust).toEqual([]);
+    if (agent === 'codex') expect((await loadStateForScope(localConfig)).codexProjectTrust).toEqual(fail ? receipts : []);
+    if (agent === undefined) expect(await fse.pathExists(getStatePath(localConfig))).toBe(false);
+    if (fail) {
+      const warning = vi.mocked(log.warn).mock.calls.find(([line]) => String(line).includes(path.join(codexHome, 'config.toml')));
+      expect(warning?.[0]).toContain(`[projects.${JSON.stringify(project)}]`);
+
+      if (agent === 'codex') {
+        writeFakeCodexOptions(codexHome, {});
+        await uninstall({ force: true, agent });
+        expect(readFakeCodexState(codexHome).projects).toEqual({ [other]: grant });
+        expect((await loadStateForScope(localConfig)).codexProjectTrust).toEqual([]);
+      }
+    }
   });
 
   it('uninstalls a coincident Codex main file once using current and legacy ownership', async () => {

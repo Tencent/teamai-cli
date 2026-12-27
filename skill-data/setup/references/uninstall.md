@@ -143,6 +143,10 @@ and give it your team repo URL."*
   The retained adapters respect project exclusions, including cached HTTP
   prompt injection and HTTP sync. An excluded tool does not download its
   resources again on the next session start.
+- If Codex cannot withdraw project trust, show the user the file and project
+  table from the warning. When the workspace remains, fix the reported problem
+  and retry `teamai uninstall --agent codex`. A full workspace uninstall removes
+  the grant record, so the user must review that entry manually.
 - An enabled, installed Pi, Oh My Pi, Hermes or project Codex also keeps the
   project's shared state in use without a local tool directory. Uninstalling
   another tool preserves that state and the remaining tool's instructions.
