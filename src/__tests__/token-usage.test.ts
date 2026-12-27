@@ -234,6 +234,27 @@ describe('readTokenUsage: codebuddy', () => {
     },
   });
 
+  it('keeps CLI usage and later requests when a timestamp is outside the Date range', async () => {
+    const file = transcript([
+      { ...item('message', 'early', 'model', { prompt_tokens: 11 }), timestamp: 1e18 },
+      item('message', 'later', 'model', { prompt_tokens: 33 }),
+    ]);
+    const reading = await readTokenUsage('codebuddy', { transcriptPath: file, sessionId: 'session', settled: true });
+
+    expect(reading.tokens.input).toBe(44);
+    expect(reading.requests.map(({ key, timestamp }) => [key, timestamp])).toEqual([
+      ['early', ''], ['later', '2026-10-26T07:33:20.000Z'],
+    ]);
+  });
+
+  it('keeps IDE usage when a request start is outside the Date range', async () => {
+    const file = transcript([{ requests: [{ id: 'r1', startedAt: -1e18, usage: { inputTokens: 21 } }] }], 'index.json');
+    const reading = await readTokenUsage('codebuddy', { transcriptPath: file, sessionId: 'session', settled: true });
+
+    expect(reading.tokens.input).toBe(21);
+    expect(reading.requests).toMatchObject([{ key: 'r1', timestamp: '' }]);
+  });
+
   it('reads each CLI request once by message id, on the model it ran', async () => {
     const file = transcript([
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'add a retry' }] },
