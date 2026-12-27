@@ -265,7 +265,16 @@ function open({ capMs = WAIT_CAP_MS, zone = memberZone(), kept = [] }: { capMs?:
       return heldBy(now, (limit) => !isPastCap(limit, now));
     },
     whenIdle(now, tools, { attended = false } = {}) {
-      const holding = [...limits.values()].flatMap((limit) => (tools.includes(limit.tool) ? [{ tool: limit.tool, limit }] : []));
+      const holding = [...limits.values()].flatMap((limit) => {
+        if (!tools.includes(limit.tool)) return [];
+
+        // A tool can still be held here after its fleet limit reset, or the other way around.
+        const other = limits.get(keyOf(limit.tool, limit.on === 'here' ? 'fleet' : 'here'));
+
+        if (limit.tryAt <= now && other && other.tryAt > now) return [];
+
+        return [{ tool: limit.tool, limit }];
+      });
 
       const [first] = holding.sort((one, other) => one.limit.tryAt - other.limit.tryAt);
 

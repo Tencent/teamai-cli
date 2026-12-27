@@ -132,6 +132,10 @@ describe('usage limits of one drive', () => {
     limits.hit({ tool: 'codex', message: 'You\'ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at 3:04 PM.', now });
     expect(limits.held(now)).toEqual({ codex: 'codex hit its usage limit, which resets at 15:04 (Europe/Madrid)' });
     expect(limits.heldOnFleet(now)).toEqual({ codex: 'codex hit its usage limit, which resets at 15:04 (Europe/Madrid)' });
+
+    limits.hit({ tool: 'codex', message: 'Try again in 1 minute', now, on: 'fleet' });
+    expect(limits.whenIdle(now, ['codex'])).toMatchObject({ kind: 'wait', until: now + 60_000 });
+    expect(limits.whenIdle(now + 60_000, ['codex'])).toMatchObject({ kind: 'wait', until: Date.parse('2026-11-08T14:04:00Z') });
   });
 
   it('keeps a limit when a step that launched before it hit ends well', () => {

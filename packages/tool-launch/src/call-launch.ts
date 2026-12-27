@@ -32,6 +32,8 @@ export type HeadlessStarter = (launch: { stdin: string; onOutput: (text: string,
  * for `idleTimeoutMs`, or when `signal` aborts. A limit longer than a timer can wait (about 24.8 days) is none.
  */
 export async function runHeadless({ start, stdin, timeoutMs, idleTimeoutMs, signal }: { start: HeadlessStarter; stdin: string; timeoutMs: number; idleTimeoutMs?: number | undefined; signal?: AbortSignal | undefined }): Promise<HeadlessRun> {
+  if (signal?.aborted) return { stdout: '', stderr: 'The call was cancelled before the tool started.', code: 1 };
+
   const stdout: string[] = [];
   const stderr: string[] = [];
   let stopped: HeadlessRun['stopped'];

@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { log } from '@teamai/shared/log';
 import { type JsonValue, JsonObjectSchema } from '@teamai/shared/json';
-import { addTokenUsage, emptyTokenUsage, INTERVENTION_SCAN_MAX_BYTES, type TokenUsage } from '@teamai/tool-core/tokens';
+import { addTokenUsage, emptyTokenUsage, INTERVENTION_SCAN_MAX_BYTES, totalTokens, type TokenUsage } from '@teamai/tool-core/tokens';
 import type { TokenReading, TokenRequest, TokenSource } from '@teamai/tool-core/tokens';
 import { forEachJsonLine } from '@teamai/tool-core/tokens';
 import { readRegularFile } from '@teamai/shared/regular-file';
@@ -56,7 +56,8 @@ const Item = z.object({
   }),
 });
 
-const iso = (ms: number | undefined) => (ms === undefined ? '' : new Date(ms).toISOString());
+// Out-of-range milliseconds have no ISO timestamp, but the request still counts.
+const iso = (ms: number | undefined) => (ms === undefined ? '' : new Date(ms).toJSON() ?? '');
 
 /**
  * CodeBuddy CLI's and WorkBuddy's JSONL (`~/.codebuddy/projects/<cwd>/<id>.jsonl`):
@@ -76,8 +77,11 @@ async function readCliJsonl(file: string): Promise<TokenReading> {
     const data = item.data.providerData;
 
     if ((!data.rawUsage && !data.usage) || counted.has(data.messageId)) return;
-    counted.add(data.messageId);
     const used = tokensOf(data.rawUsage ?? {}, data.usage ?? {});
+
+    // A later model-usage item can supply the counters a message left at zero.
+    if (totalTokens(used) === 0) return;
+    counted.add(data.messageId);
     tokens = addTokenUsage(tokens, used);
     const model = data.requestModelId ?? data.model;
     requests.push({ key: data.messageId, timestamp: iso(item.data.timestamp), model: model ?? '', tokens: used, speed: 'standard' });
