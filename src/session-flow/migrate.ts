@@ -40,13 +40,13 @@ export function fidelityFromSession(session: Session, targetPlatform: string): F
   const warnings: string[] = [];
   const platformSpecificLosses: string[] = [];
   let thinkingCount = 0;
-  let imageCount = 0;
+  let degradedImages = 0;
   const unknownTools = new Set<string>();
 
   // An instance's platform has the facts of the platform it extends.
   const facts = platformFactsOf(targetPlatform);
   const targetSupportsThinking = facts?.thinking ?? true;
-  const targetSupportsImage = facts?.images ?? false;
+  const images = facts?.images ?? false;
   const nativeTools: ReadonlySet<string> = facts?.nativeTools ?? new Set();
 
   for (const msg of session.messages) {
@@ -81,12 +81,10 @@ export function fidelityFromSession(session: Session, targetPlatform: string): F
           preservedBlocks++;
         }
       } else if (block.type === 'image') {
-        imageCount++;
-
-        if (targetSupportsImage) {
+        if (images === true || (images === 'inline-user' && msg.role === 'user' && block.data)) {
           preservedBlocks++;
         } else {
-          // Degrade to placeholder text (keep a pointer to the file name/size; visual content is lost)
+          degradedImages++;
           degradedBlocks++;
         }
       }
@@ -97,8 +95,8 @@ export function fidelityFromSession(session: Session, targetPlatform: string): F
     degradations.push('thinking_blocks_degraded_to_text');
   }
 
-  if (imageCount > 0 && !targetSupportsImage) {
-    degradations.push(`image_blocks_degraded_to_placeholder (${imageCount})`);
+  if (degradedImages > 0) {
+    degradations.push(`image_blocks_degraded_to_placeholder (${degradedImages})`);
   }
 
   for (const toolName of [...unknownTools].sort()) {
