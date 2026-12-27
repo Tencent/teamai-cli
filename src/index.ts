@@ -2324,6 +2324,7 @@ const maintenanceCmd = recallCmd
     const threshold = value.trim() === '' ? NaN : Number(value);
 
     if (!Number.isFinite(threshold)) throw new Error('--threshold must be a finite number');
+
     if (threshold < 0 || threshold > 1) throw new Error('--threshold must be between 0 and 1');
 
     return threshold;
