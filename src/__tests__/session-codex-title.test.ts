@@ -56,20 +56,29 @@ describe('Codex session titles', () => {
       .toEqual(['Fix the retry loop.']);
   });
 
-  it.each([true, false])('keeps injected text out of typed prompts across a copy to Codex (hasPrompt=%s)', async (hasPrompt) => {
+  it.each([
+    { hasPrompt: true, injected: 'Injected instructions only' },
+    { hasPrompt: false, injected: 'Injected instructions only' },
+    { hasPrompt: false, injected: 'Migrated session from claude-code' },
+  ])('keeps $injected out of typed prompts across a copy to Codex (hasPrompt=$hasPrompt)', async ({ hasPrompt, injected }) => {
     const codex = new CodexAdapter('codex', path.join(mocks.home, '.codex', 'sessions'), { ...SESSION_HOST, executablesOf: () => [] });
     const prompt: Message = { role: 'user', content: [{ type: 'text', text: 'Continue.' }] };
     const sessionId = await codex.writeSession({
       sessionId: ID, platform: 'claude-code', cwd: root, title: '', createdAt: '2026-10-20T10:00:00Z', updatedAt: '2026-10-20T10:00:01Z',
       messages: [
-        { role: 'user', content: [{ type: 'text', text: 'Injected instructions only' }], metadata: { isMeta: true } },
+        { role: 'user', content: [{ type: 'text', text: injected }], metadata: { isMeta: true } },
         { ...prompt, metadata: { synthetic: true } },
         ...hasPrompt ? [prompt] : [],
+        { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
       ],
     });
     const read = await codex.readSession({ sessionId });
 
-    expect(read.messages[0]?.content[0]).toMatchObject({ text: 'Injected instructions only' });
+    expect(read.messages.map((message) => message.role)).toEqual(hasPrompt
+      ? ['user', 'user', 'user', 'assistant']
+      : ['user', 'user', 'assistant']);
+    expect(read.messages[0]?.content[0]).toMatchObject({ text: injected });
+    expect(read.messages.at(-1)?.content[0]).toMatchObject({ text: 'Done.' });
     expect(read.messages.slice(0, 2).map((message) => message.metadata?.synthetic)).toEqual([true, true]);
     expect(read.messages.flatMap((message) => message.content.map((block) => typedIn(message, block))).filter(Boolean))
       .toEqual(hasPrompt ? ['Continue.'] : []);

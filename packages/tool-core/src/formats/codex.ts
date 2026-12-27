@@ -1137,13 +1137,21 @@ export class CodexAdapter extends AgentAdapter {
 
     // With no real user input at all, write a fallback UserMessage so the session has a title/preview.
     if (!userItemEmitted && firstTurnInsertAt >= 0) {
+      // The reader matches typed input by turn and trimmed text, so the preview must not match an injected block.
+      const first = session.messages.find((message) => message.role === 'user');
+      const injected = new Set(first?.content.flatMap((block) => block.type === 'text' ? [block.text.trim()] : []));
+      const base = `Migrated session from ${session.platform || 'external agent'}`;
+      let text = base;
+
+      for (let n = 2; injected.has(text); n++) text = `${base} (${n})`;
+
       const fallbackRecord = buildItemCompletedRecord({
         timestamp: tsIso,
         sessionId,
         turnId: firstTurnId,
         itemId: 'item-0',
         itemType: 'UserMessage',
-        text: `Migrated session from ${session.platform || 'external agent'}`,
+        text,
       });
 
       records.splice(firstTurnInsertAt, 0, fallbackRecord);
