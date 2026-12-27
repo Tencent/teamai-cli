@@ -128,7 +128,13 @@ for (const file of files) {
 
     const target = path.resolve(path.dirname(file), relative || path.basename(file));
 
-    if (!markdownExtension.test(target) || !fs.existsSync(target)) continue;
+    if (path.isAbsolute(relative) || !markdownExtension.test(target)) continue;
+
+    if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      console.error(`${path.relative(root, file).split(path.sep).join('/')}:${line} links ${link}, which has no target page.`);
+      process.exitCode = 1;
+      continue;
+    }
 
     const fragment = link.slice(hash + 1);
     let anchor = fragment;
