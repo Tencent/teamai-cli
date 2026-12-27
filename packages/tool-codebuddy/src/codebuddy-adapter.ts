@@ -247,8 +247,8 @@ function toUnixMs(isoStr?: string): number {
   return isNaN(d.getTime()) ? Date.now() : d.getTime();
 }
 
-function fromUnixMs(ms: number): string {
-  return new Date(ms).toISOString();
+function fromUnixMs(ms: number): string | undefined {
+  return new Date(ms).toJSON() ?? undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +375,7 @@ export class CodeBuddyAdapter extends AgentAdapter {
           const ts = fromUnixMs(Number(tsRaw));
 
           if (!createdAt) createdAt = ts;
-          updatedAt = ts;
+          updatedAt = ts ?? updatedAt;
         }
 
         if (rtype === 'message') {
@@ -509,7 +509,7 @@ export class CodeBuddyAdapter extends AgentAdapter {
         const ts = fromUnixMs(Number(tsRaw));
 
         if (!createdAt) createdAt = ts;
-        updatedAt = ts;
+        updatedAt = ts ?? updatedAt;
       }
     }
 

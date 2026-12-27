@@ -153,8 +153,8 @@ function toUnixMs(isoStr?: string): number {
   return isNaN(d.getTime()) ? Date.now() : d.getTime();
 }
 
-function fromUnixMs(ms: number): string {
-  return new Date(ms).toISOString();
+function fromUnixMs(ms: number): string | undefined {
+  return new Date(ms).toJSON() ?? undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -293,7 +293,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
 
           if (!createdAt) createdAt = ts;
 
-          if (!metaInfo.updatedAt) updatedAt = ts;
+          if (!metaInfo.updatedAt) updatedAt = ts ?? updatedAt;
         }
 
         if (rtype === 'message') {
@@ -403,7 +403,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
 
         if (!createdAt) createdAt = ts;
 
-        if (!metaInfo.updatedAt) updatedAt = ts;
+        if (!metaInfo.updatedAt) updatedAt = ts ?? updatedAt;
       }
     }
 

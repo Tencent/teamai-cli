@@ -12,6 +12,32 @@ const host: SessionHost = {
   skippedFolder: (folder) => { throw new Error(`skipped ${folder}`); },
 };
 
+it.each(['codebuddy', 'workbuddy'] as const)('reads %s messages despite an out-of-range timestamp', async (platform) => {
+  const store = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-buddy-time-'));
+
+  try {
+    const sessionId = '12345678-1234-4234-8234-123456789abc';
+    const filePath = path.join(store, `${sessionId}.jsonl`);
+    const validTime = Date.UTC(2026, 0, 1);
+    const records = [
+      { type: 'message', role: 'user', content: 'Keep this prompt', timestamp: 1e18 },
+      { type: 'message', role: 'assistant', content: 'Keep this answer', timestamp: validTime },
+    ];
+    await fs.writeFile(filePath, records.map((record) => JSON.stringify(record)).join('\n'));
+    const adapter = family.platforms[platform].adapter(store, host);
+    const session = await adapter.readSession({ sessionId, filePath });
+
+    expect(session.messages).toMatchObject([
+      { role: 'user', content: [{ type: 'text', text: 'Keep this prompt' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Keep this answer' }], timestamp: '2026-01-01T00:00:00.000Z' },
+    ]);
+    expect(session.messages[0]?.timestamp).toBeUndefined();
+    expect(session.createdAt).toBe('2026-01-01T00:00:00.000Z');
+  } finally {
+    await fs.rm(store, { recursive: true, force: true });
+  }
+});
+
 it.each(['codebuddy', 'workbuddy'] as const)('keeps the explicit tool error on an incomplete %s result', async (platform) => {
   const store = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-buddy-'));
 
