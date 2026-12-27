@@ -57,6 +57,7 @@ import {
   confirmUnredactedArchive,
   deriveArchiveIdentity,
   listedCounts,
+  sessionPreview,
   listSource,
   pullArchive,
   pushToRemote,
@@ -467,7 +468,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         console.log(`\nDry-run: would archive ${selected.length} session(s) from ${source}:`);
 
         for (const m of selected) {
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${safeText(m.title).slice(0, 50)}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50, '')}${listedCounts(m)}`);
         }
 
         console.log(`  Repo root: ${repoRoot}`);
@@ -488,8 +489,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         console.log(`\nAbout to push ${selected.length} session(s) from ${source}:`);
 
         for (const m of selected) {
-          const title = safeText(m.title);
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${title.length > 50 ? title.slice(0, 50) + '...' : title}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50)}${listedCounts(m)}`);
         }
 
         const ans = await ask('\nPush all of the above? (y/N): ');
@@ -1036,8 +1036,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
       for (let i = 0; i < results.length; i++) {
         const hit = results[i];
         const date = hit.createdAt ? hit.createdAt.slice(0, 10) : 'unknown';
-        const snippet = safeText(hit.snippet);
-        const snippetShown = snippet.length > 150 ? snippet.slice(0, 150) + '...' : snippet;
+        const snippetShown = sessionPreview(hit.snippet, 150);
         console.log(`  [${i + 1}] ${safeText(hit.sessionName)} (${safeText(hit.author)}, ${date})`);
         // Two significant digits: a match only in tool output scores well under 0.1, and one decimal printed 0.0.
         console.log(`      Score: ${Number(hit.score.toPrecision(2))}`);
