@@ -97,14 +97,18 @@ describe('the CodeBuddy IDE history in its data directory', () => {
       createdAt: timestamp,
       updatedAt: timestamp,
       messages: [
-        { role: 'assistant', content: [{ type: 'tool_call', callId: 'call_0', toolName: 'Read', arguments: {} }] },
+        { role: 'assistant', messageId: 'step', content: [{ type: 'tool_call', callId: 'call_0', toolName: 'Read', arguments: {} }] },
         { role: 'user', content: [{ type: 'tool_result', callId: 'call_0', content: 'first', isError: false }] },
-        { role: 'assistant', content: [{ type: 'tool_call', callId: 'call_0', toolName: 'Bash', arguments: {} }] },
+        { role: 'assistant', messageId: 'step', content: [{ type: 'tool_call', callId: 'call_0', toolName: 'Bash', arguments: {} }] },
         { role: 'user', content: [{ type: 'tool_result', callId: 'call_0', content: 'second', isError: true }] },
+        { role: 'assistant', messageId: 'Step', content: [{ type: 'text', text: 'Done' }] },
       ],
     }, target);
     expect(written.synced).toBe(1);
     const messages = readIdeConversation(path.join(instanceHistory(tmpHome), workspaceFolderOf(target), written.convId!));
+    const calls = messages.flatMap((message) => message.content.filter((block) => block.type === 'tool-call'));
+    expect(calls.map((call) => call.toolName)).toEqual(['Read', 'Bash']);
+    expect(new Set(messages.map((message) => message.id.toLowerCase())).size).toBe(5);
     const results = messages.flatMap((message) => message.content.filter((block) => block.type === 'tool-result'));
     expect(results.map((result) => result.toolName)).toEqual(['Read', 'Bash']);
   });

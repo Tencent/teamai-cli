@@ -493,6 +493,17 @@ function irToIdeMessages(session: Session) {
     }
   });
 
+  // Message IDs also serve as filenames on case-insensitive filesystems.
+  const usedIds = new Set<string>();
+
+  for (const [index, message] of out.entries()) {
+    for (let attempt = 1; usedIds.has(message.id.toLowerCase()); attempt++) {
+      message.id = stableId([session.sessionId, String(index), 'message', String(attempt)]);
+    }
+
+    usedIds.add(message.id.toLowerCase());
+  }
+
   return { messages: out, assets };
 }
 
