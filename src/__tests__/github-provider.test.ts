@@ -86,14 +86,44 @@ describe('parseGitHubRepoInput', () => {
     expect(info.repo).toBe('repo');
   });
 
+  it('parses ssh:// URLs and leaves the SSH port out of httpsUrl', () => {
+    const withPort = parseGitHubRepoInput('ssh://git@github.com:22/org/repo.git');
+    expect(withPort.owner).toBe('org');
+    expect(withPort.repo).toBe('repo');
+    expect(withPort.httpsUrl).toBe('https://github.com/org/repo.git');
+    expect(withPort.projectId).toBe('org/repo');
+
+    const withoutUser = parseGitHubRepoInput('ssh://github.com/org/repo');
+    expect(withoutUser.owner).toBe('org');
+    expect(withoutUser.repo).toBe('repo');
+    expect(withoutUser.httpsUrl).toBe('https://github.com/org/repo.git');
+
+    const upperSchemeHost = parseGitHubRepoInput('SSH://GIT@GITHUB.COM:443/MyOrg/MyRepo.git/');
+    expect(upperSchemeHost.owner).toBe('MyOrg');
+    expect(upperSchemeHost.repo).toBe('MyRepo');
+    expect(upperSchemeHost.httpsUrl).toBe('https://github.com/MyOrg/MyRepo.git');
+  });
+
   it('rejects multi-segment owners (no subgroups on GitHub)', () => {
     expect(() => parseGitHubRepoInput('group/sub/repo')).toThrow(
+      /Unrecognized GitHub repo format/,
+    );
+    expect(() => parseGitHubRepoInput('ssh://git@github.com/group/sub/repo.git')).toThrow(
       /Unrecognized GitHub repo format/,
     );
   });
 
   it('rejects non-GitHub URLs', () => {
     expect(() => parseGitHubRepoInput('https://git.woa.com/org/repo.git')).toThrow(
+      /Unrecognized GitHub repo format/,
+    );
+    expect(() => parseGitHubRepoInput('ssh://git@git.woa.com/org/repo.git')).toThrow(
+      /Unrecognized GitHub repo format/,
+    );
+    expect(() => parseGitHubRepoInput('ssh://git@github.com.evil.com/org/repo.git')).toThrow(
+      /Unrecognized GitHub repo format/,
+    );
+    expect(() => parseGitHubRepoInput('ssh://user:pass@github.com/org/repo.git')).toThrow(
       /Unrecognized GitHub repo format/,
     );
   });
@@ -108,11 +138,13 @@ describe('detectProvider', () => {
 
   it('detects github from ssh URL', () => {
     expect(detectProvider('git@github.com:org/repo.git')).toBe('github');
+    expect(detectProvider('ssh://git@github.com:22/org/repo.git')).toBe('github');
   });
 
   it('detects tgit from git.woa.com URLs', () => {
     expect(detectProvider('https://git.woa.com/team/repo')).toBe('tgit');
     expect(detectProvider('git@git.woa.com:team/repo.git')).toBe('tgit');
+    expect(detectProvider('ssh://git@git.woa.com:36000/team/sub/repo.git')).toBe('tgit');
   });
 
   it('defaults bare owner/repo to github', () => {

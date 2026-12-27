@@ -7,7 +7,7 @@ export const TGIT_HOST = 'git.woa.com';
  * Supports:
  *   - Short format: `owner/repo` or `group/subgroup/repo`
  *   - HTTPS URL:    `https://git.woa.com/owner/repo.git`
- *   - SSH URL:      `git@git.woa.com:owner/repo.git`
+ *   - SSH URL:      `git@git.woa.com:owner/repo.git` or `ssh://git@git.woa.com[:port]/owner/repo.git`
  * The owner portion may contain multiple path segments (e.g. `ti-cloud/teamai`).
  */
 export function parseTGitRepoInput(input: string): RepoInfo {
@@ -31,6 +31,15 @@ export function parseTGitRepoInput(input: string): RepoInfo {
     return buildRepoInfo(sshMatch[1], sshMatch[2]);
   }
 
+  // Drop the SSH port: buildRepoInfo constructs the HTTPS clone URL, where an SSH daemon port does not belong.
+  const sshUriMatch = trimmed.match(
+    /^ssh:\/\/(?:[^@/:\s]+@)?git\.woa\.com(?::\d+)?\/([^/]+(?:\/[^/]+)*)\/([^/]+?)(?:\.git)?\/?$/i,
+  );
+
+  if (sshUriMatch) {
+    return buildRepoInfo(sshUriMatch[1], sshUriMatch[2]);
+  }
+
   // Short format: owner/repo or group/subgroup/repo
   const shortMatch = trimmed.match(
     /^([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*)\/([A-Za-z0-9_.-]+)$/,
@@ -46,7 +55,8 @@ export function parseTGitRepoInput(input: string): RepoInfo {
       '    owner/repo\n' +
       '    group/subgroup/repo\n' +
       `    https://${TGIT_HOST}/owner/repo.git\n` +
-      `    git@${TGIT_HOST}:owner/repo.git`,
+      `    git@${TGIT_HOST}:owner/repo.git\n` +
+      `    ssh://git@${TGIT_HOST}/owner/repo.git`,
   );
 }
 
