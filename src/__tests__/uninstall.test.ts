@@ -58,7 +58,7 @@ vi.mock('@teamai/shared/log', () => ({
 }));
 
 import { uninstall } from '../uninstall.js';
-import { getSourceManifestPath } from '../source.js';
+import { getSourceManifestPath, removeUnusedSourceCaches } from '../source.js';
 import { log } from '@teamai/shared/log';
 import { EnvHandler } from '../resources/env.js';
 import { deployBuiltinRules } from '../builtin-rules.js';
@@ -679,6 +679,29 @@ describe('uninstall', () => {
     if (keep) expect(await fse.readFile(skill, 'utf8')).toBe(content);
     expect(await fse.pathExists(cache)).toBe(copy !== 'cache missing' && (sibling || keep || copy === 'cache edited'));
     expect(await fse.readFile(path.join(repoPath, 'teamai.yaml'), 'utf8')).toBe(subscription);
+  });
+
+  it('defers a clean source cache while an unrelated installation record remains', async () => {
+    const home = path.join(tmpDir, 'home');
+    vi.stubEnv('HOME', home);
+    const config = makeLocalConfig(home, path.join(home, '.teamai', 'team-repo'));
+    const retained = getSourceManifestPath('retained', config);
+    const id = 'a'.repeat(64);
+    const cache = path.join(home, '.teamai', 'source-repos', id);
+    const repo = path.join(cache, 'repo');
+    await fse.outputFile(path.join(repo, 'skills', 'deploy', 'SKILL.md'), '# Deploy');
+    commitTeamRepo(repo);
+    await fse.outputJson(retained, {
+      repositoryId: 'b'.repeat(64), installedSkills: ['review'], installedPaths: { review: ['.claude/skills/review'] },
+    });
+
+    await removeUnusedSourceCaches(new Set([id]));
+    expect(await fse.pathExists(repo)).toBe(true);
+    expect(await fse.pathExists(retained)).toBe(true);
+
+    await fse.remove(retained);
+    await removeUnusedSourceCaches(new Set([id]));
+    expect(await fse.pathExists(cache)).toBe(false);
   });
 
   it('removes the dashboard records, session state and state.json the last uninstall used to leave, and keeps debug.log', async () => {
