@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { AgentAdapter, ToolUnavailableError, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
 import { toolArgumentsFrom, type ContentBlock, type Message, type Session } from '@teamai/tool-core/sessions/ir';
 import { readJsonl, resolveRealCwd } from '@teamai/tool-core/sessions/fs';
-import { JsonValueSchema } from '@teamai/shared/json';
+import { JsonValueSchema, lenientList } from '@teamai/shared/json';
 import { parseYaml } from '@teamai/shared/yaml';
 import { log } from '@teamai/shared/log';
 
@@ -31,7 +31,7 @@ const Event = z.object({
     model: z.string().optional(),
     newModel: z.string().optional(),
     chosenModel: z.string().optional(),
-    toolRequests: z.array(ToolRequest).optional(),
+    toolRequests: lenientList(ToolRequest).optional(),
     toolCallId: z.string().optional(),
     success: z.boolean().optional(),
     result: z.object({ content: ResultText.optional(), detailedContent: ResultText.optional() }).passthrough().optional(),

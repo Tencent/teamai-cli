@@ -85,6 +85,23 @@ describe('CopilotAdapter', () => {
     expect(listed.map((session) => session.sessionId)).toEqual([id]);
   });
 
+  it('keeps assistant text and valid tool requests around an incomplete request', async () => {
+    const { adapter, file, id } = fixture();
+    const toolRequests = [
+      { toolCallId: 'first', name: 'view', arguments: { path: 'a.ts' } },
+      { toolCallId: 'missing-name' },
+      { toolCallId: 'last', name: 'view', arguments: { path: 'b.ts' } },
+    ];
+    fs.appendFileSync(file, `${JSON.stringify({ type: 'assistant.message', data: { content: 'Checking files', toolRequests } })}\n`);
+
+    const session = await adapter.readSession({ sessionId: id, filePath: file });
+    expect(session.messages.at(-1)?.content).toEqual([
+      { type: 'text', text: 'Checking files' },
+      { type: 'tool_call', callId: 'first', toolName: 'view', arguments: { path: 'a.ts' } },
+      { type: 'tool_call', callId: 'last', toolName: 'view', arguments: { path: 'b.ts' } },
+    ]);
+  });
+
   it('rejects unsafe ids and is read-only', async () => {
     const { adapter, id } = fixture();
     expect(await adapter.existingSessionId('../session')).toBeUndefined();
