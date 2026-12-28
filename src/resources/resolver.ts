@@ -118,6 +118,14 @@ export interface ResourceTree<TShipped> {
  * `entryList` to its row where that parser lives (`hooks.yaml`: `src/resources/hooks.ts`).
  */
 export const RESOURCE_LAYOUTS = {
+  commands: {
+    dir: 'commands', marker: null,
+    fileName(file: string) {
+      if (/^readme\.md$/i.test(file) || isDraft(file) || !isSafeNamespaceSegment(file)) return null;
+
+      return /^([a-zA-Z0-9_-][a-zA-Z0-9._-]{0,63})\.md$/.exec(file)?.[1] ?? null;
+    },
+  },
   workflows: { dir: 'workflows', marker: FOLDER_MARKERS.workflows.marker, inherits: true, fileName: (file: string) => (file.endsWith('.yaml') ? file.slice(0, -'.yaml'.length) : null) },
   hooks: { dir: 'hooks', marker: FOLDER_MARKERS.hooks.marker, inherits: true, fileName: () => null, nameRule: { pattern: /^[a-z0-9-]+$/, description: 'a hook id uses only lower-case letters, digits and hyphens' } },
   mcp: { dir: 'mcp', marker: FOLDER_MARKERS.mcp.marker, fileName: () => null, nameRule: { pattern: /^[A-Za-z0-9_-]+$/, description: 'an MCP server name uses only letters, digits, - and _' } },

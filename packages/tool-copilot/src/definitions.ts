@@ -5,6 +5,7 @@ export const tools = {
   copilot: {
     home: { dir: '.copilot', moves: { by: [{ kind: 'env', name: 'COPILOT_HOME', evidence: 'verified' }] } },
     skillLoad: { calls: [{ name: 'skill', evidence: 'verified' }] },
+    commands: { project: '.github/prompts', suffix: '.prompt.md', evidence: 'docs' },
     skills: {
       user: [{ base: 'home', path: '.copilot/skills', evidence: 'verified' }],
       project: [{ base: 'project', path: '.github/skills', when: 'workspaceUnder', evidence: 'verified' }],

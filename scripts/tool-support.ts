@@ -2,6 +2,7 @@ import { KNOWN_AGENTS } from '../src/known-agents.js';
 import { type ToolId, type ShippedDescriptor } from '../src/tools.js';
 import { type CodebuddyConfigFile, type Evidence, type FirstExistingRead, type HomeMove, type HomeRead, type ProjectRead, type RunTime, type Support, type ToolFeatures } from '@teamai/tool-core/definition';
 import { isToolId, descriptorOf, INSTANCE_BASES } from '../src/tool-registry.js';
+import { homeRoot } from '../src/tool-home.js';
 import { DEFAULT_TOOL_PATHS } from '../src/types.js';
 import { deliveredHomeVariableOf } from '../src/launch-registry.js';
 
@@ -32,6 +33,8 @@ type PageText = {
   readonly userNote: string;
   readonly project: string;
   readonly projectNote: string;
+  readonly commands: string;
+  readonly commandsNote: string;
   readonly features: string;
   readonly featuresNote: string;
   readonly notes: string;
@@ -54,10 +57,12 @@ const TEXT = {
       '`—` teamai writes nothing there: the tool has no such channel, or teamai does not use it. `?` unknown: teamai writes nothing there. `written; reads ?`: teamai writes the configured path, and where the tool reads is unknown.',
       'A home moves with the variable after it. A path under `~/<home>` follows the move.',
     ],
-    user: '## User scope',
+    user: 'User scope',
     userNote: 'Rule and agent folder files: how the tool reads the files a user-scope rule or agent folder names in the data home: `none` with no prompt, `grant` once teamai adds that directory to the setting named, `copy`: it may ask, and pull warns once. In a project every tool reads them in the worktree.',
-    project: '## Project scope',
+    project: 'Project scope',
     projectNote: 'Paths are relative to the project root. `cwd only`: the tool reads it only from a session started at the root. Hooks are the ones self mode writes; `user hooks` means it keeps the user-scope ones.',
+    commands: '## Native slash commands',
+    commandsNote: 'For [`commands/review-diff.md`](sharing.md#slash-commands), `teamai pull` writes the files below and skips scopes marked `—`. [Kiro](https://kiro.dev/docs/cli/chat/manage-prompts/) supports `/review-diff` in CLI V3. [Copilot prompt files](https://code.visualstudio.com/docs/agent-customization/prompt-files) run only in VS Code’s Local harness. [Antigravity](https://antigravity.google/docs/migration/workflows-to-skills/) still reads legacy Markdown workflows but has deprecated them.',
     features: '## Run time and teamai\'s own AI',
     featuresNote: 'User scope, from #1221\'s matrix; a fix merged since is marked `t`, with a note. `✓` works. `◐` works by default, and a condition breaks it while doctor still reports it delivered. `✗` broken in the default setup. `+` the tool supports it and teamai does not build it. `—` the tool has no such feature. `?` unknown. The letter after the mark is the evidence, as above.',
     notes: 'Notes:',
@@ -81,10 +86,12 @@ const TEXT = {
       '`—` teamai 不写入：工具没有这个通道，或 teamai 不使用它。`?` 未知：teamai 不写入。`written; reads ?`：teamai 写入配置的路径，但工具从哪里读取未知。',
       '主目录会随其后列出的变量移动，`~/<主目录>` 下的路径也跟着移动。',
     ],
-    user: '## 用户范围',
+    user: '用户范围',
     userNote: '规则与 agent 文件夹的文件：工具如何读取用户范围的规则或 agent 文件夹在数据目录中引用的文件：`none` 无需确认，`grant` 在 teamai 把该目录加入所列设置后读取，`copy` 可能会先询问，pull 会提示一次。在项目中，所有工具都从工作树读取这些文件。',
-    project: '## 项目范围',
+    project: '项目范围',
     projectNote: '路径相对于项目根目录。`cwd only`：只有在根目录启动的会话才会读取。Hooks 一列是 self 模式写入的位置；`user hooks` 表示沿用用户范围的 hooks。',
+    commands: '## 原生斜杠命令',
+    commandsNote: '`teamai pull` 将 [`commands/review-diff.md`](sharing.md#斜杠命令) 同步到下表所示的位置。标有 `—` 的范围会跳过。[Kiro](https://kiro.dev/docs/cli/chat/manage-prompts/) 的 CLI V3 支持 `/review-diff`。[Copilot 提示词文件](https://code.visualstudio.com/docs/agent-customization/prompt-files) 仅适用于 VS Code 的 Local 模式。[Antigravity](https://antigravity.google/docs/migration/workflows-to-skills/) 仍能读取旧版 Markdown 工作流，但已将其标为弃用。',
     features: '## 运行时与 teamai 自身的 AI',
     featuresNote: '用户范围，取自 #1221 的矩阵；之后合入的修复标为 `t` 并附注。`✓` 可用。`◐` 默认可用，但某个条件会让它失效，而 doctor 仍报告已送达。`✗` 默认配置下不可用。`+` 工具支持，teamai 尚未实现。`—` 工具没有此功能。`?` 未知。标记后的字母是依据，含义同上。',
     notes: '注：',
@@ -214,6 +221,17 @@ function projectRow(tool: ToolId, d: ShippedDescriptor): string[] {
   ];
 }
 
+function commandRow(tool: ToolId, { commands }: ShippedDescriptor): string[] {
+  if (!commands) return [name(tool), '—', '—'];
+  const command = (dir: string) => `\`${dir}/review-diff${commands.suffix ?? '.md'}\` ${EVIDENCE[commands.evidence]}`;
+
+  return [
+    name(tool),
+    commands.user ? command(`~/${homeRoot(tool)}/${commands.user}`) : '—',
+    commands.project ? command(commands.project) : '—',
+  ];
+}
+
 function folderReach(d: ShippedDescriptor): string {
   const cell = d.folderReach ?? { reach: 'copy' };
 
@@ -251,17 +269,23 @@ export function renderToolSupportPage(lang: ToolSupportLang): string {
     ...text.intro.flatMap((line) => [line, '']),
     ...text.legend.flatMap((line) => [`- ${line}`]),
     '',
-    text.user,
+    `## ${text.user}`,
     '',
     text.userNote,
     '',
     ...table([c.tool, c.home, c.skills, c.rules, c.folderReach, c.blocks, c.agents, c.hooks, c.mcp, c.sessions], tools.map(([tool, d]) => userRow(tool, d))),
     '',
-    text.project,
+    `## ${text.project}`,
     '',
     text.projectNote,
     '',
     ...table([c.tool, c.skills, c.rules, c.blocks, c.agents, c.hooks, c.mcp], tools.map(([tool, d]) => projectRow(tool, d))),
+    '',
+    text.commands,
+    '',
+    text.commandsNote,
+    '',
+    ...table([c.tool, text.user, text.project], tools.map(([tool, d]) => commandRow(tool, d))),
     '',
     text.features,
     '',

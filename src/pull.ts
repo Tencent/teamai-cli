@@ -26,6 +26,7 @@ import {
   applyInstructionPlan, channelReadiness, holdsInstructionBlocks, hookLimitProblem, instructionHookChannelInstallable, instructionHookText,
   planInstructionFiles, registerOpencodeContext, resolveInstructionTargets, retiredFilesOfReached, type InstructionBlocks, type InstructionTarget,
 } from './instruction-targets.js';
+import { syncCommands } from './resources/commands.js';
 import { getHandler, EnvHandler } from './resources/index.js';
 import { removedAgentOrigin, reportHeldAgents, updateJoycodeAgentIndex, type RedeployedCopy } from './resources/agents.js';
 import { ruleOrigin, rulesReceivingTools } from './resources/rules.js';
@@ -2347,6 +2348,27 @@ async function pullForScope(
     }
   }
 
+  const deliverCommands = async (ledger: DeliveryLedger): Promise<number> => {
+    if (localConfig.repo.kind === 'http') return 0;
+    const { recorder } = policy;
+
+    try {
+      const namespaces = roleContext ? roleContext.activeNamespaces.prompts ?? [] : 'legacy';
+      const count = await syncCommands(installOf(freshConfig, localConfig), localConfig.repo.localPath, namespaces, { ...ledger, recorder }, !!options.dryRun);
+
+      if (count && !options.dryRun) log.success(`[${scopeLabel}] Updated ${count} slash command file(s)`);
+
+      return count;
+    } catch (error) {
+      recorder?.failed('commands');
+      log.warn(`[${scopeLabel}] Failed to sync slash commands: ${error instanceof Error ? error.message : String(error)}`);
+
+      if (result) { result.resourceSyncFailed = true; result.delivery = 'failed'; }
+
+      return 0;
+    }
+  };
+
   // Step 1b: Skip sync if the repo version hasn't changed since last pull
   let currentTargets: string[] | null = null;
   let currentPlaces: PlacesRecord | null = null;
@@ -2467,6 +2489,7 @@ async function pullForScope(
           // never moves again. Re-run the cleanup so the upgrade reaches it (#576).
           const tombstoned = await editDeliveryRecord(localConfig);
           await cleanupTombstonedResources(freshConfig, localConfig, scopeLabel, tombstoned.ledger);
+          await deliverCommands(tombstoned.ledger);
           await tombstoned.save();
 
           // Same reason: a CLI that moves a tool's user team rules into a file
@@ -2934,6 +2957,8 @@ async function pullForScope(
   let rootSkillUndelivered = false;
 
   if (await checkoutRemoved()) return;
+
+  totalSynced += await deliverCommands(ledger);
 
   // Step 3: Clean up tombstoned resources
   if (!options.dryRun) {

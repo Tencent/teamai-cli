@@ -459,6 +459,24 @@ describe('uninstall', () => {
     const localConfig = makeLocalConfig(homeDir, repoPath);
     mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig });
 
+    const commands = path.join(homeDir, '.claude', 'commands');
+    const delivered: Record<string, string> = {};
+    const { recordDelivered } = await import('../resources/delivered-copies.js');
+
+    for (const file of ['review.md', 'edited.md', 'tracked.md']) {
+      await fse.outputFile(path.join(commands, file), 'Team prompt.');
+      await recordDelivered(delivered, path.join(commands, file));
+    }
+
+    await fse.writeFile(path.join(commands, 'edited.md'), 'My changes.');
+    await fse.writeFile(path.join(commands, 'mine.md'), 'My command.');
+    execFileSync('git', ['init', '-q'], { cwd: commands });
+    execFileSync('git', ['add', 'tracked.md'], { cwd: commands });
+    await saveStateForScope({
+      ...await loadStateForScope(localConfig),
+      lastPullByWorkspace: { [await checkoutKey(homeDir)]: { rev: 'r1', targets: [], delivered } },
+    }, localConfig);
+
     commitTeamRepo(repoPath);
     await uninstall({ force: true });
 
@@ -479,6 +497,7 @@ describe('uninstall', () => {
     // Synced skill removed, user skill preserved
     expect(await fse.pathExists(path.join(homeDir, '.claude', 'skills', 'team-skill'))).toBe(false);
     expect(await fse.pathExists(path.join(homeDir, '.claude', 'skills', 'my-own-skill'))).toBe(true);
+    expect((await fse.readdir(commands)).sort()).toEqual(['.git', 'edited.md', 'mine.md', 'tracked.md']);
 
     // Synced rule removed, with the rules and agents directories it emptied; the tool's own root stays
     expect(await fse.pathExists(path.join(homeDir, '.claude', 'rules', 'team-rule.md'))).toBe(false);
@@ -2594,11 +2613,19 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
 
     const dataHome = path.join(homeDir, '.teamai', 'projects', 'business-repo-0123456789abcdef');
     const localConfig = makeLocalConfig(homeDir, repoPath, { scope: 'project', projectRoot, dataHome, enabledAgents: ['claude'] });
+    const root = await fse.realpath(linked);
+    const command = path.join(root, '.claude', 'commands', 'review.md');
+    await fse.outputFile(command, 'Review the patch.');
+    await saveStateForScope({
+      ...await loadStateForScope(localConfig),
+      lastPullByWorkspace: { [await checkoutKey(root)]: { rev: 'r1', targets: [], root, delivered: { [command]: (await fileHash(command))! } } },
+    }, localConfig);
     const defaults = TeamaiConfigSchema.parse({ team: 't', repo: 'owner/repo' }).toolPaths;
     mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig: makeTeamConfig({ toolPaths: { claude: defaults.claude } }) });
 
     await uninstall({ force: true });
 
+    expect(await fse.pathExists(command)).toBe(false);
     expect([
       await fse.readFile(path.join(folder(linked, 'api-style'), 'checklist.md'), 'utf8'),
       await fse.pathExists(folder(linked, 'testing')),
@@ -3611,30 +3638,39 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
       await fse.outputFile(rule, '---\nalwaysApply: true\n---\n\n# Team Rule\n');
       const agentFile = path.join(projectRoot, '.trae', 'agents', 'teamai-recall.md');
       await fse.outputFile(agentFile, '---\nname: teamai-recall\ndescription: Recall\n---\nRecall.\n');
+      const command = path.join(projectRoot, '.trae', 'commands', 'review.md');
+      await fse.outputFile(command, 'Review the patch.');
       // What a pull recorded delivering: proves the copies teamai's (#993),
       // so a removal run takes them instead of keeping them as the member's.
       const state = await loadStateForScope(localConfig);
       state.lastPullByWorkspace = {
-        [await checkoutKey(projectRoot)]: { rev: 'old', targets: [], delivered: { [path.join(skill, 'SKILL.md')]: (await fileHash(path.join(skill, 'SKILL.md')))! } },
+        [await checkoutKey(projectRoot)]: { rev: 'old', root: projectRoot, targets: [], gitExcludePaths: { commands: [command] }, delivered: {
+          [path.join(skill, 'SKILL.md')]: (await fileHash(path.join(skill, 'SKILL.md')))!,
+          [command]: (await fileHash(command))!,
+        } },
       };
       await saveStateForScope(state, localConfig);
-      return { skill, rule, agentFile, localConfig };
+      return { skill, rule, agentFile, command, localConfig };
     }
 
-    it.each(['trae', 'trae-cn'] as const)('uninstall --agent %s keeps the shared project agents the other still reads', async (agent) => {
-      const { agentFile } = await sharedFixture(agent);
+    it.each(['trae', 'trae-cn'] as const)('uninstall --agent %s keeps the shared project agents and commands the other still reads', async (agent) => {
+      const { agentFile, command, localConfig } = await sharedFixture(agent);
 
       await uninstall({ force: true, agent });
 
       expect(await fse.pathExists(agentFile)).toBe(true);
+      expect(await fse.pathExists(command)).toBe(true);
+      const state = await loadStateForScope(localConfig);
+      expect(state.lastPullByWorkspace?.[await checkoutKey(localConfig.projectRoot!)]?.gitExcludePaths?.commands).toEqual([command]);
     });
 
-    it('a full uninstall removes the shared project agents', async () => {
-      const { agentFile } = await sharedFixture(undefined);
+    it('a full uninstall removes the shared project agents and commands', async () => {
+      const { agentFile, command } = await sharedFixture(undefined);
 
       await uninstall({ force: true });
 
       expect(await fse.pathExists(agentFile)).toBe(false);
+      expect(await fse.pathExists(path.dirname(command))).toBe(false);
     });
 
     it.each(['trae', 'trae-cn'] as const)('uninstall --agent %s keeps the shared skills the other still reads', async (agent) => {

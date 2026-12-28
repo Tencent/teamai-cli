@@ -76,6 +76,40 @@ teamai 为每个工具把每类 Agent 资源写到哪里，以及工具读取哪
 | Antigravity | `.agents/skills` v | `.agents/rules` v | `.agents/rules` v | `.agents/agents` v | user hooks | `.agents/plugins/teamai/mcp_config.json` v |
 | Grok | `.grok/skills` d<br>`.agents/skills` d | `.grok/rules` d | `.grok/rules` d | `.grok/agents` d | `.grok/hooks/teamai.json` d | `.grok/config.toml` d |
 
+## 原生斜杠命令
+
+`teamai pull` 将 [`commands/review-diff.md`](sharing.md#斜杠命令) 同步到下表所示的位置。标有 `—` 的范围会跳过。[Kiro](https://kiro.dev/docs/cli/chat/manage-prompts/) 的 CLI V3 支持 `/review-diff`。[Copilot 提示词文件](https://code.visualstudio.com/docs/agent-customization/prompt-files) 仅适用于 VS Code 的 Local 模式。[Antigravity](https://antigravity.google/docs/migration/workflows-to-skills/) 仍能读取旧版 Markdown 工作流，但已将其标为弃用。
+
+| 工具 | 用户范围 | 项目范围 |
+| --- | --- | --- |
+| Claude Code | `~/.claude/commands/review-diff.md` d | `.claude/commands/review-diff.md` d |
+| Codex CLI | — | — |
+| Codex CLI Internal | — | — |
+| Claude Code Internal | — | — |
+| TClaude | — | — |
+| TCodex | — | — |
+| Cursor | `~/.cursor/commands/review-diff.md` d | `.cursor/commands/review-diff.md` d |
+| Copilot | — | `.github/prompts/review-diff.prompt.md` d |
+| JoyCode | — | — |
+| Qoder | `~/.qoder/commands/review-diff.md` d | `.qoder/commands/review-diff.md` d |
+| Qoder CN | `~/.qoder-cn/commands/review-diff.md` d | `.qoder/commands/review-diff.md` d |
+| Kiro | `~/.kiro/prompts/review-diff.md` d | `.kiro/prompts/review-diff.md` d |
+| Trae | — | `.trae/commands/review-diff.md` d |
+| Trae CN | `~/.trae-cn/commands/review-diff.md` d | `.trae/commands/review-diff.md` d |
+| ZCode | `~/.zcode/commands/review-diff.md` d | `.zcode/commands/review-diff.md` d |
+| Oh My Pi | `~/.omp/agent/commands/review-diff.md` d | `.omp/commands/review-diff.md` d |
+| Pi Coding Agent | `~/.pi/agent/prompts/review-diff.md` d | `.pi/prompts/review-diff.md` d |
+| CodeBuddy | `~/.codebuddy/commands/review-diff.md` d | `.codebuddy/commands/review-diff.md` d |
+| OpenClaw | — | — |
+| Hermes | — | — |
+| DeepSeek Harness | — | — |
+| WorkBuddy | — | `.codebuddy/commands/review-diff.md` d |
+| WorkBuddy Pro | — | — |
+| OpenCode | `~/.config/opencode/commands/review-diff.md` d | `.opencode/commands/review-diff.md` d |
+| Muse Code | — | — |
+| Antigravity | `~/.gemini/config/global_workflows/review-diff.md` d | `.agents/workflows/review-diff.md` d |
+| Grok | `~/.grok/commands/review-diff.md` d | `.grok/commands/review-diff.md` d |
+
 ## 运行时与 teamai 自身的 AI
 
 用户范围，取自 #1221 的矩阵；之后合入的修复标为 `t` 并附注。`✓` 可用。`◐` 默认可用，但某个条件会让它失效，而 doctor 仍报告已送达。`✗` 默认配置下不可用。`+` 工具支持，teamai 尚未实现。`—` 工具没有此功能。`?` 未知。标记后的字母是依据，含义同上。

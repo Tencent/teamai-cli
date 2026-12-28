@@ -106,7 +106,7 @@ sharing:
 .teamai/mcp/mcp.yaml
 ```
 
-`teamai push` sends every distributed resource type — skills, rules, agents, docs, env, hooks, mcp, models, claudemd, learnings, wiki, workflows, prompts, scorers, and benchmarks — with `--project` and `--role` namespace placement.
+`teamai push` sends skills, rules, agents, docs, env, hooks, mcp, models, claudemd, learnings, wiki, workflows, prompts, scorers, and benchmarks with `--project` and `--role` namespace placement. For [slash commands](sharing.md#slash-commands), specify the source file and team path with `--file` and `--path`.
 
 ### Shared instructions: `claudemd/` or `agentsmd/`
 

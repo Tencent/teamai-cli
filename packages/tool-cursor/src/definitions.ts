@@ -6,6 +6,7 @@ export const tools = {
   cursor: {
     home: { dir: '.cursor' },
     skillLoad: { calls: [] },
+    commands: { user: 'commands', project: '.cursor/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     rules: {
       user: { channel: 'dir', format: 'cursor-mdc', reads: [{ base: 'home', path: '.cursor/rules', when: 'workspaceUnderHome', evidence: 'verified' }] },

@@ -153,6 +153,10 @@ teamai init https://github.com/your-org/your-repo --scope user
 
 <sup>✓³</sup> ให้คะแนนเฉพาะ workflow ที่รันด้วย skill driver
 
+เขียนพรอมต์ใน `commands/review-diff.md` ของรีโปทีม แล้วรัน `teamai pull` เพื่อใช้ `/review-diff` ใน[เครื่องมือที่รองรับคำสั่งสแลชโดยตรง](docs/guide/tool-support.md#native-slash-commands) TeamAI จะข้ามเครื่องมือที่ไม่รองรับ เช่น Codex และจะไม่แปลงคำสั่งเป็น skill โดยอัตโนมัติ
+
+ขณะนี้ TeamAI รองรับคำสั่งที่กำหนดในไฟล์ Markdown ไฟล์เดียวเท่านั้น หากคำสั่งต้องใช้ไฟล์อื่นด้วย เช่น สคริปต์หรือเทมเพลต แนะนำให้แปลงคำสั่งเป็น [skill](docs/guide/sharing.md#skills) ด้วยตนเอง
+
 ## เรียนรู้เพิ่มเติม
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill

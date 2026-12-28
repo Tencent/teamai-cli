@@ -153,6 +153,10 @@ Git을 기반으로 세 층의 역량을 구축합니다:
 
 <sup>✓³</sup> skill driver로 실행한 워크플로만 평가합니다.
 
+팀 저장소의 `commands/review-diff.md`에 프롬프트를 작성하고 `teamai pull`을 실행하면 [슬래시 명령을 기본 지원하는 도구](docs/guide/tool-support.md#native-slash-commands)에서 `/review-diff`를 사용할 수 있습니다. TeamAI는 Codex처럼 지원하지 않는 도구를 건너뛰며 명령을 skill로 자동 변환하지 않습니다.
+
+현재는 명령 하나를 Markdown 파일 하나로 정의해야 합니다. 스크립트나 템플릿 등 추가 파일이 필요하면 직접 [skill](docs/guide/sharing.md#skills)로 전환하는 것을 권장합니다.
+
 ## 자세히 알아보기
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill

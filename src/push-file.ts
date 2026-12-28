@@ -23,6 +23,8 @@ import { BENCHMARK_NAME } from './benchmark/terms.js';
 import { autoDetectInit } from './config.js';
 import { providerForRemote } from './providers/registry.js';
 import { createPrWithFallback } from './push.js';
+import { isSafeNamespaceSegment } from './manifest-schema.js';
+import { RESOURCE_LAYOUTS } from './resources/resolver.js';
 import { isPlaceableType } from './push-namespaces.js';
 import { assertNotReadOnly } from './read-only.js';
 import { getDataHome, SYNC_LOCK_FILENAME, type GlobalOptions } from './types.js';
@@ -73,6 +75,14 @@ function destinationOf(teamPath: string): Destination | { refusal: string } {
   }
 
   const [root] = segments;
+
+  if (root === RESOURCE_LAYOUTS.commands.dir) {
+    const [, namespace] = segments;
+    const valid = segments.length === 2 || (segments.length === 3 && !namespace.startsWith('.') && isSafeNamespaceSegment(namespace));
+
+    return valid && RESOURCE_LAYOUTS.commands.fileName(segments.at(-1)!) ? { teamPath }
+      : { refusal: 'Use commands/<name>.md or commands/<namespace>/<name>.md.' };
+  }
 
   if (root === undefined || !isPlaceableType(root) || segments.length < 2) {
     return { refusal: `${teamPath} is not under a team resource directory. Give a path under skills/, rules/, scorers/, benchmarks/ or another directory teamai pulls.` };

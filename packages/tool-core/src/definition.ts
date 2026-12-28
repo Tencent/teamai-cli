@@ -423,6 +423,8 @@ export type ToolDescriptor<TIds extends DescriptorIds = DescriptorIds> = {
   readonly home: Home;
   readonly skillLoad: SkillLoad;
   readonly skills: SkillReads;
+  /** Native slash command directories relative to the tool home and the project root. Files default to `.md`. */
+  readonly commands?: { readonly user?: string; readonly project?: string; readonly suffix?: '.prompt.md'; readonly evidence: Evidence };
   readonly installedBy?: InstallGate;
   /** HTTP delivery adds models to this tool's own model settings; it reads them like any member entry. */
   readonly receivesDeliveredModels?: true;

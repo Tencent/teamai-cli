@@ -5,6 +5,7 @@ export const tools = {
   qoder: {
     home: { dir: '.qoder', moves: { by: [{ kind: 'qoder-home', evidence: 'source' }] } },
     skillLoad: { calls: [{ name: 'Skill', evidence: 'source' }], promptForm: ['/name', 'markdown-mention'] },
+    commands: { user: 'commands', project: '.qoder/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     installedBy: 'home-edition',
     rules: {
@@ -50,6 +51,7 @@ export const tools = {
   'qoder-cn': {
     home: { dir: '.qoder-cn', moves: { by: [{ kind: 'qoder-cn-home', evidence: 'source' }] } },
     skillLoad: { calls: [{ name: 'Skill', evidence: 'source' }], promptForm: ['/name', 'markdown-mention'] },
+    commands: { user: 'commands', project: '.qoder/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     installedBy: 'home-edition',
     rules: {

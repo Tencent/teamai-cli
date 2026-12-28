@@ -153,6 +153,10 @@ Three layers of capability, built on Git:
 
 <sup>✓³</sup> Only workflows run with the skill driver are scored.
 
+Write a prompt in `commands/review-diff.md` in the team repo. After `teamai pull`, type `/review-diff` in a [tool with native slash commands](docs/guide/tool-support.md#native-slash-commands). TeamAI skips unsupported tools such as Codex and does not automatically convert commands to skills.
+
+TeamAI currently supports one Markdown file per command. If a command needs scripts, templates or other files, convert it to a [skill](docs/guide/sharing.md#skills) manually.
+
 ## Learn More
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill

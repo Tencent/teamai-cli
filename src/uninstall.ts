@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readdir, realpath, rename, rmdir } from 'node:fs/promises';
+import { lstat, readdir, realpath, rename, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { autoDetectInit, loadLocalConfig, loadStateForScope, readConfigFrom, resolveMemberToolRoots, saveLocalConfig, saveLocalConfigForScope, saveStateForScope, UnreadableProjectConfigError, detectProjectConfig } from './config.js';
@@ -69,6 +69,7 @@ import {
 import { BUILTIN_RULE_NAMES, TEAMAI_CONTEXT_RULE_NAME } from './builtin-rules.js';
 import { isLegacyCursorRuleFile, keptLegacyCopiesWarning, ruleStemFromFilename, usesMdcRules, type InstructionBlock, type LegacyRuleDir } from './resources/rule-format.js';
 import { agentStemFromFilename } from './resources/agent-format.js';
+import { commandCopies } from './resources/commands.js';
 import { resolveDocsDestination } from './resources/docs.js';
 import { DeliveredFolders } from './resources/delivered-folders.js';
 import { RuleFolders } from './resources/rule-folders.js';
@@ -80,7 +81,7 @@ import { BUILTIN_AGENT_NAMES } from './builtin-agents.js';
 import { teamaiBin } from './default-drivers.js';
 import { BUILTIN_SKILL_NAMES, LEGACY_BUILTIN_SKILL_NAMES, isCliOwnedSkillName } from './cli-skill-names.js';
 import { ownedSkillFiles, prunedWhole, removeOwnedFiles, skillsGuardBase } from './skill-owned-files.js';
-import { cleanupOf, hookAdapterDirIn, hookSettingsFile, installOf, isInstalledFor, locate, openclawWorkspaceDir, ownOf, SHARED_AGENT_SKILLS_PATH, toolPathUnder, workspaceHooksOf, writesOf, type Location } from './locate.js';
+import { cleanupOf, commandLocation, hookAdapterDirIn, hookSettingsFile, installOf, isInstalledFor, locate, openclawWorkspaceDir, ownOf, SHARED_AGENT_SKILLS_PATH, toolPathUnder, workspaceHooksOf, writesOf, type Location } from './locate.js';
 import { recordedHomes, realHost, reloadToolHomesHistory, toolHome, toolHomeOf, toolHomesAcrossProfiles } from './tool-home.js';
 import { baseDescriptorOf, channelsOf, folderReachOf, toolInstancesFor, hookSyntaxOf, toolOf } from './tool-registry.js';
 import { leftInstanceHookFiles } from './tool-instances.js';
@@ -192,6 +193,7 @@ interface RemovalPlan {
   opencodeOwnedGlobs: OpencodeRuleGlobEntries[];
   /** Built-in agent .md files deployed by the CLI (e.g. teamai-recall). */
   agentFiles: string[];
+  commandFiles: string[];
   /** JoyCode indexes that must drop entries for agent files this plan deletes. */
   joycodeAgentIndexes: string[];
   /** teamai-managed MCP servers from managed-mcp.json (`tool/server` or `tool:project/server`). */
@@ -333,6 +335,7 @@ interface ToolResources {
   keptRuleFiles: { files: string[]; entry: LegacyRuleDir }[];
   opencodeOwnedGlobs: OpencodeRuleGlobEntries[];
   agentFiles: string[];
+  commandFiles: string[];
   /** JoyCode agent indexes beside directories that have TeamAI-owned agent files to remove. */
   joycodeAgentIndexes: string[];
 }
@@ -362,7 +365,8 @@ function hasToolResources(r: ToolResources): boolean {
     r.skillDirs.length > 0 ||
     r.ruleFiles.length > 0 ||
     r.opencodeOwnedGlobs.length > 0 ||
-    r.agentFiles.length > 0
+    r.agentFiles.length > 0 ||
+    r.commandFiles.length > 0
   );
 }
 
@@ -563,7 +567,7 @@ async function discoverToolResources(
 ): Promise<ToolResources> {
   const res: ToolResources = {
     hookFiles: [], openclawHookDirs: [], opencodePluginDirs: [], ompHookFiles: [], kiroHookFile: null, agyHookFile: null, piHookFiles: [], dshHookFile: null, bridgedTeamHookFiles: [],
-    claudeMdFiles: [], retiredInstructionFiles: [], opencodeInstructions: [], keptGlobal: [], skillDirs: [], keptSkillDirs: [], keptFiles: [], ruleFiles: [], keptRuleFiles: [], opencodeOwnedGlobs: [], agentFiles: [], joycodeAgentIndexes: [],
+    claudeMdFiles: [], retiredInstructionFiles: [], opencodeInstructions: [], keptGlobal: [], skillDirs: [], keptSkillDirs: [], keptFiles: [], ruleFiles: [], keptRuleFiles: [], opencodeOwnedGlobs: [], agentFiles: [], commandFiles: [], joycodeAgentIndexes: [],
   };
 
   // (a) Hooks — settings.json / hooks.json
@@ -1218,7 +1222,8 @@ async function buildRemovalPlan(
   // history. A copy the local agent's manifest records for the tool is judged
   // file by file against its cached source (#915): a file the member added or
   // edited stays.
-  const previous = await deliveredHashes(localConfig);
+  const state = await loadStateForScope(localConfig);
+  const previous = await deliveredHashes(localConfig, state);
   const { localAgentCopyFiles } = await import('./local-agent.js');
 
   const agentsCopy = async (kind: 'skill' | 'rule', names: Set<string>, name: string, tool: string, dest: string) =>
@@ -1462,6 +1467,7 @@ async function buildRemovalPlan(
     }
 
     res.agentFiles.splice(0, res.agentFiles.length, ...ownedAgents);
+    res.commandFiles = await commandCopies(tool, install, previous, res.keptFiles);
 
     if (ownedAgents.length === 0) res.joycodeAgentIndexes.splice(0);
   }
@@ -1610,7 +1616,7 @@ async function buildRemovalPlan(
 
   // The rules directories each checkout's pulls made: one the member made stays even once it is empty (#2447). A record
   // from an older CLI does not say, and leaves each to go once empty, as before.
-  const checkoutRecords = Object.values((await loadStateForScope(localConfig)).lastPullByWorkspace ?? {});
+  const checkoutRecords = Object.values(state.lastPullByWorkspace ?? {});
   const madeRuleDirs = checkoutRecords.flatMap((record) => record.createdRuleDirs ?? []);
   const pullMade = (dir: string): boolean => madeRuleDirs.some((made) => isWithin(dir, made));
   const tracksMadeDirs = !isSelfMode(localConfig) && checkoutRecords.some((record) => record.createdRuleDirs !== undefined);
@@ -1650,6 +1656,7 @@ async function buildRemovalPlan(
     instanceFolders: instanceFoldersOf(toolsToMerge, toolPaths, baseDir),
     opencodeOwnedGlobs: [],
     agentFiles: [],
+    commandFiles: [],
     joycodeAgentIndexes: [],
     mcpServers: [],
     shellProfiles: [],
@@ -1729,6 +1736,7 @@ async function buildRemovalPlan(
   const retainedSkillDirs = new Set<string>();
   // So do the agent files in it, as Trae and Trae CN share `.trae/agents`.
   const retainedAgentFiles = new Set<string>();
+  const retainedCommandFiles = new Set<string>();
 
   for (const [tool, resources] of perTool) {
     if (toolsToMerge.includes(tool) || !activeTools.has(tool)) continue;
@@ -1736,6 +1744,8 @@ async function buildRemovalPlan(
     for (const entry of resources.skillDirs) retainedSkillDirs.add(entry.dir);
 
     for (const file of resources.agentFiles) retainedAgentFiles.add(file);
+
+    for (const file of resources.commandFiles) retainedCommandFiles.add(file);
   }
 
   // A hook file another enabled, installed tool writes too: Qoder CN's project file is Qoder's, and an instance on Claude's command writes a project's `.claude/settings.json`.
@@ -1829,6 +1839,11 @@ async function buildRemovalPlan(
     for (const file of res.agentFiles) {
       if (retainedAgentFiles.has(file)) retainedSharedEntries++;
       else if (!plan.agentFiles.includes(file)) plan.agentFiles.push(file);
+    }
+
+    for (const file of res.commandFiles) {
+      if (retainedCommandFiles.has(file)) retainedSharedEntries++;
+      else if (!plan.commandFiles.includes(file)) plan.commandFiles.push(file);
     }
   }
 
@@ -1950,6 +1965,18 @@ async function buildRemovalPlan(
       for (const cfg of await projectWorktreeConfigs(localConfig)) {
         if (cfg.projectRoot) dirs.push(cfg.projectRoot);
 
+        // Removing the partition also takes the only ownership record for each sibling's commands.
+        if (sharedPartition && siblingCheckouts && cfg.projectRoot !== localConfig.projectRoot) {
+          const hashes = await deliveredHashes(cfg, state);
+          const sibling = installOf(teamConfig, cfg);
+
+          for (const tool of toolsToMerge) {
+            const copies = await commandCopies(tool, sibling, hashes, plan.keptFiles);
+
+            for (const file of copies) if (!plan.commandFiles.includes(file)) plan.commandFiles.push(file);
+          }
+        }
+
         const files = [
           ...await mcpCleanupFiles(teamConfig, cfg),
           // A file a pull wrote under a toolPaths mapping since changed.
@@ -2060,6 +2087,7 @@ function isPlanEmpty(plan: RemovalPlan): boolean {
     plan.ruleFiles.length === 0 &&
     plan.opencodeOwnedGlobs.length === 0 &&
     plan.agentFiles.length === 0 &&
+    plan.commandFiles.length === 0 &&
     plan.mcpServers.length === 0 &&
     plan.shellProfiles.length === 0 &&
     plan.docsDir === null &&
@@ -2210,12 +2238,11 @@ function printSummary(plan: RemovalPlan, agentFilter?: string): void {
     console.log('');
   }
 
-  if (plan.agentFiles.length > 0) {
-    console.log(`   Agents (${plan.agentFiles.length} files):`);
+  for (const [label, files] of [['Agents', plan.agentFiles], ['Commands', plan.commandFiles]] as const) {
+    if (files.length === 0) continue;
+    console.log(`   ${label} (${files.length} files):`);
 
-    for (const agentFile of plan.agentFiles) {
-      console.log(`     ${agentFile}`);
-    }
+    for (const file of files) console.log(`     ${file}`);
 
     console.log('');
   }
@@ -2351,13 +2378,14 @@ async function keepTrackedCopies(plan: RemovalPlan): Promise<void> {
   const skillDirs: SkillDirEntry[] = [];
 
   for (const entry of plan.skillDirs) if (await untracked(entry.dir)) skillDirs.push(entry);
-  const ruleFiles: string[] = [];
+  plan.skillDirs = skillDirs;
 
-  for (const file of plan.ruleFiles) if (await untracked(file)) ruleFiles.push(file);
-  const agentFiles: string[] = [];
+  for (const key of ['ruleFiles', 'agentFiles', 'commandFiles'] as const) {
+    const files: string[] = [];
 
-  for (const file of plan.agentFiles) if (await untracked(file)) agentFiles.push(file);
-  Object.assign(plan, { skillDirs, ruleFiles, agentFiles });
+    for (const file of plan[key]) if (await untracked(file)) files.push(file);
+    plan[key] = files;
+  }
 }
 
 /** A file uninstall leaves, or an entry an MCP file still holds: its text may name a delivered folder (#1787). */
@@ -2831,12 +2859,22 @@ async function forgetUninstalledToolPaths(
     return fields.filter((p): p is string => p !== undefined && p !== '');
   };
 
-  const codexShared = (id: string): string[] => readsCodexSharedSkills(id) ? [SHARED_AGENT_SKILLS_PATH] : [];
+  const install = installOf(teamConfig, localConfig);
+
+  const sharedPaths = (id: string): string[] => {
+    const shared = readsCodexSharedSkills(id) ? [SHARED_AGENT_SKILLS_PATH] : [];
+    const location = commandLocation(id, install);
+
+    if (location) shared.push(path.relative(scopeRoot, location.dir));
+
+    return shared;
+  };
+
   // The tool's roots (`.claude`, `.github`), less what another tool in use reads there (WorkBuddy's `.codebuddy/rules`).
-  const roots = [...new Set([...pathsOf(tool).map((one) => toolGateRoot(tool, one, localConfig.toolRoots)), ...codexShared(tool)])];
+  const roots = [...new Set([...pathsOf(tool).map((one) => toolGateRoot(tool, one, localConfig.toolRoots)), ...sharedPaths(tool)])];
 
   const others = Object.keys(toolPaths).flatMap((id) =>
-    id === tool || isAgentExcluded(localConfig, id) ? [] : [...pathsOf(id), ...codexShared(id)]);
+    id === tool || isAgentExcluded(localConfig, id) ? [] : [...pathsOf(id), ...sharedPaths(id)]);
 
   const state = await loadStateForScope(localConfig);
   const records = state.lastPullByWorkspace ?? {};
@@ -3303,6 +3341,20 @@ async function executeRemoval(
     log.success(`Removed ${plan.agentFiles.length} agent files`);
   }
 
+  let commandsRemoved = 0;
+
+  for (const file of plan.commandFiles) {
+    try {
+      await rm(file, { force: true });
+      commandsRemoved++;
+    } catch (e) {
+      filesLeft.push(file);
+      log.warn(`Failed to remove command ${file}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  if (commandsRemoved > 0) log.success(`Removed ${commandsRemoved} command files`);
+
   // (d3) The directories those were in, once nothing is left in them.
   for (const dir of emptiedDirs(plan)) await removeIfEmpty(dir);
 
@@ -3648,7 +3700,12 @@ function instanceFoldersOf(tools: readonly string[], toolPaths: ReturnType<typeo
  * folder up to the tool's rules directory; never a directory outside one, so a tool's own root stays.
  */
 function emptiedDirs(plan: RemovalPlan): string[] {
-  const dirs = new Set([...plan.skillDirs.map(({ dir }) => path.dirname(dir)), ...plan.agentFiles.map((file) => path.dirname(file)), ...plan.seededDirs, ...plan.instanceFolders]);
+  const dirs = new Set([
+    ...plan.skillDirs.map(({ dir }) => path.dirname(dir)),
+    ...[...plan.agentFiles, ...plan.commandFiles].map((file) => path.dirname(file)),
+    ...plan.seededDirs, ...plan.instanceFolders,
+  ]);
+
   const ownedRuleFiles = plan.claudeMdFiles.flatMap(({ path: file, owned }) => (owned ? [file] : []));
 
   for (const file of [...plan.ruleFiles, ...ownedRuleFiles]) {
@@ -4155,7 +4212,7 @@ async function removeConfirmed(
     }
 
     log.success(plan.sharedRetentionOnly
-      ? `Excluded ${agentKey} from this project; its shared skills and rules stay with the tool still reading them.`
+      ? `Excluded ${agentKey} from this project; its shared resources stay with the tool still reading them.`
       : `Excluded ${agentKey} from this project; its global delivery channel is kept for other teamai installs on this machine. If none uses it, run \`teamai hooks remove\` to remove it.`);
 
     return;
