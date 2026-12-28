@@ -66,14 +66,20 @@ function readDocument(file: string) {
       for (let suffix = 1; headings.has(id); suffix += 1) id = `${base}-${suffix}`;
       headings.add(id);
     } else if (node.type === 'html') {
-      const html = node.value.replace(/<!--[\s\S]*?-->/g, '');
+      const html = node.value.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ' '));
 
-      for (const tag of html.matchAll(/<a\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+      for (const tag of html.matchAll(/<a(?=\s)(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
         for (const match of tag[0].matchAll(/\s+([^\s"'=<>`]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-          if (!/^(?:id|name)$/i.test(match[1] ?? '')) continue;
-          const id = match[2] ?? match[3] ?? match[4];
+          const attribute = match[1]?.toLowerCase();
+          const value = match[2] ?? match[3] ?? match[4];
 
-          if (id) explicitAnchors.add(decodeEntities(id));
+          if (!value) continue;
+
+          if (attribute === 'id' || attribute === 'name') explicitAnchors.add(decodeEntities(value));
+          else if (attribute === 'href' && node.position) {
+            const line = node.position.start.line + html.slice(0, tag.index).split('\n').length - 1;
+            links.push({ line, url: decodeEntities(value) });
+          }
         }
       }
     } else if (node.type === 'definition') {

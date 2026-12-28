@@ -124,6 +124,7 @@ it('check validates GitHub-style heading and explicit Markdown anchors in every 
   const mixed = path.join(root, 'docs/Guide.Md');
   fs.writeFileSync(mixed, '# Setup\n');
   fs.appendFileSync(skill, '\n[Setup](../../docs/Guide.Md#setup)\n[Root](/docs/Guide.Md#setup)\n');
+  fs.appendFileSync(skill, '\n<a href="../../docs/anchor-target.md#explicit&#45;id">Valid</a>\n<a href="https://example.org/guide.md#external">External</a>\n');
   expect(run(root, '--only=anchors')).toMatchObject({ status: 0 });
 
   fs.appendFileSync(path.join(root, 'README.md'), '\n[missing](docs/anchor-target.md#missing-readme-anchor)\n');
@@ -135,9 +136,12 @@ it('check validates GitHub-style heading and explicit Markdown anchors in every 
   fs.appendFileSync(mixed, '\n[Missing](anchor-target.md#missing-from-guide)\n');
   fs.appendFileSync(mixed, '\n[Moved page](old-guide.md#setup)\n');
   fs.appendFileSync(skill, '\n[Missing](../../docs/Guide.Md#missing-in-guide)\n');
+  fs.appendFileSync(mixed, '<p>\n<!-- ignored\n<a href="#hidden">Hidden</a> -->\n<a href="anchor-target.md#missing-html">Missing</a>\n</p>\n');
   const checked = run(root, '--only=anchors');
   expect(checked.status).toBe(1);
   expect(checked.output).toContain('links anchor-target.md#missing-from-guide, which has no heading for it.');
+  expect(checked.output).toContain('docs/Guide.Md:9 links anchor-target.md#missing-html, which has no heading for it.');
+  expect(checked.output).not.toContain('links #hidden,');
   expect(checked.output).toMatch(/docs\/Guide\.Md:\d+ links old-guide\.md#setup, which has no target page\./u);
   expect(checked.output).toContain('links ../../docs/Guide.Md#missing-in-guide, which has no heading for it.');
   expect(checked.output).toContain('links ../../docs/anchor-target.md?view=default#missing-with-query, which has no heading for it.');
