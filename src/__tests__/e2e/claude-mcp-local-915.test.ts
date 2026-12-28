@@ -249,16 +249,22 @@ describe.skipIf(process.platform === 'win32')('Claude gets the team\'s project M
     expect(read(path.join(m.home, '.claude.json'))).toBe(before);
 
     // The servers are teamai's in every checkout, whichever pulled them in: old-api, which only the
-    // main checkout's pull wrote, goes with a pull in the worktree once the team removes it, even
-    // edited by hand, which no team version matches.
+    // main checkout's pull wrote, is edited by hand, so no team version matches it and the history
+    // check cannot claim it. Once the team removes it, only a worktree pull that reads the main
+    // checkout's record names it Kept; it stays as the member's and its record goes (#2595).
     m.teamCommit({ 'mcp/mcp.yaml': servers(SECRET_API, PLAIN_API, OLD_API) });
     m.teamai(['pull'], main);
     const data = m.claudeJson();
-    data.projects![main].mcpServers!['old-api'] = { type: 'http', url: 'https://edited.example.com/mcp' };
+    const edited = { type: 'http', url: 'https://edited.example.com/mcp' };
+    data.projects![main].mcpServers!['old-api'] = edited;
     write(path.join(m.home, '.claude.json'), json(data));
     m.teamCommit({ 'mcp/mcp.yaml': servers(SECRET_API, PLAIN_API) });
-    m.teamai(['pull'], wt);
-    expect(Object.keys(m.local(main) ?? {}).sort()).toEqual(['plain-api', 'secret-api']);
+    const out = m.teamai(['pull'], wt);
+    expect(Object.keys(m.local(main) ?? {}).sort()).toEqual(['old-api', 'plain-api', 'secret-api']);
+    expect(m.local(main)?.['old-api']).toEqual(edited);
+    expect(out).toContain('Kept MCP server old-api in');
+    expect(out).toContain('you changed it since teamai wrote it');
+    expect(m.teamai(['pull'], main)).not.toContain('Kept MCP server old-api');
   }, 120_000);
 
   it('leaves the team\'s tracked .mcp.json as it is', () => {

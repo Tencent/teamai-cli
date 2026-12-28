@@ -20,10 +20,14 @@ vi.mock('node:child_process', () => ({
   execSync: vi.fn(),
 }));
 
+// cnb not installed: cnbExec answers status 127, so the CLI fallback auth path
+// says "not authenticated" deterministically on every platform.
+vi.mock('@teamai/shared/cli-path', () => ({ resolveCliPath: vi.fn(() => null) }));
+
 import { spawnSync } from 'node:child_process';
 import { detectProvider, getProvider } from '../providers/registry.js';
 import { CNBProvider } from '../providers/cnb/index.js';
-import { cnbParseRepoInput, cnbRepoClone, CNB_HOST, assertCnbApiOk } from '../providers/cnb/cnb-cli.js';
+import { cnbParseRepoInput, cnbRepoClone, cnbIsAuthenticated, getCnbToken, CNB_HOST, assertCnbApiOk } from '../providers/cnb/cnb-cli.js';
 
 const mockedSpawnSync = spawnSync as Mock;
 
@@ -67,6 +71,28 @@ describe('cnbParseRepoInput', () => {
 
   it('rejects input without an owner', () => {
     expect(() => cnbParseRepoInput('harness')).toThrow(/Invalid CNB repo/);
+  });
+
+  it('refuses a URL naming another host instead of silently retargeting it to cnb.cool', () => {
+    // `init --provider cnb <foreign URL>` used to drop the host and clone
+    // cnb.cool/octocat/hello-world — a different real repo — without a word.
+    expect(() => cnbParseRepoInput('https://github.com/octocat/hello-world')).toThrow(
+      /Refusing to parse a repo URL on "github.com" as CNB/,
+    );
+    expect(() => cnbParseRepoInput('git@gitlab.com:acme/repo.git')).toThrow(/Refusing to parse/);
+    expect(() => cnbParseRepoInput('ssh://git@git.woa.com/acme/repo.git')).toThrow(/Refusing to parse/);
+  });
+
+  it('parses an ssh:// URL of its own host without garbage segments', () => {
+    const r = cnbParseRepoInput('ssh://git@cnb.cool/acme/backend/harness.git');
+    expect(r.owner).toBe('acme/backend');
+    expect(r.repo).toBe('harness');
+  });
+
+  it('parses an scp-style URL with a non-git username of its own host', () => {
+    const r = cnbParseRepoInput('dev@cnb.cool:acme/harness.git');
+    expect(r.owner).toBe('acme');
+    expect(r.repo).toBe('harness');
   });
 });
 
@@ -156,5 +182,102 @@ describe('cnbRepoClone credential persistence', () => {
     mockedSpawnSync.mockReturnValue({ status: 128, stdout: '', stderr: 'Repository not found' });
     const { CnbRepoNotFoundError } = await import('../providers/cnb/cnb-cli.js');
     expect(() => cnbRepoClone('acme/missing', '/tmp/clone')).toThrow(CnbRepoNotFoundError);
+  });
+
+  it('trims a CRLF-carried token before embedding it in the clone URL', () => {
+    // A token file checked out with CRLF (or `$(cat token)` against one) leaves
+    // a trailing \r; git rejects the control character in the URL before any
+    // auth runs, so the clone fails even though the token itself is valid.
+    process.env.CNB_TOKEN = 'tok123\r';
+    mockedSpawnSync.mockReturnValue({ status: 0, stdout: '', stderr: '' });
+
+    cnbRepoClone('acme/harness', '/tmp/clone');
+
+    const cloneCall = mockedSpawnSync.mock.calls[0];
+    expect(cloneCall[1]).toContain(`https://cnb:tok123@${CNB_HOST}/acme/harness.git`);
+  });
+});
+
+describe('getCnbToken blank and dirty values', () => {
+  beforeEach(() => {
+    delete process.env.CNB_TOKEN;
+    delete process.env.CNB_ACCESS_TOKEN;
+  });
+
+  afterEach(() => {
+    delete process.env.CNB_TOKEN;
+    delete process.env.CNB_ACCESS_TOKEN;
+  });
+
+  it('returns a clean token as is', () => {
+    process.env.CNB_TOKEN = 'tok123';
+
+    expect(getCnbToken()).toBe('tok123');
+  });
+
+  it('falls back to CNB_ACCESS_TOKEN when CNB_TOKEN is unset', () => {
+    process.env.CNB_ACCESS_TOKEN = 'alt123';
+
+    expect(getCnbToken()).toBe('alt123');
+  });
+
+  it('an empty CNB_TOKEN falls through to a valid CNB_ACCESS_TOKEN', () => {
+    // CI declares CNB_TOKEN with an unset secret: `??` skips only null, so the
+    // empty string used to shadow the valid alias entirely.
+    process.env.CNB_TOKEN = '';
+    process.env.CNB_ACCESS_TOKEN = 'alt123';
+
+    expect(getCnbToken()).toBe('alt123');
+  });
+
+  it('a whitespace-only CNB_TOKEN reads as absent', () => {
+    process.env.CNB_TOKEN = '   ';
+
+    expect(getCnbToken()).toBeNull();
+  });
+
+  it('trims a CRLF-carried token', () => {
+    process.env.CNB_TOKEN = 'tok123\r\n';
+
+    expect(getCnbToken()).toBe('tok123');
+  });
+
+  it('returns null when neither alias holds a value', () => {
+    expect(getCnbToken()).toBeNull();
+  });
+
+  it('a blank CNB_TOKEN does not authenticate by itself', () => {
+    // Without a usable token the answer must come from the cnb CLI's own login
+    // state (absent here), not from the whitespace in the variable.
+    process.env.CNB_TOKEN = ' ';
+
+    expect(cnbIsAuthenticated()).toBe(false);
+  });
+});
+
+// Runs last on purpose: its `vi.resetModules()` invalidates the static imports
+// this file's earlier describes hold, so it must follow them. CNB_HOST is read
+// once at module load, so the override cases re-import the module per test, the
+// pattern cnb-login-host.test.ts uses throughout.
+describe('cnbParseRepoInput on a self-hosted CNB host', () => {
+  beforeEach(() => {
+    process.env.TEAMAI_CNB_HOST = 'cnb.internal.example.com';
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    delete process.env.TEAMAI_CNB_HOST;
+    vi.resetModules();
+  });
+
+  it('accepts the configured host and still refuses another platform', async () => {
+    const { cnbParseRepoInput: parse, CNB_HOST: host } = await import('../providers/cnb/cnb-cli.js');
+
+    expect(host).toBe('cnb.internal.example.com');
+    const r = parse('https://cnb.internal.example.com/acme/harness.git');
+    expect(`${r.owner}/${r.repo}`).toBe('acme/harness');
+    expect(() => parse('https://github.com/octocat/hello-world')).toThrow(/Refusing to parse/);
+    // Under an override the public platform is just another host.
+    expect(() => parse('https://cnb.cool/acme/harness')).toThrow(/Refusing to parse/);
   });
 });

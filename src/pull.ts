@@ -4,7 +4,7 @@ import path from 'node:path';
 import { realpath, stat } from 'node:fs/promises';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { isDeepStrictEqual } from 'node:util';
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 import { z } from 'zod';
 import {
   buildRolePullContext, collectClaudemdFiles, describeDeliveryConflict, indexedRuleFiles,
@@ -736,6 +736,10 @@ function isStrictDescendant(root: string, candidate: string): boolean {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+function warnKeptAfterUnpin(scopeLabel: string, localPath: string, unpinnedRef: string): void {
+  log.warn(`[${scopeLabel}] Kept ${localPath} when returning from "${unpinnedRef}". Preview what would be sent with \`teamai push --dry-run\`.`);
+}
+
 /**
  * Delete the local copies of every resource the team has tombstoned.
  *
@@ -753,7 +757,7 @@ async function cleanupTombstonedResources(
   unpinnedRef?: string,
 ): Promise<void> {
   const sayUnpinnedCopy = (localPath: string) => {
-    if (unpinnedRef) log.warn(`[${scopeLabel}] Kept ${localPath}: it holds "${unpinnedRef}"'s content, which teamai push would send to the default branch.`);
+    if (unpinnedRef) warnKeptAfterUnpin(scopeLabel, localPath, unpinnedRef);
   };
 
   // Each entry maps a resource type to the field on toolPath that names the
@@ -1629,6 +1633,12 @@ function setAgentModels(record: CheckoutRecord, agentModels: AgentModelRecords):
   else delete record.agentModels;
 }
 
+/** Put what `ledger` delivered on `record`: its copies, and the rule directories pull made, empty too, which says it tracks them. */
+function setDelivered(record: CheckoutRecord, ledger: DeliveryLedger): void {
+  record.delivered = ledger.hashes;
+  record.createdRuleDirs = [...ledger.createdRuleDirs].sort();
+}
+
 /** The ledger a pull of that checkout starts from (see DeliveryLedger), carrying the pull's `recorder` when it has one. */
 async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recorder?: DeliveryRecorder): Promise<DeliveryLedger> {
   const loaded = state ?? await loadStateForScope(localConfig);
@@ -1640,7 +1650,7 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
     .filter(([other]) => other !== storedKey)
     .map(([, other]) => other.delivered ?? {}));
 
-  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords);
+  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords, record?.createdRuleDirs);
 
   return recorder ? { ...ledger, recorder } : ledger;
 }
@@ -1654,17 +1664,18 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
  */
 export async function editDeliveryRecord(localConfig: LocalConfig): Promise<{ ledger: DeliveryLedger; save: () => Promise<void> }> {
   const ledger = await openCheckoutLedger(localConfig);
-  const opened = JSON.stringify(ledger.hashes);
+  const recorded = (): string => JSON.stringify([ledger.hashes, [...ledger.createdRuleDirs]]);
+  const opened = recorded();
 
   return {
     ledger,
     save: async () => {
-      if (JSON.stringify(ledger.hashes) === opened) return;
+      if (recorded() === opened) return;
       const state = await loadStateForScope(localConfig);
       const record = (await checkoutRecordEntry(localConfig, state)).record;
 
       if (!record) return;
-      record.delivered = ledger.hashes;
+      setDelivered(record, ledger);
       await saveStateForScope(state, localConfig);
     },
   };
@@ -1707,7 +1718,7 @@ async function rerenderOutdatedRules(
     const record = localConfig.scope === 'user' ? await userScopeRecord(state) : state.lastPullByWorkspace?.[key];
 
     if (record) {
-      record.delivered = ledger.hashes;
+      setDelivered(record, ledger);
       await saveStateForScope(state, localConfig);
     }
 
@@ -1771,7 +1782,7 @@ async function redeployAgentsWithChangedModels(
     const record = localConfig.scope === 'user' ? await userScopeRecord(state) : state.lastPullByWorkspace?.[key];
 
     if (!record) return held;
-    record.delivered = ledger.hashes;
+    setDelivered(record, ledger);
     setAgentModels(record, ledger.agentModels);
 
     if (held) {
@@ -1840,6 +1851,8 @@ function awaitingFullSync(records: Record<string, CheckoutRecord>): Record<strin
     if (record.root !== undefined) reset.root = record.root;
 
     if (record.delivered) reset.delivered = record.delivered;
+
+    if (record.createdRuleDirs) reset.createdRuleDirs = record.createdRuleDirs;
 
     if (record.agentModels) reset.agentModels = record.agentModels;
 
@@ -2039,7 +2052,8 @@ async function pullForScope(
   if (!freshConfig) {
     if (result) { result.resourceSyncFailed = true; result.delivery = 'failed'; }
 
-    log.warn(`[${scopeLabel}] Team config (teamai.yaml) not found. Skipping.`);
+    log.error(`[${scopeLabel}] Team config (teamai.yaml) is missing or cannot be read. Fix it in the team repo and retry.`);
+    process.exitCode = 1;
 
     return;
   }
@@ -2543,7 +2557,7 @@ async function pullForScope(
 
   const reportKeptCopies = (): number => {
     if (unpinnedRef) {
-      for (const { dest } of ledger.kept) log.warn(`[${scopeLabel}] Kept ${dest}: it holds "${unpinnedRef}"'s content, which teamai push would send to the default branch.`);
+      for (const { dest } of ledger.kept) warnKeptAfterUnpin(scopeLabel, dest, unpinnedRef);
     }
 
     return reportKept(ledger, scopeLabel);
@@ -3146,9 +3160,11 @@ async function pullForScope(
   if (!isRecallEnabled(localConfig, freshConfig)) await removeRecallFilesQuietly(freshConfig, localConfig, scopeLabel, dryRun);
   recorder?.succeeded('builtin');
 
-  // Step 4.7: the copies of a namespace's agents once it holds AGENT.md; then, once every agent copy this pull removes is gone, the agent folders that neither a resolved agent nor a copy left names.
+  // Step 4.7: the copies of a namespace's agents once it holds AGENT.md, and of agents no longer delivered here; then, once every agent copy this pull removes is gone, the agent folders that neither a resolved agent nor a copy left names.
   if (!dryRun && resolvedAgents !== null) {
     await getHandler('agents').removeNowFolderCopies(freshConfig, localConfig, resolvedAgents, ledger);
+    const removedByTeam = new Set([...await getHandler('agents').removedStems(freshConfig, localConfig), ...revisionRemovals?.agents ?? []]);
+    await getHandler('agents').removeUndeliveredCopies(freshConfig, localConfig, resolvedAgents, ledger, removedByTeam);
     await pruneAgentFolders({ teamConfig: freshConfig, localConfig, resolved: resolvedAgents, ledger, scopeLabel });
   }
 
@@ -3247,7 +3263,7 @@ async function pullForScope(
       record.selection = deliverySelection(localConfig);
       delete record.skippedFolders;
       addPushBaseRev(record, deliveredRev);
-      record.delivered = ledger.hashes;
+      setDelivered(record, ledger);
       record.places = syncedPlaces;
       delete record.skillDirs;
       record.sessionToolHomes = syncedSessionToolHomes;
@@ -3286,7 +3302,9 @@ async function pullForScope(
       const claudeMdExcludes = storedRecord?.claudeMdExcludes;
       const ruleFolderGrants = storedRecord?.ruleFolderGrants;
 
-      const record: CheckoutRecord = { rev: deliveredRev, targets: syncedTargets, delivered: ledger.hashes };
+      const record: CheckoutRecord = { rev: deliveredRev, targets: syncedTargets };
+
+      setDelivered(record, ledger);
 
       if (localConfig.repo.ref !== undefined) record.teamRef = localConfig.repo.ref;
 
@@ -3399,10 +3417,10 @@ async function pullForScope(
  * Returns null if the culture.md cannot be parsed or has no useful content.
  */
 export function compileCulture(raw: string): string | null {
-    let parsed: matter.GrayMatterFile<string>;
+    let parsed: ReturnType<typeof parseMatter>;
 
     try {
-        parsed = matter(raw);
+        parsed = parseMatter(raw);
     } catch {
         return null;
     }

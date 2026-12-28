@@ -92,12 +92,14 @@ export const BASE_ID_COMPARISONS = new Map(Object.entries({
   'src/hooks.ts': 15,
   // `--team-hooks --tool codex` runs Codex's team-hook dispatcher, which an instance does not have (see src/hooks.ts).
   'src/index.ts': 1,
-  // Iterates RELOCATABLE_TOOLS (src/types.ts), which holds only the shipped tools.
-  'src/init.ts': 1,
+  // Iterates RELOCATABLE_TOOLS (src/types.ts), which holds only the shipped tools; released model credentials likewise
+  // belong only to the shipped Claude/Codex roots because instances are deliberately outside this delivery phase.
+  'src/init.ts': 2,
   // OpenCode V1 reads Claude Code's own ~/.claude/CLAUDE.md, never an instance's file.
   'src/instruction-targets.ts': 1,
-  // The local agent delivers models to the closed `ModelAgentKind` union; an instance gets no kind and no model.
-  'src/local-agent.ts': 4,
+  // The local agent delivers models to the closed `ModelAgentKind` union; this phase supports only shipped Codex,
+  // explicitly rejects codex-internal/tcodex, and keeps Codex's user-root lifecycle and scan branches separate.
+  'src/local-agent.ts': 10,
   // Grok's `api_backend`: the delivered model's vendor, which may name Claude's protocol. That string is never a teamai tool id.
   'src/grok-models.ts': 1,
   // tclaude and Muse Code read the project file the shipped claude target writes; an instance's target is another writer.

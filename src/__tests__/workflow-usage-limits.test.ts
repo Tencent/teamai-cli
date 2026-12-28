@@ -68,6 +68,23 @@ describe('usage limits of one drive', () => {
     expect(limits.held(Date.parse('2026-11-08T14:01:00Z'))).toEqual({});
   });
 
+  it.each([
+    ['API Error: Request rejected (429)', '2026-11-08T14:00:00Z'],
+    ['resets 2pm (Europe/Madrid)', '2026-11-08T14:00:00Z'],
+    ['resets 4pm (Europe/Madrid)', '2026-11-08T15:00:00Z'],
+  ])('keeps the latest active reset when a parallel step reports %s', (message, expected) => {
+    const limits = UsageLimits.open({ zone });
+    limits.hit({ tool: 'claude', message: 'resets 3pm (Europe/Madrid)', now });
+    limits.hit({ tool: 'claude', message, now: now + 1000 });
+
+    const reopened = UsageLimits.open({ zone, kept: limits.kept() });
+    const until = Date.parse(expected);
+
+    expect(reopened.whenIdle(now + 1000, ['claude'])).toMatchObject({ kind: 'wait', until });
+    expect(reopened.held(until - 1)).toHaveProperty('claude');
+    expect(reopened.held(until)).toEqual({});
+  });
+
   it('waits for a reset within the cap, and gives up on one past it', () => {
     const limits = UsageLimits.open({ capMs: 6 * hour, zone });
     limits.hit({ tool: 'claude', message: 'You\'ve hit your limit · resets 3pm (Europe/Madrid)', now });
@@ -115,6 +132,10 @@ describe('usage limits of one drive', () => {
     limits.hit({ tool: 'codex', message: 'You\'ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at 3:04 PM.', now });
     expect(limits.held(now)).toEqual({ codex: 'codex hit its usage limit, which resets at 15:04 (Europe/Madrid)' });
     expect(limits.heldOnFleet(now)).toEqual({ codex: 'codex hit its usage limit, which resets at 15:04 (Europe/Madrid)' });
+
+    limits.hit({ tool: 'codex', message: 'Try again in 1 minute', now, on: 'fleet' });
+    expect(limits.whenIdle(now, ['codex'])).toMatchObject({ kind: 'wait', until: now + 60_000 });
+    expect(limits.whenIdle(now + 60_000, ['codex'])).toMatchObject({ kind: 'wait', until: Date.parse('2026-11-08T14:04:00Z') });
   });
 
   it('keeps a limit when a step that launched before it hit ends well', () => {

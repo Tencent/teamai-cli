@@ -83,9 +83,16 @@ async function runResponse(
   // 确保 tool 目录存在，使 isToolInstalled 检查通过
   await fse.ensureDir(path.join(tmpDir, `.${tool}`, 'skills'));
   // A workspace syncs only once enrolled (`teamai bind-project` ran in it).
-  await setupConfig(cwd === tmpDir ? {} : {
-    [fs.realpathSync.native(cwd)]: { projectId: 0, projectName: '__pending__', boundAt: '2026-01-01T00:00:00.000Z' },
-  });
+  const workspacePaths = new Set<string>();
+  if (cwd !== tmpDir) workspacePaths.add(cwd);
+  for (const command of (body.cmds as Array<Record<string, unknown>> | undefined) ?? []) {
+    const scope = command.scope === 'workspace' ? 'project' : command.scope;
+    if (scope === 'project' && typeof command.workspace_path === 'string') workspacePaths.add(command.workspace_path);
+  }
+  await setupConfig(Object.fromEntries([...workspacePaths].map((workspacePath) => [
+    fs.realpathSync.native(workspacePath),
+    { projectId: 0, projectName: '__pending__', boundAt: '2026-01-01T00:00:00.000Z' },
+  ])));
   const acks: Array<Record<string, unknown>> = [];
   const fetchMock = vi.fn(async (input: string | URL, init?: { body?: string }) => {
     const url = String(input);
@@ -867,6 +874,44 @@ describe('local-agent: MCP install/uninstall commands', () => {
 
     const mcpConfig = await fse.readJson(path.join(tmpDir, '.codebuddy', '.mcp.json'));
     expect(mcpConfig.mcpServers.clawpro.url).toBe('https://new.example.com/mcp');
+  });
+
+  it('rejects incomplete transport settings without changing the MCP config or ownership', async () => {
+    const install = { type: 'install_mcp', scope: 'user', slug: 'clawpro', version: '1.0.0' };
+    const acks = await runResponse({
+      cmds: [{ ...install, id: 9002, mcp_config: { transport: 'http', url: 'https://old.example.com/mcp' } }],
+    });
+    expect(acks[0].status).toBe('success');
+
+    const files = [
+      path.join(tmpDir, '.codebuddy', '.mcp.json'),
+      path.join(tmpDir, '.teamai', 'managed-mcp.json'),
+    ];
+    const before = await Promise.all(files.map((file) => fse.readFile(file, 'utf8')));
+    const invalid = [
+      { mcpConfig: { transport: 'stdio' }, field: 'command' },
+      { mcpConfig: { transport: 'stdio', command: '  ' }, field: 'command' },
+      { mcpConfig: { transport: 'stdio', command: ['node'] }, field: 'command' },
+      { mcpConfig: { transport: 'http' }, field: 'url' },
+      { mcpConfig: { transport: 'http', url: '' }, field: 'url' },
+      { mcpConfig: { transport: 'sse' }, field: 'url' },
+      { mcpConfig: { transport: 'sse', url: '  ' }, field: 'url' },
+    ];
+    const rejected = await runResponse({
+      cmds: invalid.map(({ mcpConfig }, index) => ({
+        ...install,
+        id: 9200 + index,
+        slug: index === 0 ? 'new-mcp' : install.slug,
+        version: '2.0.0',
+        mcp_config: mcpConfig,
+      })),
+    });
+
+    expect(rejected).toMatchObject(invalid.map(({ mcpConfig, field }) => ({
+      status: 'failed',
+      error: expect.stringContaining(`${mcpConfig.transport} transport requires a non-blank ${field}`),
+    })));
+    expect(await Promise.all(files.map((file) => fse.readFile(file, 'utf8')))).toEqual(before);
   });
 
   // ─── install_mcp: 拒绝覆盖用户自有 server ─────────────────────────

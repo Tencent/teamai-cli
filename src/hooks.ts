@@ -559,6 +559,7 @@ const FileHookSchema = z.object({
   commandWindows: OptionalTextSchema,
   args: z.array(z.unknown()).optional().catch(undefined),
   timeout: z.number().optional().catch(undefined),
+  additionalContextLimit: z.int().nonnegative().optional().catch(undefined),
   async: z.boolean().optional().catch(undefined),
 }).catch({});
 
@@ -1769,6 +1770,8 @@ async function heldCodexFileHooks(file: string, recorded: readonly ManagedHookRe
     if (matcher && matcher !== '*') fileHook.matcher = matcher;
 
     if (hook.timeout !== undefined) fileHook.timeout = hook.timeout;
+
+    if (hook.additionalContextLimit !== undefined) fileHook.additionalContextLimit = hook.additionalContextLimit;
     found.push(fileHook);
   }
 
@@ -1812,6 +1815,8 @@ async function placeCodexTeamHooks(
 
     if (hook.timeout !== undefined) def.timeout = hook.timeout;
 
+    if (hook.additionalContextLimit !== undefined) def.additionalContextLimit = hook.additionalContextLimit;
+
     return def;
   });
 
@@ -1823,6 +1828,8 @@ async function placeCodexTeamHooks(
     if (def.matcher && def.matcher !== '*') hook.matcher = def.matcher;
 
     if (def.timeout !== undefined) hook.timeout = def.timeout;
+
+    if (def.additionalContextLimit !== undefined) hook.additionalContextLimit = def.additionalContextLimit;
 
     return hook;
   }), ...heldHooks, ...heldInFile];
@@ -1912,8 +1919,8 @@ async function reconcileSelfLocalTeamHooks(
     : { manifestPath, removeAll: opts.removeAll, builtinOverride: opts.builtinOverride, teamHookHistory: opts.teamHookHistory, heldTeamHookIds: opts.heldTeamHookIds, codexTrust: opts.codexTrust });
 }
 
-/** Delete an untracked hook file that holds nothing but empty hook lists. */
-async function removeEmptyHookFile(file: string): Promise<void> {
+/** Delete a hook file no commit can take that holds nothing but empty hook lists. */
+export async function removeEmptyHookFile(file: string): Promise<void> {
   const json = await readJson<JsonValue>(file);
 
   if (!isJsonObject(json)) return;
@@ -1924,9 +1931,9 @@ async function removeEmptyHookFile(file: string): Promise<void> {
       && Object.values(hooks).every((entries) => Array.isArray(entries) && entries.length === 0)));
 
   if (!empty) return;
-  const { gitTracks } = await import('./git-exclude.js');
+  const { gitUntracked } = await import('./git-exclude.js');
 
-  if ((await gitTracks(file, 'entry')).kind === 'untracked') await rm(file, { force: true });
+  if (await gitUntracked(file, 'entry')) await rm(file, { force: true });
 }
 
 /**

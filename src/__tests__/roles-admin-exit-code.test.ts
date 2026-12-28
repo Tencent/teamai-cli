@@ -263,6 +263,71 @@ describe('roles admin — the exit code of a refusal', () => {
     expect(process.exitCode).toBe(0);
   });
 
+  it('update: preserves per-type namespaces when adding and removing namespaces', async () => {
+    const resources = { knowledge: ['common', 'reference'], skills: ['common', 'engineering'], agents: ['review'], env: ['dev'] };
+    await fse.ensureDir(path.dirname(manifestPath()));
+    await fse.writeFile(manifestPath(), YAML.stringify({
+      version: 1,
+      roles: [{ id: 'hai', description: '', resources }],
+    }));
+
+    await rolesUpdate('hai', { addNamespaces: 'mobile', removeNamespaces: 'reference' });
+
+    expect(process.exitCode).toBe(0);
+    const updated = YAML.parse(await fse.readFile(manifestPath(), 'utf8'));
+    expect(updated.roles[0].resources).toEqual({
+      knowledge: ['common', 'mobile'],
+      skills: ['common', 'engineering', 'mobile'],
+      agents: ['review', 'mobile'],
+      env: ['dev'],
+    });
+  });
+
+  it('update: removes a namespace that exists only in knowledge or agents, even when skills becomes empty', async () => {
+    const resources = { knowledge: ['reference'], skills: ['engineering'], agents: ['review'] };
+    await fse.ensureDir(path.dirname(manifestPath()));
+    await fse.writeFile(manifestPath(), YAML.stringify({
+      version: 1,
+      roles: [{ id: 'hai', description: '', resources }],
+    }));
+
+    await rolesUpdate('hai', { removeNamespaces: 'engineering,review' });
+
+    expect(process.exitCode).toBe(0);
+    const updated = YAML.parse(await fse.readFile(manifestPath(), 'utf8'));
+    expect(updated.roles[0].resources).toEqual({
+      knowledge: ['reference'],
+      skills: [],
+      agents: [],
+    });
+  });
+
+  it('update: 1 on blank namespace flags without touching distinct per-type resources', async () => {
+    const resources = { knowledge: ['reference'], skills: ['engineering'], agents: ['review'] };
+    await fse.ensureDir(path.dirname(manifestPath()));
+    await fse.writeFile(manifestPath(), YAML.stringify({
+      version: 1,
+      roles: [{ id: 'hai', description: '', resources }],
+    }));
+
+    await rolesUpdate('hai', { addNamespaces: ' , ' });
+
+    expect(errors()).toContain('Nothing to update');
+    expect(process.exitCode).toBe(1);
+    expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
+    expect(YAML.parse(await fse.readFile(manifestPath(), 'utf8')).roles[0].resources).toEqual(resources);
+  });
+
+  it('update: 1 when --remove-namespaces names a namespace only passed to --add-namespaces', async () => {
+    await writeManifest(['hai'], ['common']);
+
+    await rolesUpdate('hai', { addNamespaces: 'ghost', removeNamespaces: 'ghost' });
+
+    expect(errors()).toContain('Role "hai" has no namespace "ghost"');
+    expect(process.exitCode).toBe(1);
+    expect(editMocks.pushManifestChange).not.toHaveBeenCalled();
+  });
+
   it('stays 0 when the change goes through', async () => {
     await writeManifest(['hai']);
 
