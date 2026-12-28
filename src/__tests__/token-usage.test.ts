@@ -390,7 +390,7 @@ describe.skipIf(!HAS_SQLITE3)('readTokenUsage: opencode-db', () => {
   it('reads the session\'s assistant messages from opencode.db, both message tables', async () => {
     const data = path.join(dir, 'opencode');
     fs.mkdirSync(data, { recursive: true });
-    const v1 = { role: 'assistant', modelID: 'claude-sonnet-5-5', providerID: 'anthropic', cost: 0.0213, time: { created: 1_793_000_000_000 }, tokens: { input: 1_200, output: 300, reasoning: 100, cache: { read: 40_000, write: 2_000 } } };
+    const v1 = { role: 'assistant', modelID: 'claude-sonnet-5-5', providerID: 'anthropic', cost: 0.0213, time: { created: 1e18 }, tokens: { input: 1_200, output: 300, reasoning: 100, cache: { read: 40_000, write: 2_000 } } };
     // OpenCode 2.1 keeps the role in the row's type, not in its data.
     const v2 = { agent: 'build', model: { id: 'big-pickle', providerID: 'opencode' }, finish: 'stop', cost: 0, time: { created: 1_793_000_060_000 }, tokens: { input: 17_835, output: 87, reasoning: 229, cache: { read: 1_941, write: 0 } } };
     const sql = [
@@ -409,6 +409,7 @@ describe.skipIf(!HAS_SQLITE3)('readTokenUsage: opencode-db', () => {
     process.env.XDG_DATA_HOME = dir;
     try {
       const reading = await readTokenUsage('opencode-db', { sessionId: 'ses_7Hq2', settled: true });
+      expect(reading.requests.map(({ timestamp }) => timestamp)).toEqual(['', '2026-10-26T07:34:20.000Z']);
       expect(reading.requests.map(({ key, model, tokens, reportedCostMicros }) => ({ key, model, tokens, reportedCostMicros }))).toEqual([
         // Reasoning tokens are billed as output and OpenCode keeps them apart.
         { key: 'msg_a', model: 'claude-sonnet-5-5', tokens: { input: 1_200, output: 400, cacheRead: 40_000, cacheCreation: 2_000 }, reportedCostMicros: 21_300 },
