@@ -19,13 +19,12 @@
  */
 
 import type { Command } from 'commander';
-import { z } from 'zod';
-import { readRegularFileSync } from '@teamai/shared/regular-file';
 import path from 'node:path';
 import { listAvailablePlatforms, listInstalledPlatforms } from './adapters/index.js';
 import { resumeCommand } from './adapters/platform-facts.js';
 import {
   AgentSession,
+  hasPiSessionDir,
   noAdapter,
   recordedToolRoots,
   toolRootsLookup,
@@ -98,9 +97,6 @@ function archivedSessions(
   return found;
 }
 
-/** The part of `<workspace>/.pi/settings.json` that moves the workspace's sessions. */
-const PiSessionDirSettingsSchema = z.object({ sessionDir: z.string() });
-
 /**
  * Pi can move a workspace's sessions with `<workspace>/.pi/settings.json`.
  * Its native global scan cannot discover those arbitrary directories, so --all
@@ -114,15 +110,7 @@ async function listPushSource(platform: string, cwd: string, all: boolean) {
   const workspaces = await dashboardWorkspaces([]);
 
   const roots = [...new Set([cwd, ...workspaces.filter((workspace) => workspace.scope === 'project').flatMap((workspace) => workspace.roots)])]
-    .filter((root) => {
-      try {
-        const settings = PiSessionDirSettingsSchema.safeParse(JSON.parse(readRegularFileSync(path.join(root, '.pi', 'settings.json'), 'utf8')));
-
-        return settings.success && settings.data.sessionDir.trim().length > 0;
-      } catch {
-        return false;
-      }
-    });
+    .filter(hasPiSessionDir);
 
   const scoped = await Promise.all(roots.map(async (root) => {
     const listed = await AgentSession.list({ platforms: [platform], cwd: root });
