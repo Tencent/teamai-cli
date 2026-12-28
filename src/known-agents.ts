@@ -212,6 +212,7 @@ export async function seedSelfModeToolDirs(
   targets = targets.filter((id) => !isAgentDisabled(localConfig, id));
 
   const seeded: string[] = [];
+  const createdSkillDirs: string[] = [];
 
   for (const id of targets) {
     const isCustom = !KNOWN_AGENTS.some((a) => a.id === id);
@@ -221,7 +222,7 @@ export async function seedSelfModeToolDirs(
     // A known agent that is not a tool teamai ships gets nothing from pull until toolPaths names it, so its default root would stay empty.
     const fallbackSkills = toolOf(id) !== undefined ? KNOWN_AGENTS.find((a) => a.id === id)?.skillsPath : undefined;
     const agentsDir = ownOf(await locate(id, 'agents', install))?.path ?? null;
-    let ensured = await seedToolRoots(id, baseDir, configured[id], agentsDir, fallbackSkills, localConfig.toolRoots);
+    let ensured = await seedToolRoots(id, baseDir, configured[id], agentsDir, fallbackSkills, localConfig.toolRoots, createdSkillDirs);
 
     // The HOME pass is restricted to what hook installation actually reads
     // (settings/hooks) — seeding skills/rules/agents/claudemd there too would
@@ -230,6 +231,14 @@ export async function seedSelfModeToolDirs(
     if (seedHookRoot && await seedHookInstallRoot(id, hookScope.baseDir, hookConfigured[id], localConfig.toolRoots)) ensured = true;
 
     if (ensured) seeded.push(id);
+  }
+
+  if (selfMode && localConfig.scope === 'project' && localConfig.dataHome !== undefined) {
+    const { loadStateForScope, saveStateForScope } = await import('./config.js');
+    const state = await loadStateForScope(localConfig);
+    const merged = [...new Set([...state.seededSkillDirs ?? [], ...createdSkillDirs])];
+
+    await saveStateForScope({ ...state, seededSkillDirs: merged }, localConfig);
   }
 
   return seeded;
@@ -256,13 +265,19 @@ async function seedToolRoots(
   agentsDir: string | null,
   fallbackSkills?: string,
   toolRoots?: Record<string, string>,
+  createdSkillDirs?: string[],
 ): Promise<boolean> {
   const dirPaths = [paths?.skills, paths?.rules].filter((p): p is string => !!p);
 
   if (dirPaths.length === 0 && agentsDir === null && fallbackSkills) dirPaths.push(fallbackSkills);
+  const configuredSkills = paths?.skills ?? (paths?.rules === undefined && agentsDir === null ? fallbackSkills : undefined);
+  const skillsDir = configuredSkills ? toolPathUnder(tool, baseDir, configuredSkills) : null;
+  const skillDirExisted = skillsDir !== null && await pathExists(skillsDir);
   const dirs = [...dirPaths.map((dirPath) => toolPathUnder(tool, baseDir, dirPath)), ...agentsDir === null ? [] : [agentsDir]];
 
   for (const dir of dirs) await ensureDir(dir);
+
+  if (skillsDir !== null && !skillDirExisted) createdSkillDirs?.push(path.resolve(skillsDir));
 
   let ensuredAnything = dirs.length > 0;
   const claudemd = paths?.claudemd;

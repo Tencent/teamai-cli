@@ -1437,6 +1437,14 @@ export const StateSchema = z.object({
    * hold one.
    */
   gitExcludeFiles: z.record(z.string(), z.array(z.string())).optional(),
+  /**
+   * Project skills directories created by self-mode `seedSelfModeToolDirs`
+   * because they did not exist before init/bootstrap (#1934). Uninstall prunes
+   * an empty self-mode skills directory only when it is listed here: a
+   * directory that predated TeamAI or an older install without this record is
+   * kept.
+   */
+  seededSkillDirs: z.array(z.string()).optional(),
   /** Git commit hash synchronized through the safe user-resource inheritance channel. */
   lastInheritedPullRev: z.string().nullable().optional(),
   /** Tool targets that completed the last inherited user-resource pull. */
