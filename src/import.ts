@@ -97,7 +97,7 @@ function sourceFlags(opts: ImportOptions): string[] {
     opts.fromOrg !== undefined ? '--from-org' : undefined,
     opts.fromMr !== undefined ? '--from-mr' : undefined,
     opts.fromIwiki !== undefined ? '--from-iwiki' : undefined,
-    (opts.fromTools ?? opts.fromClaude) ? '--from-tools' : undefined,
+    opts.fromTools ? '--from-tools' : opts.fromClaude ? '--from-claude' : undefined,
   ].filter((flag): flag is string => flag !== undefined);
 }
 
