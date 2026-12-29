@@ -949,6 +949,72 @@ describe('pull: recorded agent models on an unchanged team revision', () => {
       expect(Object.keys(record?.agentModels ?? {})).toEqual(['implementer']);
     });
 
+    // The agents directory goes with the team's last agent when pull made it (#2571), as a rules directory does (#2447).
+    async function deliverOneThenDeleteIt(): Promise<void> {
+      await writeAliases(STRONG);
+      await writeAgent(IMPLEMENTER);
+      await pullOnce();
+      expect(await fse.pathExists(claudeFile())).toBe(true);
+      await fse.remove(path.join(repoPath, 'agents', 'implementer.yaml'));
+      vi.mocked(getHeadRev).mockResolvedValue('def5678');
+    }
+
+    const listing = async (dir: string): Promise<string[] | null> => (await fse.pathExists(dir) ? (await fse.readdir(dir)).sort() : null);
+
+    it('removes the agents directories pull made once the team deletes the last agent there, and their record', async () => {
+      await deliverOneThenDeleteIt();
+      expect((await homeRecord())?.createdAgentDirs).toEqual([path.join(homeDir, '.claude', 'agents'), path.join(homeDir, '.codex', 'agents')]);
+
+      await pull({ silent: true });
+
+      expect([await listing(path.join(homeDir, '.claude', 'agents')), await listing(path.join(homeDir, '.codex', 'agents'))]).toEqual([null, null]);
+      // The tool's own root stays.
+      expect(await fse.pathExists(path.join(homeDir, '.claude'))).toBe(true);
+      expect((await homeRecord())?.createdAgentDirs).toEqual([]);
+    });
+
+    it('saves a change to the agents directories alone, as teamai remove makes one', async () => {
+      await deliverOneThenDeleteIt();
+      const { editDeliveryRecord } = await import('../pull.js');
+      const record = await editDeliveryRecord(localConfig);
+
+      record.ledger.createdAgentDirs.delete(path.join(homeDir, '.codex', 'agents'));
+      await record.save();
+
+      expect((await homeRecord())?.createdAgentDirs).toEqual([path.join(homeDir, '.claude', 'agents')]);
+    });
+
+    it('keeps an empty agents directory the member made before the first pull', async () => {
+      await fse.ensureDir(path.join(homeDir, '.claude', 'agents'));
+      await deliverOneThenDeleteIt();
+
+      await pull({ silent: true });
+
+      expect([await listing(path.join(homeDir, '.claude', 'agents')), await listing(path.join(homeDir, '.codex', 'agents'))]).toEqual([[], null]);
+    });
+
+    it('keeps an agents directory pull made that holds the member\'s own agent', async () => {
+      await deliverOneThenDeleteIt();
+      await fse.writeFile(path.join(homeDir, '.claude', 'agents', 'mine.md'), '# Mine\n');
+
+      await pull({ silent: true });
+
+      expect([await listing(path.join(homeDir, '.claude', 'agents')), await listing(path.join(homeDir, '.codex', 'agents'))]).toEqual([['mine.md'], null]);
+      expect((await homeRecord())?.createdAgentDirs).toEqual([path.join(homeDir, '.claude', 'agents')]);
+    });
+
+    it('keeps an agents directory that is a link of the member\'s', async () => {
+      const target = path.join(tmpDir, 'my-agents');
+      await fse.ensureDir(target);
+      await fse.symlink(target, path.join(homeDir, '.claude', 'agents'));
+      await deliverOneThenDeleteIt();
+
+      await pull({ silent: true });
+
+      expect((await fse.lstat(path.join(homeDir, '.claude', 'agents'))).isSymbolicLink()).toBe(true);
+      expect(await listing(target)).toEqual([]);
+    });
+
     describe('an agent the team repo still has, but this pull holds back', () => {
       const actual = vi.mocked(resolveDesiredAgents).getMockImplementation()!;
 

@@ -93,6 +93,11 @@ export interface DeliveryLedger {
   readonly held: { name: string; reason: string; tools?: string[]; everyTool: boolean }[];
   /** The directories pull made to deliver a rule into (`createdRuleDirs` on the checkout record): the record it started from, and those it made. */
   readonly createdRuleDirs: Set<string>;
+  /**
+   * The tools' agents directories pull made to deliver an agent into (`createdAgentDirs` on the checkout record, #2571):
+   * the record it started from, and those it made. Removing teamai's last copy from one removes it.
+   */
+  readonly createdAgentDirs: Set<string>;
   /** Copies that failed with an error, already reported: the pull is not synced, and the next one is full. */
   readonly failed: { name: string; tool: string }[];
   /** Tools that did not receive every skill this pull delivers: a copy there was kept, skipped or failed. */
@@ -112,6 +117,7 @@ export interface DeliveryLedger {
 export function openLedger(
   previous: DeliveredHashes | undefined, agentModels?: AgentModelRecords, otherRecords: DeliveredHashes = {},
   createdRuleDirs: Iterable<string> = [],
+  createdAgentDirs: Iterable<string> = [],
 ): DeliveryLedger {
   return {
     previous,
@@ -120,6 +126,7 @@ export function openLedger(
     members: [],
     otherRecords,
     createdRuleDirs: new Set(createdRuleDirs),
+    createdAgentDirs: new Set(createdAgentDirs),
     held: [],
     failed: [],
     toolsMissingSkills: new Set(),
@@ -827,13 +834,56 @@ export function forgetDelivered(hashes: DeliveredHashes, dest: string): void {
 /**
  * Delete teamai's copy at `dest` and take it off the record this pull writes,
  * so the record never names a file that is gone (#1577). Without a ledger
- * there is no record to update.
+ * there is no record to update. With `options.agent` (`dest` is an agent's
+ * copy), the agents directory pull made that it leaves goes too (#2571).
  */
-export async function removeDelivered(ledger: DeliveryLedger | undefined, dest: string): Promise<void> {
+export async function removeDelivered(ledger: DeliveryLedger | undefined, dest: string, options: { agent?: boolean } = {}): Promise<void> {
   // oxlint-disable-next-line teamai/remove-delivered -- the one deletion the rule points to; the record follows below
   await remove(dest);
 
-  if (ledger) forgetDelivered(ledger.hashes, dest);
+  if (ledger) {
+    forgetDelivered(ledger.hashes, dest);
+
+    if (options.agent) await removeEmptiedAgentDirs(ledger, path.dirname(dest));
+  }
+}
+
+/**
+ * Make the agents directory `dir` to deliver an agent into, recording it as one pull made when it was missing (#2571).
+ * The record stops at `dir`: the tool's root above it (`.claude`) is the tool's, and stays.
+ */
+export async function ensureAgentDir(ledger: DeliveryLedger | undefined, dir: string): Promise<void> {
+  const resolved = path.resolve(dir);
+
+  if (!await fse.pathExists(resolved) && ledger && !madeDir(ledger.createdAgentDirs, resolved)) ledger.createdAgentDirs.add(resolved);
+  await ensureDir(resolved);
+}
+
+function madeDir(made: ReadonlySet<string>, dir: string): boolean {
+  return [...made].some((root) => isWithin(dir, root));
+}
+
+/**
+ * After an agent's copy left `dir`, remove it and each directory above it that is now empty, up to the agents
+ * directory pull made: one the member made, a link, and one holding anything else stay. Only an agent's own removal
+ * (`removeDelivered` with `agent`) comes here, so a pull, `teamai remove` and the fast path's cleanups all leave no
+ * agents directory behind (#2571). A rule's or skill's copy does not: a custom `toolPaths` can put those under the
+ * agents directory (e.g. `agents: .claude`, `rules: .claude/rules`), and removing one there must leave its directory.
+ */
+async function removeEmptiedAgentDirs(ledger: DeliveryLedger, dir: string): Promise<void> {
+  for (let at = path.resolve(dir); madeDir(ledger.createdAgentDirs, at); at = path.dirname(at)) {
+    try {
+      if (!(await fse.lstat(at)).isDirectory()) return;
+      // Refuses a directory that is not empty.
+      await fse.rmdir(at);
+    } catch {
+      return;
+    }
+
+    for (const root of ledger.createdAgentDirs) {
+      if (isWithin(root, at)) ledger.createdAgentDirs.delete(root);
+    }
+  }
 }
 
 /** Make `dir` to deliver a rule into, recording the topmost directory that was missing as one pull made (#2447). */

@@ -25,7 +25,7 @@ import { recordedNamespace } from '../utils/pending-push.js';
 import { itemCandidate, resolveNamespacedItems, type NamespaceResolution } from '../namespace-resolver.js';
 import { getFileContentAtRev, getFileContentWhenAdded, isPastVersionOf } from '../utils/git.js';
 import {
-  describeMembersDirLeft, forgetDelivered, removeDelivered, isLink, isTeamaiCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy, recordDelivered, recordedUnchanged,
+  describeMembersDirLeft, ensureAgentDir, forgetDelivered, removeDelivered, isLink, isTeamaiCopy, judgeRemoval, keepsEditedCopy, keepsTrackedCopy, recordDelivered, recordedUnchanged,
   type DeliveredHashes, type DeliveryLedger,
 } from './delivered-copies.js';
 import { debugOnce, warnOnce } from '../utils/warn-once.js';
@@ -1029,8 +1029,6 @@ export class AgentsHandler extends ResourceHandler {
           continue;
         }
 
-        await ensureDir(destDir);
-
         // Only a rendered spec can leave a sibling behind: its extension follows
         // the tool's format and changes when `targets` does. A legacy `.md` is
         // copied verbatim to one extension for every tool, so a same-stem
@@ -1039,6 +1037,9 @@ export class AgentsHandler extends ResourceHandler {
         if (!isLegacyAgent(agentItem)) {
           await removeStaleAgentSiblings(destDir, item.name, render.ext, ledger, origin);
         }
+
+        // After the siblings: removing teamai's last copy there takes a directory pull made with it (#2571).
+        await ensureAgentDir(ledger, destDir);
 
         await writeFile(dest, render.content);
 
@@ -1231,7 +1232,7 @@ export class AgentsHandler extends ResourceHandler {
             }
 
             if (await pathExists(filePath) && !await keepsTrackedCopy(filePath)) {
-              await removeDelivered(record.ledger, filePath);
+              await removeDelivered(record.ledger, filePath, { agent: true });
 
               if (sidecar !== null) await updateJoycodeAgentIndex(joycodeIndexSidecar(sidecar, agentsDir), { kind: 'remove', file: path.basename(filePath) }, record.ledger);
               removed.push(filePath);
@@ -1248,7 +1249,7 @@ export class AgentsHandler extends ResourceHandler {
       const delivered = AgentFolders.pathOf(localConfig, folder);
 
       if (named.has(delivered) || !await pathExists(delivered)) continue;
-      await removeDelivered(record.ledger, delivered);
+      await removeDelivered(record.ledger, delivered, { agent: true });
       removed.push(delivered);
     }
 
@@ -1437,7 +1438,7 @@ export class AgentsHandler extends ResourceHandler {
         }
 
         if (await keepsTrackedCopy(deployed)) continue;
-        await removeDelivered(ledger, deployed);
+        await removeDelivered(ledger, deployed, { agent: true });
 
         if (sidecar !== null) await updateJoycodeAgentIndex(joycodeIndexSidecar(sidecar, destDir), { kind: 'remove', file: path.basename(deployed) }, ledger);
         log.debug(`[${installScopeName(localConfig.scope)}] Removed inactive role-scoped agent ${item.name} from ${tool}`);
@@ -1478,7 +1479,7 @@ export class AgentsHandler extends ResourceHandler {
             }
 
             if (await keepsTrackedCopy(copy)) continue;
-            await removeDelivered(ledger, copy);
+            await removeDelivered(ledger, copy, { agent: true });
             warnOnce(folder.message);
 
             if (sidecar !== null) await updateJoycodeAgentIndex(joycodeIndexSidecar(sidecar, dir), { kind: 'remove', file: path.basename(copy) }, ledger);
@@ -1546,7 +1547,7 @@ export class AgentsHandler extends ResourceHandler {
         }
 
         if (await keepsTrackedCopy(copy)) continue;
-        await removeDelivered(ledger, copy);
+        await removeDelivered(ledger, copy, { agent: true });
         recordAgentModel(ledger.agentModels, stem, tool, undefined);
 
         if (sidecar !== null) await updateJoycodeAgentIndex(joycodeIndexSidecar(sidecar, dir), { kind: 'remove', file: path.basename(copy) }, ledger);
@@ -2731,7 +2732,7 @@ async function removeStaleAgentSiblings(
     }
 
     if (await keepsTrackedCopy(sibling, path.join(agentsDir, `${stem}${targetExt}`))) continue;
-    await removeDelivered(ledger, sibling);
+    await removeDelivered(ledger, sibling, { agent: true });
     log.debug(`Removed stale agent sibling ${file} for ${stem}`);
   }
 }
