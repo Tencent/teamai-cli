@@ -81,8 +81,13 @@ describe('teamai hooks — unified A+B end-to-end', () => {
     expect(teamHook).toBeDefined();
     expect(teamHook!.hooks[0].command).toBe(`${claudeHookOtherHostSkip('Stop', undefined, 'npm run lint')}npm run lint`);
 
+    // Cursor's hooks.json dispatches to teamai's bridge file, which holds the team hook in Claude's shape.
     const cursor = readJson('.cursor/hooks.json') as unknown as { hooks: Record<string, Array<{ command: string }>> };
-    expect(cursor.hooks.stop.some((h) => h.command === 'npm run lint')).toBe(true);
+    expect(cursor.hooks.stop.some((h) => h.command.includes('hook-dispatch Stop --tool cursor --team-hooks'))).toBe(true);
+    const cursorBridge = readJson('.teamai/team-hooks/cursor.json') as unknown as {
+      hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    };
+    expect(cursorBridge.hooks.Stop.some((h) => h.hooks[0].command === 'npm run lint')).toBe(true);
 
     const codex = readJson('.codex/hooks.json') as unknown as {
       hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;

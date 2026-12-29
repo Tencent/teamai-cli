@@ -111,7 +111,14 @@ async function answer({ config, prompt, output, cwd, expiresAt, signal, resolveT
 
     return { ...ran, outputs: reply };
   } catch (cause) {
-    if (cause instanceof CallError) return { ...failed({ code: FAILURE_OF[cause.kind], message: cause.message }), ...(cause.tool !== undefined && { tool: cause.tool }) };
+    if (cause instanceof CallError) {
+      return {
+        ...failed({ code: FAILURE_OF[cause.kind], message: cause.message }),
+        ...(cause.tool !== undefined && { tool: cause.tool }),
+        ...(cause.tokens && { tokens: cause.tokens }),
+      };
+    }
+
     throw cause;
   }
 }

@@ -42,7 +42,7 @@ let skills = null, skillsError = false, skillsLoading = false, skillBusy = '';
 let skillFilterDelivery = '', skillFilterNamespace = '', skillFilterAgent = '';
 let workflows = null, workflowsHtml = '', workflowsError = false, workflowsLoading = false, runKey = null, runDetail = null, runHtml = '', answering = '', answerError = '';
 let outcomeSummary = null, outcomesError = false, outcomesLoading = false;
-let workspaceId = '', workspaceGeneration = 0, workspaces = [];
+let workspaceId = '', workspaceGeneration = 0, workspaces = [], workspaceReady = false;
 const api = route => route + (workspaceId ? '?workspace=' + encodeURIComponent(workspaceId) : '');
 const apiQuery = (route, params) => { const query=new URLSearchParams(params); if(workspaceId)query.set('workspace',workspaceId); return route+'?'+query; };
 function workspaceLabel(w) { return w.scope==='user'?label('User scope'):w.scope==='unassigned'?label('Unassigned sessions'):e(w.label)+' · '+label('Workspace'); }
@@ -568,6 +568,7 @@ window.addEventListener('resize',fitCharts);
 window.addEventListener('hashchange',()=>{page=Object.hasOwn(pageNames,location.hash.slice(1))?location.hash.slice(1):'overview';render();$('title').focus();});
 $('session-dialog').addEventListener('close',()=>{const id=selectedSession;selectedSession=null;selectedSnapshot=null;runKey=null;runDetail=null;answerError='';const button=[...document.querySelectorAll('[data-session]')].find(el=>el.dataset.session===id);(button||focusBeforeDialog)?.focus({preventScroll:true});});
 function switchWorkspace(id) {
+ workspaceReady=true;
  workspaceGeneration++;fallbackGeneration++;workspaceId=id;save('teamai-dashboard-workspace',id);
  eventSource?.close();clearTimeout(reconnectTimer);$('session-dialog').close();selectedSession=null;selectedSnapshot=null;
  sessions=[];haveSessions=false;connected=false;trends=null;kb=null;trendLoading=false;kbLoading=false;trendError=false;kbError=false;
@@ -588,7 +589,7 @@ document.addEventListener('click',event=>{const toggle=event.target.closest('[da
 document.addEventListener('click',event=>{const button=event.target.closest('[data-skill-exclude]');if(button){toggleSkillExclude(button.dataset.skillExclude,button.dataset.excluded==='true');}});
 document.addEventListener('change',event=>{if(event.target.id==='skill-delivery'){skillFilterDelivery=event.target.value;if(page==='resources')render();}else if(event.target.id==='skill-namespace'){skillFilterNamespace=event.target.value;if(page==='resources')render();}else if(event.target.id==='skill-agent'){skillFilterAgent=event.target.value;if(page==='resources')render();}});
 preferences();
-json('/api/workspaces').then(data=>{workspaces=data;const saved=read('teamai-dashboard-workspace','');const fallback=(workspaces.find(w=>w.scope==='project')||workspaces[0])?.id;switchWorkspace(workspaces.some(w=>w.id===saved)?saved:(fallback??''));}).catch(()=>{workspaceOptions();connect();loadTrends();loadOutcomes();loadKb();loadSharing();loadMemberSettingsPanel();loadRules();loadLayered();loadSkills();});
+json('/api/workspaces').then(data=>{workspaces=data;const saved=read('teamai-dashboard-workspace','');const fallback=(workspaces.find(w=>w.scope==='project')||workspaces[0])?.id;switchWorkspace(workspaces.some(w=>w.id===saved)?saved:(fallback??''));}).catch(()=>{workspaceReady=true;workspaceOptions();connect();loadTrends();loadOutcomes();loadKb();loadSharing();loadMemberSettingsPanel();loadRules();loadLayered();loadSkills();});
 setInterval(()=>{loadTrends();loadOutcomes();},30000);
 setInterval(loadSharing,30000);
 setInterval(loadMemberSettingsPanel,30000);

@@ -20,6 +20,11 @@ function isPreviewProperty(property) {
 function hasPreviewPolicy(options) {
   if (!options) return false;
 
+  if (options.type === 'TSAsExpression' || options.type === 'TSSatisfiesExpression'
+    || options.type === 'TSTypeAssertion' || options.type === 'TSNonNullExpression') {
+    return hasPreviewPolicy(options.expression);
+  }
+
   if (options.type === 'ObjectExpression') {
     return options.properties.some(isPreviewProperty);
   }

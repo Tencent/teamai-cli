@@ -3,7 +3,6 @@ import { readdir, rm, stat } from 'node:fs/promises';
 import { readRegularFile } from '@teamai/shared/regular-file';
 import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
-import matter from 'gray-matter';
 import { z } from 'zod';
 import { errnoCode, readFileSafe, readJson, writeJsonAtomic, listFiles, pathExists, isDraft, isIgnored } from './fs.js';
 import { tokenize, wordSegments, MAX_TOKENIZE_CHARS } from './tokenizer.js';
@@ -30,7 +29,7 @@ import { isWithin } from './agent-path.js';
 import { parseRelatedBlock, relationsFromLinks } from '../resource-relations.js';
 import type { StoredRelation } from '../resource-relations.js';
 import { localLinkTargets } from './markdown-links.js';
-import type { FrontmatterValue } from './frontmatter.js';
+import { parseMatter, type FrontmatterValue } from './frontmatter.js';
 import type { ConfidenceFactors } from '../maintenance/confidence.js';
 import { parseYaml } from '@teamai/shared/yaml';
 import { TeamSkillSource } from '../resources/team-skill-source.js';
@@ -372,7 +371,7 @@ export function parseLearningDoc(
   let body: string;
 
   try {
-    ({ data, content: body } = matter(content));
+    ({ data, content: body } = parseMatter(content));
   } catch {
     // A rule glob such as `paths: **/*.ts` is not strict YAML: read the
     // frontmatter the way the rule renders do, and keep it out of the body (#946).
@@ -631,7 +630,7 @@ async function entryFromMdFile(
   // `domain` frontmatter field directly from the raw gray-matter parse.
   const rawFrontmatterDomain = (() => {
     try {
-      return z.string().optional().catch(undefined).parse(matter(content).data['domain']);
+      return z.string().optional().catch(undefined).parse(parseMatter(content).data['domain']);
     } catch {
       return undefined;
     }
@@ -669,7 +668,7 @@ async function entryFromMdFile(
 
     const rawRelated: FrontmatterValue | undefined = (() => {
       try {
-        return matter(content).data['related'];
+        return parseMatter(content).data['related'];
       } catch {
         return undefined;
       }

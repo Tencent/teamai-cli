@@ -4,6 +4,7 @@ import path from 'node:path';
 import { autoDetectInit } from './config.js';
 import { codexTrustPolicy, migrateLegacyManagedHooks, reconcileHooks, reconcileHooksToAllTools, reconcileTeamHooksForConfig, removeCopilotGlobalBuiltins, sweepLegacyProjectHooks, getHookStatus, reportCodexTrust, resolveMainCheckoutHooks, runsTeamHookOn, teamHookHistory, trustCodexForScope, type HookStatus } from './hooks.js';
 import { applyBuiltinOverride, installedBuiltinHookDefs } from './builtin-hooks.js';
+import { detectHomeInstalledAgents } from './known-agents.js';
 import { resolveTeamHookEntries } from './resources/hooks.js';
 import { describeEntryFailure, describeOrigin, reportUndeliveredEntryNotices } from './namespaced-entries.js';
 import { log } from '@teamai/shared/log';
@@ -178,7 +179,24 @@ export async function hooksInject(options: GlobalOptions): Promise<void> {
         return;
     }
 
-    if (!options.silent && reconciled.ok) log.success('Hooks injected into all AI tool settings');
+    // An installed tool outside the enabled set is silently skipped by the
+    // reconcile: naming it here is the only signal the member gets (#2262).
+    if (!options.silent) {
+        const installed = await detectHomeInstalledAgents();
+        const unregistered = installed.filter((tool) => isAgentExcluded(localConfig, tool));
+
+        for (const tool of unregistered) {
+            log.warn(`${tool} is installed but not registered with teamai (it is outside enabledAgents), so it gets `
+                + 'none of the hooks, skills or rules this command reported. Add it at init (`--agent ' + tool + '`) '
+                + 'or in the config\'s enabledAgents, then run `teamai pull`.');
+        }
+
+        if (reconciled.ok && reconciled.reconciled?.length) {
+            log.success(`Hooks injected into: ${reconciled.reconciled.join(', ')}`);
+        } else if (reconciled.ok) {
+            log.success('Hooks injected into all AI tool settings');
+        }
+    }
 }
 
 /**

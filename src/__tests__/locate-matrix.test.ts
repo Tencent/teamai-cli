@@ -451,6 +451,13 @@ const ROWS: readonly FilesRow[] = [
     reads: 'unknown',
     source: 'a recorded state dir wins over the shell env',
   },
+  {
+    tool: 'grok', scope: 'user', env: { GROK_HOME: '/grok' },
+    writes: ['/grok/skills'],
+    existingDirs: ['/grok'], installed: { probe: '/grok', met: true },
+    reads: [{ at: '/grok/skills', when: 'always' }, { at: '~/.agents/skills', when: 'always' }],
+    source: 'Grok CLI: GROK_HOME replaces ~/.grok; ~/.agents/skills stays beside the OS home',
+  },
 ];
 
 describeLocateMatrix('skills', ROWS);
