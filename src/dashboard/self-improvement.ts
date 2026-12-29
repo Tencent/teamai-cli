@@ -321,16 +321,17 @@ async function impactOf(config: LocalConfig, { labels, scorer, commit, now, rubr
   return impact;
 }
 
-/** The first CI file for each job: GitHub Actions workflows, then the root CI files in order. */
+/** The first CI file for each job: GitHub Actions workflows, root CI files, then CNB job files. */
 async function ciJobs(config: LocalConfig): Promise<Setup['jobs']> {
   const top = (await teamGit(config, ['rev-parse', '--show-toplevel']))?.trim();
 
   if (top === undefined) return {};
 
-  const actions = (await fs.readdir(path.join(top, '.github', 'workflows')).catch((): string[] => []))
-    .filter((file) => /\.ya?ml$/.test(file)).sort().map((file) => `.github/workflows/${file}`);
+  const yamlFiles = async (dir: string) => (await fs.readdir(path.join(top, dir)).catch((): string[] => []))
+    .filter((file) => /\.ya?ml$/.test(file)).sort().map((file) => `${dir}/${file}`);
 
-  const files = [...actions, '.gitlab-ci.yml', '.cnb.yml', '.orange-ci.yml'];
+  const [actions, cnb] = await Promise.all([yamlFiles('.github/workflows'), yamlFiles('.cnb')]);
+  const files = [...actions, '.gitlab-ci.yml', '.cnb.yml', '.orange-ci.yml', ...cnb];
   const texts = await Promise.all(files.map(async (relative) => ({ relative, text: await readRegularFile(path.join(top, relative), 'utf8').catch(() => '') })));
   const first = (command: RegExp): string | undefined => texts.find(({ text }) => command.test(text))?.relative;
   const [improve, proof] = [first(/\bself-improvement run\b/), first(/\bbenchmark run\b/)];

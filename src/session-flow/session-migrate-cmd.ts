@@ -25,6 +25,7 @@ import {
   confirmUnredactedArchive,
   deriveArchiveIdentity,
   listedCounts,
+  sessionPreview,
   printEnvelope,
   pushToRemote,
   resolveRepoRoot,
@@ -242,8 +243,7 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
         console.log(`\nAbout to migrate ${targets.length} session(s) from ${source}:`);
 
         for (const m of targets) {
-          const title = safeText(m.title);
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${title.length > 50 ? title.slice(0, 50) + '...' : title}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50)}${listedCounts(m)}`);
         }
 
         // Nobody can answer in a non-interactive run. Cancelling with exit 0
@@ -287,7 +287,7 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
         console.error(`Ambiguous session id "${sessionId}": matches ${matches.length} sessions.`);
 
         for (const m of matches.slice(0, 10)) {
-          console.error(`  ${m.sessionId}  ${safeText(m.title).slice(0, 60)}`);
+          console.error(`  ${m.sessionId}  ${sessionPreview(m.title, 60, '')}`);
         }
 
         console.error('Pass more characters of the id, or use --all / no argument to pick from a list.');
@@ -312,8 +312,7 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
 
         for (let i = 0; i < slice.length; i++) {
           const m = slice[i];
-          const title = safeText(m.title);
-          const titleShown = title.length > 50 ? title.slice(0, 50) + '...' : title;
+          const titleShown = sessionPreview(m.title, 50);
           console.log(
             `  [${start + i + 1}] ${m.sessionId.slice(0, 8)}  ${titleShown}${listedCounts(m, { includeSize: true })}`,
           );
