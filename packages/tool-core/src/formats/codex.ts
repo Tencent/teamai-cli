@@ -147,6 +147,30 @@ function joinedItemText(items: readonly JsonValue[] | undefined): string {
   return (items ?? []).map((item) => CodexContentItemSchema.safeParse(item).data?.text ?? '').join(' ');
 }
 
+/** A user-role response can be injected context. Only rollouts without prompt events need it as a title. */
+class RolloutTitle {
+  private prompt?: string;
+  private fallback = '';
+
+  add(type: CodexRecord['type'], payload: CodexRecord['payload']): void {
+    if (this.prompt) return;
+
+    if (type === 'event_msg') {
+      if (payload.type === 'user_message' && payload.message !== undefined) this.prompt = typedTitle(payload.message);
+      else if (payload.type === 'item_completed' && payload.item?.type === 'UserMessage') {
+        this.prompt = typedTitle(joinedItemText(payload.item.content));
+      }
+    } else if (type === 'response_item' && payload.type === 'message' && payload.role === 'user'
+      && this.prompt === undefined && !this.fallback) {
+      this.fallback = typedTitle(joinedItemText(CodexItemListSchema.parse(payload.content)));
+    }
+  }
+
+  get text(): string {
+    return this.prompt ?? this.fallback;
+  }
+}
+
 /** The JSON report of `codex migrate-rollouts --json`: each thread's outcome. */
 const MigrateRolloutsReportSchema = z.object({
   outcomes: z.array(z.object({ thread_id: JsonValueSchema.optional(), status: OptionalString })).optional(),
@@ -487,12 +511,8 @@ export class CodexAdapter extends AgentAdapter {
         // ignore
       }
 
-      // One bounded scan: count messages and extract the content title.
-      // Title = first real user text (item_completed UserMessage, or response_item
-      // user message for legacy rollouts without it). Previously only the
-      // filename fallback produces an unreadable wall of "Session <timestamp>".
       let messageCount = 0;
-      let contentTitle = '';
+      const contentTitle = new RolloutTitle();
 
       try {
         for (const rec of codexRecords(readJsonlHead(f, 200))) {
@@ -500,28 +520,13 @@ export class CodexAdapter extends AgentAdapter {
 
           if (rec.type === 'response_item' && recPayload.type === 'message') messageCount++;
 
-          if (contentTitle) continue;
-          let text = '';
-
-          if (rec.type === 'event_msg' && recPayload.type === 'item_completed') {
-            const item = recPayload.item;
-
-            if (item?.type !== 'UserMessage') continue;
-            text = joinedItemText(item.content);
-          } else if (rec.type === 'response_item' && recPayload.type === 'message' && recPayload.role === 'user') {
-            text = joinedItemText(CodexItemListSchema.parse(recPayload.content));
-          }
-
-          if (!text) continue;
-          const cleaned = typedTitle(text);
-
-          if (cleaned) contentTitle = cleaned;
+          contentTitle.add(rec.type, recPayload);
         }
       } catch {
         // ignore
       }
 
-      const resolvedTitle = contentTitle || title;
+      const resolvedTitle = contentTitle.text || title;
 
       metas.push({
         sessionId,
@@ -590,37 +595,18 @@ export class CodexAdapter extends AgentAdapter {
       }
     }
 
-    // Same content-based extraction as listConversations: the filename fallback
-    // would leak "Session <timestamp>" into push archives and resume targets.
-    let readTitle = '';
+    const readTitle = new RolloutTitle();
 
     try {
       for (const rec of codexRecords(readJsonlHead(f, 200))) {
         const recPayload = rec.payload;
-        let text = '';
-
-        if (rec.type === 'event_msg' && recPayload.type === 'item_completed') {
-          const item = recPayload.item;
-
-          if (item?.type !== 'UserMessage') continue;
-          text = joinedItemText(item.content);
-        } else if (rec.type === 'response_item' && recPayload.type === 'message' && recPayload.role === 'user') {
-          text = joinedItemText(CodexItemListSchema.parse(recPayload.content));
-        }
-
-        if (!text) continue;
-        const cleaned = typedTitle(text);
-
-        if (cleaned) {
-          readTitle = cleaned;
-          break;
-        }
+        readTitle.add(rec.type, recPayload);
       }
     } catch {
       // ignore
     }
 
-    const title = readTitle || this.extractTitle(f);
+    const title = readTitle.text || this.extractTitle(f);
 
     return {
       sessionId,
