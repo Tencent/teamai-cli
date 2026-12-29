@@ -51,6 +51,15 @@ export function safeText(value: string): string {
   return String(value ?? '').replace(CONTROL_SEQ_RE, ' ');
 }
 
+export function sessionPreview(value: string, limit: number, suffix = '...'): string {
+  const text = safeText(value);
+
+  if (text.length <= limit) return text;
+
+  // A UTF-16 limit can fall between the two halves of a character.
+  return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') + suffix;
+}
+
 /**
  * Prefetch every stdin line into a queue; ask consumes from the queue.
  *
