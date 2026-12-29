@@ -205,9 +205,9 @@ scope: 'user',
   });
 
   describe('reading a broken env.yaml for delivery', () => {
-    it('names the entry and the field on one line instead of printing the schema error as JSON', async () => {
+    it('names both invalid fields on one line', async () => {
       const envYamlPath = path.join(repoPath, 'env', 'env.yaml');
-      await fse.writeFile(envYamlPath, 'variables:\n  - key: PORT\n    value: 8080\n');
+      await fse.writeFile(envYamlPath, 'variables:\n  - key: PORT\n    value: 8080\n  - key: DEBUG\n    value: true\n');
 
       const read = await envEntryReader.read(envYamlPath, 'env/env.yaml');
 
@@ -215,6 +215,8 @@ scope: 'user',
       if (!read || read.ok) return;
       expect(read.reason).toContain('variables.0.value');
       expect(read.reason).toContain('expected string, received number');
+      expect(read.reason).toContain('variables.1.value');
+      expect(read.reason).toContain('expected string, received boolean');
       expect(read.reason).not.toContain('\n');
     });
   });
