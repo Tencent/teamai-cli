@@ -255,7 +255,10 @@ function decodeCharacterReferences(text: string): string {
   return text.replace(/&(?:#(\d{1,7})|#[xX]([\da-fA-F]{1,6})|([a-zA-Z]+));/g, (reference, decimal?: string, hex?: string, name?: string) => {
     const codePoint = decimal !== undefined ? Number(decimal) : hex !== undefined ? Number.parseInt(hex, 16) : undefined;
 
-    if (codePoint !== undefined) return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '\ufffd';
+    if (codePoint !== undefined) {
+      const surrogate = codePoint >= 0xd800 && codePoint <= 0xdfff;
+      return codePoint > 0 && codePoint <= 0x10ffff && !surrogate ? String.fromCodePoint(codePoint) : '\ufffd';
+    }
 
     return (name !== undefined ? NAMED_CHARACTER_REFERENCES.get(name) : undefined) ?? reference;
   });
