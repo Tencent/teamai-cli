@@ -29,7 +29,7 @@ export default defineRule({
     /** @type {Set<NonNullable<ReturnType<typeof variableOf>>>} */
     const modules = new Set();
 
-    /** @param {ESTree.Identifier} identifier */
+    /** @param {ESTree.BindingIdentifier} identifier */
     function addModule(identifier) {
       const variable = variableOf(context.sourceCode, identifier, identifier.name);
 
