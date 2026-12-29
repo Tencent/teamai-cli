@@ -901,21 +901,43 @@ scope: 'user',
       expect(log.success).not.toHaveBeenCalled();
     });
 
-    it('warns when declaring a secret over an env variable of the same key', async () => {
-      await fse.outputFile(path.join(repoPath, 'env', 'env.yaml'), 'variables:\n  - key: FOO\n    value: bar\n');
+    it.each([
+      { ns: '', options: {}, selector: '' },
+      { ns: 'web', options: { role: 'web' }, selector: ' --role web' },
+    ])('names the variable to remove when declaring a secret with $options', async ({ ns, options, selector }) => {
+      await fse.outputFile(path.join(repoPath, 'env', ns, 'env.yaml'), 'variables:\n  - key: FOO\n    value: bar\n');
 
-      await envAdd('FOO', undefined, { secret: true });
+      await envAdd('FOO', undefined, { secret: true, ...options });
 
       expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('also declares FOO as an env variable'));
-      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('teamai env remove FOO'));
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(`\`teamai env remove FOO${selector}\``));
     });
 
-    it('warns when adding an env variable a secret of the same key shadows', async () => {
-      await fse.outputFile(path.join(repoPath, 'env', 'secrets.yaml'), 'secrets:\n  - key: FOO\n    description: Token\n');
+    it.each([
+      { ns: '', options: {}, selector: '' },
+      { ns: 'app', options: { project: 'billing' }, selector: ' --project billing' },
+    ])('names the secret to remove when adding a variable with $options', async ({ ns, options, selector }) => {
+      await fse.outputFile(path.join(repoPath, 'manifest', 'projects.yaml'), YAML.stringify({
+        version: 1, projects: [{ id: 'billing', resources: { env: ['app'] } }],
+      }));
+      await fse.outputFile(path.join(repoPath, 'env', ns, 'secrets.yaml'), 'secrets:\n  - key: FOO\n    description: Token\n');
 
-      await envAdd('FOO', 'bar', {});
+      await envAdd('FOO', 'bar', options);
 
       expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('declares FOO as a secret'));
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining(`\`teamai env remove FOO --secret${selector}\``));
+    });
+
+    it.each([
+      { file: 'secrets.yaml', content: 'secrets:\n  - key: FOO\n    owner: team\n', secret: false },
+      { file: 'env.yaml', content: 'variables:\n  - key: FOO\n    value: bar\n    owner: team\n', secret: true },
+    ])('ignores entries with unknown fields in $file when checking for conflicts', async ({ file, content, secret }) => {
+      await fse.outputFile(path.join(repoPath, 'env', file), content);
+
+      await envAdd('FOO', secret ? undefined : 'bar', { secret });
+
+      expect(log.warn).not.toHaveBeenCalledWith(expect.stringContaining('declares FOO'));
+      expect(log.success).toHaveBeenCalledWith(secret ? 'Declared secret: FOO' : 'Added env variable: FOO=bar');
     });
 
     it('should add a new variable locally and show push hint', async () => {
@@ -1264,6 +1286,20 @@ scope: 'user',
     });
     afterEach(() => {
       process.exitCode = 0;
+    });
+
+    it.each([
+      { broken: 'secrets.yaml', target: 'env.yaml', secret: false },
+      { broken: 'env.yaml', target: 'secrets.yaml', secret: true },
+    ])('does not write $target when the conflict check cannot read $broken', async ({ broken, target, secret }) => {
+      await fse.outputFile(path.join(repoPath, 'env', broken), '[unterminated');
+
+      await envAdd('FOO', secret ? undefined : 'bar', { secret });
+
+      expect(process.exitCode).toBe(1);
+      expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Nothing was changed'));
+      expect(await fse.pathExists(path.join(repoPath, 'env', target))).toBe(false);
+      expect(log.success).not.toHaveBeenCalled();
     });
 
     it('declares a secret in env/secrets.yaml with its description and url, and no value', async () => {
