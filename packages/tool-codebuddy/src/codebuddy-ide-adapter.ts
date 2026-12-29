@@ -90,7 +90,7 @@ function parseImageBlock(block: IdeBlock, convDir: string): ImageBlock | null {
   if (!ref) return null;
 
   // data URI: decode base64 directly
-  const dataUri = ref.match(/^data:(image\/[a-z+]+);base64,(.+)$/i);
+  const dataUri = ref.match(/^data:(image\/[a-z+]+)(?:;[^,;=]+=[^,;]*)*;base64,(.+)$/i);
 
   if (dataUri) {
     return {
