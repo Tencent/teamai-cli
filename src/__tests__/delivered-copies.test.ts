@@ -2,12 +2,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
 import { execFileSync } from 'node:child_process';
-import { classifyCopy, contentHash, openLedger, removeDelivered, describeKeptDir, isRecordedFromTeamSkill, judgeRemoval, keepsTrackedCopy, ownsSkillDir, type DeliveredFile } from '../resources/delivered-copies.js';
+import { classifyCopy, contentHash, openLedger, removeDelivered, describeKeptDir, isRecordedFromTeamSkill, judgeRemoval, keepsTrackedCopy, ownsSkillDir, reportKept, type DeliveredFile } from '../resources/delivered-copies.js';
+import { log } from '@teamai/shared/log';
 import { skillOrigin } from '../resources/skills.js';
 import { commitTeamRepo } from './helpers/team-repo-history.js';
+
+vi.mock('@teamai/shared/log', () => ({
+  log: { persist: vi.fn(), info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), dim: vi.fn() },
+}));
 
 // #822 item 5: pull keeps a copy only when the record proves teamai wrote
 // other bytes there than the member has now.
@@ -258,6 +263,48 @@ describe('keepsTrackedCopy (#915)', () => {
 
     expect(await keepsTrackedCopy(copy)).toBe(true);
     expect(await keepsTrackedCopy(plain)).toBe(false);
+  });
+});
+
+describe('reportKept', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('sends a kept folder copy to its team folder, not to push', () => {
+    const ledger = openLedger({});
+    ledger.kept.push({ dest: '/w/.claude/rules/api-style.md', teamRelPath: 'rules/api-style/RULE.md', teamChanged: false, editAt: 'rules/api-style/' });
+
+    reportKept(ledger, 'user');
+
+    expect(vi.mocked(log.info).mock.calls.map(([message]) => String(message))).toEqual([
+      '[user] Kept /w/.claude/rules/api-style.md: you changed it since teamai delivered it. '
+      + 'Push does not take it from this copy: make the change in rules/api-style/ in the team repo, '
+      + 'or delete your copy and run `teamai pull --force` to get the team version back.',
+    ]);
+  });
+
+  it('warns a kept folder copy the team also changed to edit the team folder, not to push it', () => {
+    const ledger = openLedger({});
+    ledger.kept.push({ dest: '/w/.claude/agents/reviewer.md', teamRelPath: 'agents/reviewer/AGENT.md', teamChanged: true, editAt: 'agents/reviewer/' });
+
+    reportKept(ledger, 'workspace');
+
+    expect(vi.mocked(log.warn).mock.calls.map(([message]) => String(message))).toEqual([
+      '[workspace] Kept /w/.claude/agents/reviewer.md: you changed it, and the version teamai would deploy there (agents/reviewer/AGENT.md) has changed since. '
+      + 'Push does not take it from this copy: make the change in agents/reviewer/ in the team repo, '
+      + 'or delete your copy and run `teamai pull --force` to take that version.',
+    ]);
+  });
+
+  it('still sends a kept file copy to push', () => {
+    const ledger = openLedger({});
+    ledger.kept.push({ dest: '/w/.claude/rules/api.md', teamRelPath: 'rules/api.md', teamChanged: false });
+
+    reportKept(ledger, 'user');
+
+    expect(vi.mocked(log.info).mock.calls.map(([message]) => String(message))).toEqual([
+      '[user] Kept /w/.claude/rules/api.md: you changed it since teamai delivered it. '
+      + 'Share it with `teamai push`, or delete it and run `teamai pull --force` to get the team version back.',
+    ]);
   });
 });
 
