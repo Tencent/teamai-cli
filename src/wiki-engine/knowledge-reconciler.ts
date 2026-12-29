@@ -261,7 +261,7 @@ function keyTerms(page: PageRecord): string[] {
   }
 
   // CJK words (2-6 chars)
-  for (const m of page.text.matchAll(/[一-鿿]{2,6}/g)) {
+  for (const m of page.text.matchAll(/[\u3400-\u4DBF\u4E00-\u9FFF]{2,6}/g)) {
     terms.add(m[0]);
   }
 

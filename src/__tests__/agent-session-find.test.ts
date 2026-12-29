@@ -331,6 +331,21 @@ describe('AgentSession.find on OpenCode', () => {
     ]);
   });
 
+  it('uses the OpenCode message id only once when text follows a tool call in the same reply', async () => {
+    const session = opencodeExportFixture();
+    const reply = session.messages[1];
+    reply.content = [
+      { type: 'tool', id: 'call_1', name: 'read', state: { status: 'completed' } },
+      { type: 'text', text: 'Found the answer.' },
+    ];
+    plantOpencodeSession(dataHome, session);
+
+    const { messages } = await getAdapter('opencode').readSession({ sessionId: session.info.id });
+    expect(messages[1].messageId).toBe(reply.id);
+    expect(messages[3]).toMatchObject({ role: 'assistant', content: [{ type: 'text', text: 'Found the answer.' }] });
+    expect(messages[3].messageId).not.toBe(reply.id);
+  });
+
   it('returns the session redacted by default, and raw when scrub is false', async () => {
     const cwd = workspace('ws');
     const sessionId = plantOpencode(cwd, `token ${SECRET}`);
