@@ -85,10 +85,10 @@ export type FilesRow = RowCommon & {
     /** The root of a `workspaceUnder` or `cwdOnly` read: the project root unless the row says otherwise. */
     readonly root?: Spot;
   }[] | 'unknown';
-  /** Each gate's files: `config` for most; `settings` a second file (Pi's `defaultProjectTrust`); Cursor's `projects` and `cliConfig`; OpenClaw's `plugin`. A gate on the checkout names it. */
+  /** Each gate's files: `config` for most; `trust` for Grok's trusted folders; `settings` a second file (Pi's `defaultProjectTrust`); Cursor's `projects` and `cliConfig`; OpenClaw's `plugin`. A gate on the checkout names it. */
   readonly readGates?: readonly {
     readonly kind: ReadGateKind; readonly checkout?: Spot;
-    readonly config?: Spot; readonly settings?: Spot; readonly projects?: Spot; readonly cliConfig?: Spot; readonly plugin?: Spot;
+    readonly config?: Spot; readonly trust?: Spot; readonly settings?: Spot; readonly projects?: Spot; readonly cliConfig?: Spot; readonly plugin?: Spot;
   }[];
   /** OpenCode's `instructions` key (rules, blocks); null when the row omits it and the location has the field. */
   readonly activation?: PlaceSpec;

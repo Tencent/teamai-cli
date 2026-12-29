@@ -125,6 +125,8 @@ describe('teamai list / status resource coverage', () => {
   afterEach(async () => {
     spy.mockRestore();
     vi.unstubAllEnvs();
+    // process.exitCode is global: leaving it set would leak into the next case.
+    process.exitCode = undefined;
     await fse.remove(tmpDir);
   });
 
@@ -202,6 +204,27 @@ describe('teamai list / status resource coverage', () => {
     expect(out).not.toContain('super-secret-value');
     expect(out).toContain('env/secrets.yaml declares no secrets');
     expect(out).toContain('Team secrets were not resolved this run');
+    // `env list` fails on the same problem; a script reading the exit code must
+    // not read this listing as a working env.
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('list env exits 1 when env/env.yaml cannot be read, as env list does', async () => {
+    await fse.writeFile(path.join(repoPath, 'env', 'env.yaml'), 'variables: [ broken\n');
+
+    await list('env', { source: 'repo' });
+
+    expect(lines.join('\n')).toContain('env/env.yaml is not valid YAML');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('list hooks exits 1 when the team hooks cannot be resolved', async () => {
+    await fse.writeFile(path.join(repoPath, 'hooks', 'hooks.yaml'), 'hooks: [ broken\n');
+
+    await list('hooks', { source: 'repo' });
+
+    expect(lines.join('\n')).toContain('hooks/hooks.yaml does not parse');
+    expect(process.exitCode).toBe(1);
   });
 
   it('list rejects unknown types', async () => {
@@ -256,6 +279,7 @@ describe('teamai list / status resource coverage', () => {
     await list('mcp', { source: 'repo' });
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('server "hidden" has unknown key `role:`'));
     expect(lines.join('\n')).toContain('server "duplicate" is defined in both');
+    expect(process.exitCode).toBe(1);
   });
 
   it('list workflows shows each by the alias that starts it, then its name, whether it runs the team\'s file or teamai\'s default, and which team files cannot run', async () => {

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import {
     requireInit,
     saveLocalConfig,
@@ -7,6 +8,7 @@ import {
     saveStateForScope,
     loadTeamConfig,
 } from './config.js';
+import { pathExists } from './utils/fs.js';
 import { buildRolePullContext, resolveDesiredSkills } from './resources/desired.js';
 import { loadTagsConfig, collectTagStats, saveTagsConfig } from './utils/tags.js';
 import { log } from '@teamai/shared/log';
@@ -47,6 +49,36 @@ async function saveTagsScopeConfig(localConfig: LocalConfig): Promise<void> {
 }
 
 /**
+ * Trim each tag; null (after logging the refusal) when one is blank, since a
+ * blank tag matches no resource yet would be stored as if it named one (#2058).
+ */
+function trimTags(tags: string[]): string[] | null {
+    const trimmed = tags.map((tag) => tag.trim());
+
+    if (trimmed.some((tag) => tag === '')) {
+        log.error('A tag cannot be blank. Nothing was changed.');
+        process.exitCode = 1;
+
+        return null;
+    }
+
+    return trimmed;
+}
+
+function trimResourceName(resourceType: 'skills' | 'rules', name: string): string | null {
+    const trimmed = name.trim();
+
+    if (trimmed === '') {
+        log.error(`The ${resourceType === 'skills' ? 'skill' : 'rule'} name cannot be blank. Nothing was changed.`);
+        process.exitCode = 1;
+
+        return null;
+    }
+
+    return trimmed;
+}
+
+/**
  * List all available tags from the team repo's tags.yaml.
  * Shows tag name, skill count, and rule count.
  */
@@ -56,6 +88,15 @@ export async function tagsList(): Promise<void> {
     const tagsConfig = await loadTagsConfig(localConfig.repo.localPath);
 
     if (!tagsConfig) {
+        // loadTagsConfig returns null both for a missing file and for one that
+        // does not parse; saying "not configured yet" hides the broken file.
+        if (await pathExists(path.join(localConfig.repo.localPath, 'tags.yaml'))) {
+            log.error(`tags.yaml in ${localConfig.repo.localPath} could not be read. Fix it in the team repo, then run the command again.`);
+            process.exitCode = 1;
+
+            return;
+        }
+
         log.info('No tags.yaml found in team repo. Tags are not configured yet.');
 
         return;
@@ -105,12 +146,17 @@ export async function tagsList(): Promise<void> {
 /**
  * Subscribe to one or more tags.
  */
-export async function tagsSubscribe(tags: string[], options: GlobalOptions): Promise<void> {
-    if (tags.length === 0) {
+export async function tagsSubscribe(rawTags: string[], options: GlobalOptions): Promise<void> {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag. Example: teamai tags subscribe hai gpu');
+        process.exitCode = 1;
 
         return;
     }
+
+    const tags = trimTags(rawTags);
+
+    if (!tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const existing = new Set(localConfig.subscribedTags ?? []);
@@ -149,21 +195,30 @@ export async function tagsSubscribe(tags: string[], options: GlobalOptions): Pro
 /**
  * Unsubscribe from one or more tags.
  */
-export async function tagsUnsubscribe(tags: string[], options: GlobalOptions): Promise<void> {
-    if (tags.length === 0) {
+export async function tagsUnsubscribe(rawTags: string[], options: GlobalOptions): Promise<void> {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag. Example: teamai tags unsubscribe hai');
+        process.exitCode = 1;
 
         return;
     }
+
+    const tags = trimTags(rawTags);
+
+    if (!tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const existing = new Set(localConfig.subscribedTags ?? []);
 
     const removed: string[] = [];
 
+    // Match stored entries by their trimmed value, so a padded tag stored
+    // before #2058 can still be unsubscribed.
     for (const tag of tags) {
-        if (existing.has(tag)) {
-            existing.delete(tag);
+        const stored = [...existing].filter((entry) => entry.trim() === tag);
+
+        if (stored.length > 0) {
+            for (const entry of stored) existing.delete(entry);
             removed.push(tag);
         }
     }
@@ -196,15 +251,21 @@ export async function tagsUnsubscribe(tags: string[], options: GlobalOptions): P
  */
 export async function tagsAdd(
     resourceType: 'skills' | 'rules',
-    name: string,
-    tags: string[],
+    rawName: string,
+    rawTags: string[],
     options: GlobalOptions,
 ): Promise<void> {
-    if (tags.length === 0) {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag. Example: teamai tags add skills hai-deploy hai infra');
+        process.exitCode = 1;
 
         return;
     }
+
+    const name = trimResourceName(resourceType, rawName);
+    const tags = name === null ? null : trimTags(rawTags);
+
+    if (name === null || !tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const repoPath = localConfig.repo.localPath;
@@ -212,6 +273,15 @@ export async function tagsAdd(
     let tagsConfig = await loadTagsConfig(repoPath);
 
     if (!tagsConfig) {
+        // A file that exists but does not parse must not be replaced: that would
+        // drop every tag the team had. Only a missing file starts a new one.
+        if (await pathExists(path.join(repoPath, 'tags.yaml'))) {
+            log.error(`tags.yaml in ${repoPath} could not be read, so it was left unchanged. Fix it, then run the command again.`);
+            process.exitCode = 1;
+
+            return;
+        }
+
         tagsConfig = { skills: {}, rules: {} };
     }
 
@@ -240,15 +310,21 @@ export async function tagsAdd(
  */
 export async function tagsRemove(
     resourceType: 'skills' | 'rules',
-    name: string,
-    tags: string[],
+    rawName: string,
+    rawTags: string[],
     options: GlobalOptions,
 ): Promise<void> {
-    if (tags.length === 0) {
+    if (rawTags.length === 0) {
         log.error('Please specify at least one tag to remove.');
+        process.exitCode = 1;
 
         return;
     }
+
+    const name = trimResourceName(resourceType, rawName);
+    const tags = name === null ? null : trimTags(rawTags);
+
+    if (name === null || !tags) return;
 
     const localConfig = await resolveTagsScope(options);
     const repoPath = localConfig.repo.localPath;
@@ -256,7 +332,12 @@ export async function tagsRemove(
     const tagsConfig = await loadTagsConfig(repoPath);
 
     if (!tagsConfig) {
-        log.error('No tags.yaml found in team repo.');
+        const exists = await pathExists(path.join(repoPath, 'tags.yaml'));
+
+        log.error(exists
+            ? `tags.yaml in ${repoPath} could not be read, so nothing was removed. Fix it, then run the command again.`
+            : 'No tags.yaml found in team repo.');
+        process.exitCode = 1;
 
         return;
     }
@@ -271,7 +352,7 @@ export async function tagsRemove(
     }
 
     const toRemove = new Set(tags);
-    const remaining = existing.filter((t) => !toRemove.has(t));
+    const remaining = existing.filter((t) => !toRemove.has(t.trim()));
 
     if (remaining.length === existing.length) {
         log.info(`None of the specified tags were found on ${resourceType}/${name}.`);

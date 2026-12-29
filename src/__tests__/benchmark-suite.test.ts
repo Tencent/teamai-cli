@@ -586,4 +586,30 @@ describe('suite sync', () => {
     expect(valid).not.toBeNull();
     expect(await loadCachedSuite(config, 'fix')).toEqual(valid);
   });
+
+  it('keeps cached suites when the roles manifest cannot be parsed (#2278)', async () => {
+    const config = team({ 'manifest/roles.yaml': ROLES, ...suiteAt('fix', 'fix') });
+    await syncTeamDefinitions(config);
+    const cached = await loadCachedSuite(config, 'fix');
+    write(config.repo.localPath, { 'manifest/roles.yaml': 'roles: [\n' });
+
+    const result = await syncTeamDefinitions(config);
+
+    expect(result.invalid).toEqual([expect.objectContaining({
+      file: 'manifest/roles.yaml',
+      message: 'the roles or projects manifest could not be read; benchmark caches were left unchanged',
+    })]);
+    expect(cached).not.toBeNull();
+    expect(await loadCachedSuite(config, 'fix')).toEqual(cached);
+  });
+
+  it('still drops a cached suite the team removed when the manifest can be read', async () => {
+    const config = team(suiteAt('fix', 'fix'));
+    await syncTeamDefinitions(config);
+    fs.rmSync(path.join(config.repo.localPath, 'benchmarks'), { recursive: true, force: true });
+
+    await syncTeamDefinitions(config);
+
+    expect(await loadCachedSuite(config, 'fix')).toBeNull();
+  });
 });

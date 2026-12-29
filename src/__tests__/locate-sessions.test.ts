@@ -84,6 +84,8 @@ const ROWS: readonly (FilesRow | OtherRow)[] = [
   store('joycode', '~/.joycode/sessions', { source: 'JoyCode: rollout JSONL under ~/.joycode/sessions (packages/tool-core/src/formats/codex.ts)' }),
   store('joycode', '/joycode/sessions', { env: { JOYCODE_HOME: '/joycode' }, source: 'JoyCode Desktop: JOYCODE_HOME moves the rollout store' }),
   store('joycode', '/joycode/sessions', { scope: 'project', env: { JOYCODE_HOME: '/joycode' }, source: 'JoyCode Desktop: project sessions use the user-view store under JOYCODE_HOME' }),
+  store('grok', '/grok/sessions', { env: { GROK_HOME: '/grok' }, source: 'Grok CLI: one directory per session under $GROK_HOME/sessions' }),
+  store('grok', '/grok/sessions', { scope: 'project', env: { GROK_HOME: '/grok' }, source: 'Grok CLI: project sessions use the user-view store under GROK_HOME' }),
   { tool: 'my-tool', scope: 'user', channel: 'unknown', existingDirs: [], installed: null, gates: 'none', source: 'a custom tool id has no descriptor' },
 ];
 
