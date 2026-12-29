@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 import { syncScorersThenWorkflows } from '../scorers/team-sync.js';
-import { getUserConfigPath, type LocalConfig } from '../types.js';
+import { getBusinessRoot, getDataHome, getUserConfigPath, isSelfMode, managedMcpWorkspaceId, type LocalConfig } from '../types.js';
 
 const state = vi.hoisted(() => ({ config: undefined as LocalConfig | undefined }));
 
@@ -892,6 +892,44 @@ steps:
 
     expect(await capture(() => workflowStart('ship', { describe: true }))).toMatchObject({ data: { name: 'ship', description: 'Ship from the project' } });
     expect(await capture(() => workflowStart('nowhere', { describe: true }))).toMatchObject({ error: { code: 'workflow_not_found' } });
+  });
+
+  /** The cache file `name` syncs to `config`'s scope, which a test writes directly to corrupt. */
+  function cacheFileOf(config: LocalConfig, name: string): string {
+    const home = getDataHome(config);
+    const dir = isSelfMode(config)
+      ? path.join(home, 'workspaces', managedMcpWorkspaceId(getBusinessRoot(config)), 'workflows', 'cache')
+      : path.join(home, 'workflows', 'cache');
+
+    return path.join(dir, `${name}.json`);
+  }
+
+  it('answers workflow_not_found for a project cache file another process corrupted, without standing the user scope\'s version in', async () => {
+    const { project } = await installs();
+    fs.writeFileSync(path.join(project.repo.localPath, 'workflows', 'ship.yaml'), ship('Ship from the project'));
+    await syncScorersThenWorkflows(project);
+    expect(await capture(() => workflowStart('ship', { describe: true }))).toMatchObject({ data: { name: 'ship', description: 'Ship from the project' } });
+
+    fs.writeFileSync(cacheFileOf(project, 'ship'), 'not json at all');
+
+    expect(await capture(() => workflowStart('ship', { describe: true }))).toMatchObject({ error: { code: 'workflow_not_found' } });
+    expect(await capture(() => workflowStart('ship', { driver: 'skill', describe: true }))).toMatchObject({ error: { code: 'workflow_not_found' } });
+  });
+
+  it('starts no run, in either scope, for a project cache file another process corrupted', async () => {
+    const { project, user } = await installs();
+    fs.writeFileSync(path.join(project.repo.localPath, 'workflows', 'ship.yaml'), ship('Ship from the project'));
+    await syncScorersThenWorkflows(project);
+    fs.writeFileSync(cacheFileOf(project, 'ship'), 'not json at all');
+
+    expect(await capture(() => workflowStart('ship', {}))).toMatchObject({ error: { code: 'workflow_not_found' } });
+
+    const runsIn = (config: LocalConfig): string[] => {
+      try { return fs.readdirSync(runsDir(config)).sort(); } catch { return []; }
+    };
+
+    expect(runsIn(project)).toEqual([]);
+    expect(runsIn(user)).toEqual([]);
   });
 });
 

@@ -18,8 +18,8 @@ interface RunResult {
   stderr: string;
 }
 
-function runCLI(args: string[], cwd: string): Promise<RunResult> {
-  const env: NodeJS.ProcessEnv = { ...process.env, FORCE_COLOR: '0' };
+function runCLI(args: string[], cwd: string, overrides: NodeJS.ProcessEnv = {}): Promise<RunResult> {
+  const env: NodeJS.ProcessEnv = { ...process.env, FORCE_COLOR: '0', ...overrides };
   delete env.CLAUDE_CONFIG_DIR;
   delete env.CODEX_HOME;
   return new Promise((resolve) => {
@@ -124,5 +124,68 @@ steps:
     expect(envelope(started.stdout)).toMatchObject({ data: { done: { outcome: 'succeeded' } } });
     expect(fs.readFileSync(path.join(out, 'label.txt'), 'utf8')).toBe('typo');
     expect(fs.existsSync(path.join(out, 'many.txt'))).toBe(false);
+  });
+
+  it('asks the skill driver only for inputs without defaults and uses omitted or explicitly supplied values', async () => {
+    const init = await runCLI(['init', '--self', '--agent', 'claude', '--force'], repo);
+    expect(init.code, `${init.stdout}\n${init.stderr}`).toBe(0);
+
+    const workflows = path.join(repo, '.teamai', 'workflows');
+    fs.mkdirSync(workflows, { recursive: true });
+    fs.writeFileSync(path.join(workflows, 'default-input.yaml'), `schemaVersion: v1alpha1
+name: default-input
+description: Select an ending from an input.
+invoke: allow
+private: true
+inputs: { enabled: boolean }
+defaults:
+  inputs: { enabled: false }
+ends: { disabled: succeeded, enabled: failed }
+steps:
+  - id: check
+    if: inputs.enabled == false
+    end: disabled
+  - id: otherwise
+    needs: []
+    end: enabled
+`);
+    fs.writeFileSync(path.join(workflows, 'mixed-inputs.yaml'), `schemaVersion: v1alpha1
+name: mixed-inputs
+description: Require a title and default the enabled flag.
+invoke: allow
+inputs: { title: string, enabled: boolean }
+defaults:
+  inputs: { enabled: false }
+ends: { done: succeeded }
+steps:
+  - id: finish
+    end: done
+`);
+    git(['add', '.teamai/workflows'], repo);
+    git(['commit', '-q', '-m', 'Add input workflows'], repo);
+    const pulled = await runCLI(['pull'], repo);
+    expect(pulled.code, `${pulled.stdout}\n${pulled.stderr}`).toBe(0);
+    expect(`${pulled.stdout}\n${pulled.stderr}`).not.toContain('has no runnable version');
+
+    const env = { TEAMAI_MODE: 'unattended' };
+    const skill = (name: string, ...args: string[]) => runCLI(['workflow', 'start', name, '--driver', 'skill', ...args], repo, env);
+    const described = await skill('default-input', '--describe');
+    expect(described.code, `${described.stdout}\n${described.stderr}`).toBe(0);
+    expect(envelope(described.stdout).data).toMatchObject({ describe: {
+      workflow: { inputs: { enabled: { type: 'boolean' } }, defaultedInputs: ['enabled'] },
+      ask: { kind: 'start' },
+    } });
+    expect(described.stdout).not.toContain('{inputs}');
+
+    const mixed = await skill('mixed-inputs', '--describe');
+    expect(mixed.code, `${mixed.stdout}\n${mixed.stderr}`).toBe(0);
+    expect(envelope(mixed.stdout).data).toMatchObject({ describe: { ask: { inputs: [{ name: 'title', type: { type: 'string' } }] } } });
+
+    const started = await skill('default-input');
+    expect(started.code, `${started.stdout}\n${started.stderr}`).toBe(0);
+    expect(envelope(started.stdout).data).toMatchObject({ turn: { actions: [expect.objectContaining({ kind: 'done', outcome: 'succeeded' })] } });
+
+    const overridden = await skill('default-input', '--inputs', '{"enabled":true}');
+    expect(envelope(overridden.stdout).data).toMatchObject({ turn: { actions: [expect.objectContaining({ kind: 'done', outcome: 'failed' })] } });
   });
 });

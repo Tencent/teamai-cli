@@ -3,7 +3,7 @@
  * `source`, so it is a regression already, and, for a session, the learnings whose frontmatter `session` names it.
  * `digest --json` and the dashboard's Scorers page read the same links.
  */
-import matter from 'gray-matter';
+import { parseMatter } from '../utils/frontmatter.js';
 import { listCachedSuites } from '../benchmark/suite-cache.js';
 import type { LocalConfig } from '../types.js';
 import { canonicalJson } from '../utils/canonical-json.js';
@@ -37,7 +37,7 @@ async function learningsBySession(config: LocalConfig): Promise<Map<string, Link
     let data: unknown;
 
     try {
-      ({ data } = matter(await readFileSafe(absPath) ?? ''));
+      ({ data } = parseMatter(await readFileSafe(absPath) ?? ''));
     } catch {
       continue;
     }

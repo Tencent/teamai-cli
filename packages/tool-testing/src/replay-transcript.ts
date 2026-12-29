@@ -38,13 +38,15 @@ export type RecordedTranscript = {
 
 /** Write `transcript` into `target.store` as the tool would for the session `target.sessionId` of `target.cwd`. */
 export function replayTranscript(transcript: RecordedTranscript, target: ReplayTarget): void {
-  const fill = (text: string): string => text.replaceAll('{{cwd}}', target.cwd).replaceAll('{{sessionId}}', target.sessionId);
-
   const files = 'files' in transcript
     ? transcript.files(target)
     : [[transcript.place(target.store, target.cwd, target.sessionId), transcript.text] as const];
 
   for (const [file, text] of files) {
+    // A recorded JSON names its workspace inside a string, where the backslashes of a Windows path must be escaped.
+    const cwd = /\.jsonl?$/u.test(file) ? JSON.stringify(target.cwd).slice(1, -1) : target.cwd;
+    const fill = (value: string): string => value.replaceAll('{{cwd}}', cwd).replaceAll('{{sessionId}}', target.sessionId);
+
     fs.mkdirSync(path.dirname(file), { recursive: true });
     writeRegularFileSync(file, fill(text));
   }

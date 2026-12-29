@@ -255,11 +255,12 @@ describe('dashboard scorer results', () => {
 
   it.each([
     ['a scorer file', 'review-quality.md', [], 'review-quality'],
-    ['a scorer folder in a namespace', 'ops/review-quality/SCORER.md', [{ path: 'checklist.md', content: 'Look for a regression test.\n' }], 'review-quality'],
+    ['a scorer folder in a namespace', 'ops/review-quality/SCORER.md', [{ path: 'résumé.md', content: 'Look for a regression test.\n' }], 'review-quality'],
     ['the scorer file SCORER at the scorers root, beside another scorer', 'SCORER.md', [], 'SCORER'],
   ] as const)('pairs hand labels with an older rubric of %s by the values the scorer listed at its team revision', async (_form, file, support, scorer) => {
     const { config } = team();
     const repo = config.repo.localPath;
+    git(repo, 'config', 'core.quotePath', 'true');
     const rubric = (prompt: string) => `---\nlabels:\n  - { value: good, score: 1, description: Fixed it }\n  - { value: missed-bug, score: 0, description: Left the bug }\npassingScore: 1\n---\n${prompt}\n`;
     const commit = (prompt: string) => {
       write(path.join(repo, 'scorers', ...file.split('/')), rubric(prompt));
