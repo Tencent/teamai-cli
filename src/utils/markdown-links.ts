@@ -257,6 +257,7 @@ function decodeCharacterReferences(text: string): string {
 
     if (codePoint !== undefined) {
       const surrogate = codePoint >= 0xd800 && codePoint <= 0xdfff;
+
       return codePoint > 0 && codePoint <= 0x10ffff && !surrogate ? String.fromCodePoint(codePoint) : '\ufffd';
     }
 
