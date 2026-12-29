@@ -54,17 +54,20 @@ function recordName(key: PublishedKey): string {
 
 /** Whether this data home archived `key`, or recorded it as one it can never archive from here. */
 async function hasRecord(config: LocalConfig, key: PublishedKey): Promise<boolean> {
-  return fs.stat(recordFile(config, key)).then(() => true, () => false);
+  return (await recordedAt(config, key)) !== undefined;
 }
 
 /** Whether this data home archived session `ref`. */
 const isRecorded = (config: LocalConfig, ref: ArchiveSessionRef): Promise<boolean> => hasRecord(config, platformKey(ref));
 
-const RecordTimeSchema = z.union([z.object({ publishedAt: z.string() }), z.object({ skippedAt: z.string() })]);
+const TimestampSchema = z.string().refine((value) => Number.isFinite(Date.parse(value)));
+const RecordTimeSchema = z.union([z.object({ publishedAt: TimestampSchema }), z.object({ skippedAt: TimestampSchema })]);
 
 /** When this data home last archived session `ref`; Infinity for one it can never archive from here, undefined for none. */
-async function archivedAt(config: LocalConfig, ref: ArchiveSessionRef): Promise<number | undefined> {
-  const text = await readFileSafe(recordFile(config, platformKey(ref)));
+const archivedAt = (config: LocalConfig, ref: ArchiveSessionRef): Promise<number | undefined> => recordedAt(config, platformKey(ref));
+
+async function recordedAt(config: LocalConfig, key: PublishedKey): Promise<number | undefined> {
+  const text = await readFileSafe(recordFile(config, key));
 
   if (text === null) return undefined;
 

@@ -91,6 +91,18 @@ describe('findStaleEntries locates an entry by the id its votes are kept under',
     expect(entries[0]).toMatchObject({ docId: 'naming', type: 'rules' });
   });
 
+  it('finds a namespaced doc under a subdirectory', async () => {
+    writeFile(path.join(docsDir, 'pay', 'refund.md'), '# refund\n');
+    writeVotes('alice', { 'pay/refund': { recalled: 5, upvoted: 0 } });
+    writeVotes('bob', { 'pay/refund': { recalled: 3, upvoted: 0 } });
+
+    const entries = await findStaleEntries(votesDir, { docs: docsDir, rules: rulesDir, skills: skillsDir }, gates);
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ docId: 'pay/refund', type: 'docs' });
+    expect(entries[0].path).toBe(path.join(docsDir, 'pay', 'refund.md'));
+  });
+
   it('finds a flat skill, whose id names a directory rather than a file', async () => {
     writeFile(path.join(skillsDir, 'flat-skill', 'SKILL.md'), '---\nname: flat-skill\n---\n');
     writeVotes('alice', { 'flat-skill': { recalled: 5, upvoted: 0 } });
@@ -130,6 +142,56 @@ describe('findStaleEntries locates an entry by the id its votes are kept under',
     writeFile(path.join(tmp, 'escape', 'SKILL.md'), '---\nname: escape\n---\n');
     writeVotes('alice', { '../escape': { recalled: 5, upvoted: 0 } });
     writeVotes('bob', { '../escape': { recalled: 5, upvoted: 0 } });
+
+    const entries = await findStaleEntries(votesDir, { docs: docsDir, rules: rulesDir, skills: skillsDir }, gates);
+
+    expect(entries).toEqual([]);
+  });
+
+  it('does not walk out of docs/ or rules/ when a vote id traverses or is absolute', async () => {
+    const outsideDoc = path.join(tmp, 'outside.md');
+    writeFile(outsideDoc, '# secret outside repo\n');
+    writeFile(path.join(tmp, 'repo', 'sibling.md'), '# sibling outside docs\n');
+
+    writeVotes('alice', {
+      '../../outside': { recalled: 5, upvoted: 0 },
+      '../sibling': { recalled: 5, upvoted: 0 },
+      '..\\..\\outside': { recalled: 5, upvoted: 0 },
+      [outsideDoc]: { recalled: 5, upvoted: 0 },
+    });
+    writeVotes('bob', {
+      '../../outside': { recalled: 5, upvoted: 0 },
+      '../sibling': { recalled: 5, upvoted: 0 },
+      '..\\..\\outside': { recalled: 5, upvoted: 0 },
+      [outsideDoc]: { recalled: 5, upvoted: 0 },
+    });
+
+    const entries = await findStaleEntries(votesDir, { docs: docsDir, rules: rulesDir, skills: skillsDir }, gates);
+
+    expect(entries).toEqual([]);
+  });
+
+  it('ignores symlinked directories inside docs/, rules/, and skills/ that escape the root', async () => {
+    const outsideDir = path.join(tmp, 'outside-dir');
+    writeFile(path.join(outsideDir, 'leaked.md'), '# leaked doc\n');
+    writeFile(path.join(outsideDir, 'SKILL.md'), '---\nname: linked-skill\n---\n# leaked skill\n');
+
+    fs.mkdirSync(skillsDir, { recursive: true });
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    fs.symlinkSync(outsideDir, path.join(docsDir, 'linked'), linkType);
+    fs.symlinkSync(outsideDir, path.join(rulesDir, 'linked-rule'), linkType);
+    fs.symlinkSync(outsideDir, path.join(skillsDir, 'linked-skill'), linkType);
+
+    writeVotes('alice', {
+      'linked/leaked': { recalled: 5, upvoted: 0 },
+      'linked-rule/leaked': { recalled: 5, upvoted: 0 },
+      'linked-skill': { recalled: 5, upvoted: 0 },
+    });
+    writeVotes('bob', {
+      'linked/leaked': { recalled: 5, upvoted: 0 },
+      'linked-rule/leaked': { recalled: 5, upvoted: 0 },
+      'linked-skill': { recalled: 5, upvoted: 0 },
+    });
 
     const entries = await findStaleEntries(votesDir, { docs: docsDir, rules: rulesDir, skills: skillsDir }, gates);
 

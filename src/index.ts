@@ -2462,7 +2462,7 @@ maintenanceCmd
     const namespaces = await safeDeliveredLearningsNamespaces(paths.config, 'recall maintenance');
     const { DefaultFolders } = await import('./default-folders.js');
     const { params } = await DefaultFolders.load({ kind: 'workflows', name: 'teamai-draft-learning-updates' }, paths.config);
-    process.stdout.write(`${JSON.stringify(await DraftLearningUpdates.context({ path: cmdOpts.path, docId: cmdOpts.docId }, paths.votesDir, paths.learningsReadDirs, { limit: params.max_related, namespaces }))}\n`);
+    process.stdout.write(`${JSON.stringify(await DraftLearningUpdates.context({ path: cmdOpts.path, docId: cmdOpts.docId }, paths.votesDir, paths.learningsReadDirs, { limit: params.max_related, namespaces, repoPath: paths.repoPath }))}\n`);
   });
 
 maintenanceCmd
@@ -2472,8 +2472,11 @@ maintenanceCmd
   .requiredOption('--draft <text>', 'The draft\'s content')
   .action(async (cmdOpts: { path: string; draft: string }) => {
     setStderrOnly(true);
+    const paths = await maintenanceVerbPaths({ dryRun: true });
+
+    if (!paths) return;
     const { DraftLearningUpdates } = await import('./maintenance/index.js');
-    process.stdout.write(`${JSON.stringify(await DraftLearningUpdates.writeDraft(cmdOpts.path, cmdOpts.draft))}\n`);
+    process.stdout.write(`${JSON.stringify(await DraftLearningUpdates.writeDraft(cmdOpts.path, cmdOpts.draft, paths.repoPath))}\n`);
   });
 
 maintenanceCmd

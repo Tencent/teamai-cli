@@ -24,7 +24,7 @@ import { SessionOutcomeEventSchema, uniqueOutcomes, type SessionOutcomeEvent, ty
 import { readCopilotShutdown } from './token-usage/formats/copilot-shutdown.js';
 import { type TokenRequest } from '@teamai/tool-core/tokens';
 import { priceTokens } from './token-usage/pricing.js';
-import { descriptorOf, toolOf } from './tool-registry.js';
+import { baseDescriptorOf, descriptorOf, toolOf } from './tool-registry.js';
 import { HookStdinSchema, type HookStdin } from './hook-dispatch.js';
 import type { ShippedDescriptor } from './tools.js';
 
@@ -2569,16 +2569,14 @@ export async function hookScopeDir(hookData: HookStdin, tool: string): Promise<s
 }
 
 /**
- * The hosts whose hook payload names the extension host's own directory instead
- * of the workspace the session works in: the CodeBuddy plugin sends the
- * extension host's (#1516). Their scope comes from the workspace the session
- * recorded. Every other host's payload names the workspace itself, so its scope
- * stays what that directory holds — a directory without teamai runs no team
- * handlers (#748), and another repository's work is never reported to the team
- * the session started in.
+ * A host whose hook payload names its own directory instead of the workspace
+ * the session works in (the CodeBuddy plugin sends the extension host's,
+ * #1516; Cursor runs hooks from ~/.cursor, #2542) resolves its scope from the
+ * workspace the session recorded. Every other host's payload names the
+ * workspace itself, so its scope stays what that directory holds — a directory
+ * without teamai runs no team handlers (#748), and another repository's work is
+ * never reported to the team the session started in.
  */
-const HOSTS_SENDING_OWN_CWD = new Set(['codebuddy']);
-
 /**
  * The scope a hook reports to, and the directory it works in: the payload's
  * own, or — for a host that sends the extension host's directory — the
@@ -2594,7 +2592,7 @@ export async function resolveHookScopeFor(hookData: HookStdin, tool: string): Pr
   // ones below sends the workspace.
   const dir = resolveHookCwd(hookData);
 
-  if (!HOSTS_SENDING_OWN_CWD.has(tool)) return { config, dir };
+  if (!baseDescriptorOf(tool)?.hooks.sendsOwnCwd) return { config, dir };
 
   // A scope the payload's own directory holds is the one the session works in.
   if (config && config.scope === 'project') return { config, dir };

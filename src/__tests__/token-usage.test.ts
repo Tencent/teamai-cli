@@ -137,13 +137,15 @@ const codex = {
 
 describe('readTokenUsage: codex-rollout', () => {
   it('reads one request per response, on the model of its turn', async () => {
+    const first = codex.record('resp_1', codexUsage(26_858, 0, 132), codexUsage(26_858, 0, 132));
     const file = transcript([
       codex.meta(),
       codex.turn('gpt-6.1-sol'),
-      codex.record('resp_1', codexUsage(26_858, 0, 132), codexUsage(26_858, 0, 132)),
+      first,
       codex.count(codexUsage(26_858, 0, 132), codexUsage(26_858, 0, 132)),
       codex.turn('gpt-6.1-terra'),
       codex.record('resp_2', codexUsage(30_000, 26_000, 400), codexUsage(56_858, 26_000, 532)),
+      first,
     ], 'rollout.jsonl');
 
     const reading = await readTokenUsage('codex-rollout', { transcriptPath: file, sessionId: THREAD, settled: true });
@@ -232,12 +234,34 @@ describe('readTokenUsage: codebuddy', () => {
     },
   });
 
+  it('keeps CLI usage and later requests when a timestamp is outside the Date range', async () => {
+    const file = transcript([
+      { ...item('message', 'early', 'model', { prompt_tokens: 11 }), timestamp: 1e18 },
+      item('message', 'later', 'model', { prompt_tokens: 33 }),
+    ]);
+    const reading = await readTokenUsage('codebuddy', { transcriptPath: file, sessionId: 'session', settled: true });
+
+    expect(reading.tokens.input).toBe(44);
+    expect(reading.requests.map(({ key, timestamp }) => [key, timestamp])).toEqual([
+      ['early', ''], ['later', '2026-10-26T07:33:20.000Z'],
+    ]);
+  });
+
+  it('keeps IDE usage when a request start is outside the Date range', async () => {
+    const file = transcript([{ requests: [{ id: 'r1', startedAt: -1e18, usage: { inputTokens: 21 } }] }], 'index.json');
+    const reading = await readTokenUsage('codebuddy', { transcriptPath: file, sessionId: 'session', settled: true });
+
+    expect(reading.tokens.input).toBe(21);
+    expect(reading.requests).toMatchObject([{ key: 'r1', timestamp: '' }]);
+  });
+
   it('reads each CLI request once by message id, on the model it ran', async () => {
     const file = transcript([
       { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'add a retry' }] },
       item('message', 'm1', 'claude-sonnet-5-5', { prompt_tokens: 12_000, completion_tokens: 300, cache_read_input_tokens: 9_000, credit: 0.5 }),
       // A model-usage item repeats a message's usage when the message was not saved with it.
       item('model-usage', 'm1', 'claude-sonnet-5-5', { prompt_tokens: 12_000, completion_tokens: 300, cache_read_input_tokens: 9_000, credit: 0.5 }),
+      item('message', 'm2', 'deepseek-v4.1-flash', { prompt_tokens: 0, completion_tokens: 0 }),
       item('model-usage', 'm2', 'deepseek-v4.1-flash', { prompt_tokens: 4_000, completion_tokens: 80 }),
     ], 'cb-session.jsonl');
 
