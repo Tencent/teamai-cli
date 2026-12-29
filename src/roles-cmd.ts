@@ -2,7 +2,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { autoDetectInit } from './config.js';
 import { saveScopeSelection } from './scope-selection.js';
-import { loadRolesManifest, saveRolesManifest, findRole, listRoleIds } from './roles.js';
+import { loadRolesManifest, saveRolesManifest, findRole, listRoleIds, ROLE_RESOURCE_TYPES, NAMESPACED_RESOURCE_TYPES } from './roles.js';
 import type { RolesManifest, TeamRole } from './roles.js';
 import { ROLE_ASSIGNMENTS_FILE, type RoleSource } from './role-assignments.js';
 import { pathExists } from './utils/fs.js';
@@ -10,7 +10,7 @@ import { log } from '@teamai/shared/log';
 import { pullLatest, runManifestEdit, pushManifestChange } from './manifest-edit.js';
 import type { GlobalOptions, LocalConfig, TeamaiConfig } from './types.js';
 import { askQuestion, askConfirmation } from './utils/prompt.js';
-import { namespacesNamingNothing, withoutNamespaces } from './namespace-resolver.js';
+import { namespacesNamedBy, namespacesNamingNothing } from './namespace-resolver.js';
 
 /**
  * Parse a comma-separated string into a trimmed, non-empty string array.
@@ -482,6 +482,15 @@ export async function rolesRemove(
 
 // ─── roles update ───────────────────────────────────────
 
+function describeRoleResources(resources: TeamRole['resources']): string {
+    const lists = ROLE_RESOURCE_TYPES.map((type) => resources[type] ?? []);
+    const same = lists.every((list) => list.length === lists[0].length && list.every((ns, i) => ns === lists[0][i]));
+
+    if (same) return `namespaces: ${lists[0].join(', ') || '(none)'}`;
+
+    return ROLE_RESOURCE_TYPES.map((type) => `${type}: ${(resources[type] ?? []).join(', ') || '(none)'}`).join('; ');
+}
+
 export async function rolesUpdate(
     roleId: string,
     options: GlobalOptions & {
@@ -490,8 +499,10 @@ export async function rolesUpdate(
         description?: string;
     },
 ): Promise<void> {
-    const hasAddNs = options.addNamespaces !== undefined;
-    const hasRemoveNs = options.removeNamespaces !== undefined;
+    const toAdd = options.addNamespaces !== undefined ? parseNamespaces(options.addNamespaces) : [];
+    const toRemove = options.removeNamespaces !== undefined ? parseNamespaces(options.removeNamespaces) : [];
+    const hasAddNs = toAdd.length > 0;
+    const hasRemoveNs = toRemove.length > 0;
     const hasDesc = options.description !== undefined;
 
     if (!hasAddNs && !hasRemoveNs && !hasDesc) {
@@ -525,55 +536,53 @@ export async function rolesUpdate(
             return;
         }
 
-        // Build updated namespaces (immutable)
-        let updatedNamespaces = [...existingRole.resources.skills];
-
-        if (hasAddNs) {
-            const toAdd = parseNamespaces(options.addNamespaces!);
-            const existing = new Set(updatedNamespaces);
-
-            for (const ns of toAdd) {
-                if (!existing.has(ns)) {
-                    updatedNamespaces.push(ns);
-                    existing.add(ns);
-                }
-            }
-        }
+        const roleNamespaces = [
+            ...new Set(ROLE_RESOURCE_TYPES.flatMap((type) => existingRole.resources[type] ?? [])),
+        ];
 
         if (hasRemoveNs) {
-            const toRemove = parseNamespaces(options.removeNamespaces!);
-            const namingNothing = namespacesNamingNothing(updatedNamespaces, toRemove);
+            const namingNothing = namespacesNamingNothing(roleNamespaces, toRemove);
 
             if (namingNothing.length > 0) {
                 log.error(
                     `Role "${roleId}" has no namespace ${namingNothing.map((name) => `"${name}"`).join(', ')}. `
-                    + `Its namespaces: ${existingRole.resources.skills.join(', ')}. Nothing was changed.`,
+                    + `Its namespaces: ${roleNamespaces.join(', ')}. Nothing was changed.`,
                 );
                 process.exitCode = 1;
 
                 return;
             }
-
-            updatedNamespaces = withoutNamespaces(updatedNamespaces, toRemove);
         }
 
-        if ((hasAddNs || hasRemoveNs) && updatedNamespaces.length === 0) {
-            log.error('Cannot remove all namespaces. A role must have at least one namespace.');
-            process.exitCode = 1;
+        const removals = hasRemoveNs ? new Set(namespacesNamedBy(roleNamespaces, toRemove)) : new Set<string>();
+        let resources: TeamRole['resources'] = existingRole.resources;
 
-            return;
+        if (hasAddNs || hasRemoveNs) {
+            // Each resource type keeps its own list, so a hand-edited per-type layout survives.
+            resources = { ...existingRole.resources };
+
+            for (const type of ROLE_RESOURCE_TYPES) {
+                const next = (existingRole.resources[type] ?? []).filter((ns) => !removals.has(ns));
+
+                for (const ns of toAdd) {
+                    if (!next.includes(ns)) next.push(ns);
+                }
+
+                resources[type] = next;
+            }
+
+            if (NAMESPACED_RESOURCE_TYPES.every((type) => (resources[type] ?? []).length === 0)) {
+                log.error('Cannot remove all namespaces. A role must have at least one namespace.');
+                process.exitCode = 1;
+
+                return;
+            }
         }
 
         const updatedRole: TeamRole = {
             ...existingRole,
             description: hasDesc ? options.description! : existingRole.description,
-            resources: hasAddNs || hasRemoveNs ? {
-                // Keeps the hand-declared types (env, hooks, mcp, models, docs).
-                ...existingRole.resources,
-                knowledge: updatedNamespaces,
-                skills: updatedNamespaces,
-                agents: updatedNamespaces,
-            } : existingRole.resources,
+            resources,
         };
 
         const updatedManifest: RolesManifest = {
@@ -581,9 +590,11 @@ export async function rolesUpdate(
             roles: manifest.roles.map((r) => (r.id === roleId ? updatedRole : r)),
         };
 
+        const summary = describeRoleResources(resources);
+
         if (options.dryRun) {
             log.info(`[dry-run] Would update role "${roleId}":`);
-            log.info(`  namespaces: ${updatedNamespaces.join(', ')}`);
+            log.info(`  ${summary}`);
 
             if (hasDesc) log.info(`  description: ${options.description}`);
 
@@ -591,13 +602,13 @@ export async function rolesUpdate(
         }
 
         await saveRolesManifest(repoPath, updatedManifest);
-        log.success(`Updated role: ${roleId} (namespaces: ${updatedNamespaces.join(', ')})`);
+        log.success(`Updated role: ${roleId} (${summary})`);
 
         const changes: string[] = [];
 
-        if (hasAddNs) changes.push(`added namespaces: ${options.addNamespaces}`);
+        if (hasAddNs) changes.push(`added namespaces: ${toAdd.join(',')}`);
 
-        if (hasRemoveNs) changes.push(`removed namespaces: ${options.removeNamespaces}`);
+        if (hasRemoveNs) changes.push(`removed namespaces: ${toRemove.join(',')}`);
 
         if (hasDesc) changes.push(`description: ${options.description}`);
 
