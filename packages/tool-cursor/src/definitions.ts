@@ -35,7 +35,7 @@ export const tools = {
       project: { judgedTeamaiOnly: true, format: 'cursor', syntax: 'jsonc', reads: [{ base: 'project', path: '.cursor/mcp.json', when: 'workspaceUnder', evidence: 'source' }], readGates: ['cursor-mcp-approval'] },
     },
     // cursor-agent 2026.10.21 parses hooks.json with `parseJSONC`: comments stripped, then JSON.parse, so no trailing commas.
-    hooks: { user: { channel: 'settings', format: 'cursor', syntax: 'json-comments', reads: [{ base: 'home', path: '.cursor/hooks.json', evidence: 'source' }] }, self: { channel: 'settings', format: 'cursor', syntax: 'json-comments', reads: [{ base: 'project', path: '.cursor/hooks.json', when: 'workspaceUnder', evidence: 'source' }] }, subagentStop: false, stopReply: true, shell: 'system', teamHooks: 'home', needsBundle: false },
+    hooks: { user: { channel: 'settings', format: 'cursor', syntax: 'json-comments', reads: [{ base: 'home', path: '.cursor/hooks.json', evidence: 'source' }] }, self: { channel: 'settings', format: 'cursor', syntax: 'json-comments', reads: [{ base: 'project', path: '.cursor/hooks.json', when: 'workspaceUnder', evidence: 'source' }] }, subagentStop: false, stopReply: true, sendsOwnCwd: true, shell: 'system', teamHooks: 'home', needsBundle: false },
     sessions: ['cursor'],
     launch: 'cursor',
     autoCompact: 'none',
@@ -53,7 +53,7 @@ export const tools = {
       tokens: { cell: '+d', note: 'usage is in the Cursor account dashboard only' },
       aiBackend: '✓d',
       sessionJudge: { cell: '✓t', note: '#1386 the session judges its skill-driven run; not rerun' },
-      agentHooks: { cell: '+t', note: 'teamai refuses agent hooks in the Cursor hook format' },
+      agentHooks: { cell: '+t', note: 'team hooks use a dispatcher and bridge; HTTP agent hooks are not installed in the Cursor hook format' },
     },
   },
 } as const satisfies Record<string, ToolDescriptor>;
