@@ -42,9 +42,17 @@ export const team = YAML.parse('team: lab');
   expect(output).toContain('parseYaml()');
 });
 
-rule.invalid('rejects computed access to the library parse', `
+rule.invalid('rejects static computed access to the library parse', `
 import YAML from 'yaml';
 export const team = YAML['parse']('team: lab');
+export const other = YAML[\`parse\`]('team: other');
+`, (output) => {
+  expect(output).toContain('2 errors');
+});
+
+rule.valid('leaves dynamic property names alone', `
+import YAML from 'yaml';
+export const read = (parse, suffix) => [YAML[parse], YAML[\`parse\${suffix}\`]];
 `);
 
 rule.invalid('rejects the parse named import', `

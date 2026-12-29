@@ -64,8 +64,13 @@ export default defineRule({
       MemberExpression(node) {
         if (node.object.type !== 'Identifier' || !modules.has(node.object.name)) return;
 
-        if ((!node.computed && node.property.type === 'Identifier' && node.property.name === 'parse')
-          || (node.computed && stringLiteralValue(node.property) === 'parse')) context.report({ node, message: MESSAGE });
+        const { computed, property } = node;
+
+        const name = !computed && property.type === 'Identifier' ? property.name
+          : property.type === 'TemplateLiteral' && property.expressions.length === 0 ? property.quasis[0]?.value.cooked
+          : stringLiteralValue(property);
+
+        if (name === 'parse') context.report({ node, message: MESSAGE });
       },
     };
   },
