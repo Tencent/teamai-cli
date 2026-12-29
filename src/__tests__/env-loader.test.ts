@@ -1480,8 +1480,8 @@ describe('team env by directory (#1018)', () => {
       expect(vi.mocked(log.warn).mock.calls.some(([message]) => String(message).includes('reserved for TeamAI shell routing'))).toBe(true);
     });
 
-    // A per-command `CDPATH= builtin cd` changes nothing the loader keeps.
-    const memberNames = new Set(['CDPATH']);
+    // Command-local CDPATH and function-local LC_ALL leave no loader state in the member's shell.
+    const memberNames = new Set(['CDPATH', 'LC_ALL']);
 
     it.each(['linux', 'win32'] as const)('reserves every variable the loader and the env exec BASH_ENV read or write (%s)', async (platform) => {
       vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
@@ -2047,6 +2047,7 @@ describe('team env by directory (#1018)', () => {
   // simulated; a member's own `tr` and `cygpath` functions are not used.
   it.each(['bash', 'zsh'].filter(hasShell).flatMap((shell) => [
     { shell, form: 'pwd -W', w: 'C:/Work/Repo', p: '/c/Work/Repo', cygpath: '', expected: 'win', member: '' },
+    { shell, form: 'a path with a non-ASCII letter', w: 'C:/WÖRK/REPO', p: '/c/WÖRK/REPO', cygpath: '', expected: 'win', member: '', root: 'C:\\WÖrk\\Repo' },
     { shell, form: 'pwd -W in another case', w: 'c:/work/REPO', p: '/c/work/REPO', cygpath: '', expected: 'win', member: '' },
     { shell, form: 'pwd -W in another case, with a member\'s tr function', w: 'c:/work/REPO', p: '/c/work/REPO', cygpath: '', expected: 'win', member: 'tr() { cat; }' },
     { shell, form: 'MSYS /c/', w: '', p: '/c/Work/Repo', cygpath: '', expected: 'win', member: '' },
@@ -2054,13 +2055,19 @@ describe('team env by directory (#1018)', () => {
     { shell, form: 'cygpath -m', w: '', p: '/home/me/repo', cygpath: 'C:/Work/Repo', expected: 'win', member: '' },
     { shell, form: 'cygpath -m, with a member\'s cygpath function', w: '', p: '/home/me/repo', cygpath: 'C:/Work/Repo', expected: 'win', member: 'cygpath() { printf "%s\\n" C:/Elsewhere; }' },
     { shell, form: 'another directory', w: '', p: '/c/Work/Other', cygpath: '', expected: '', member: '' },
-  ]))('$shell on Windows loads the project registered as C:\\Work\\Repo from $form', async ({ shell, w, p, cygpath, expected, member }) => {
+  ]))('$shell on Windows loads the registered project from $form', async (row) => {
+    const { shell, w, p, cygpath, expected, member } = row;
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
-    const win = { ...await project('win'), projectRoot: 'C:\\Work\\Repo' };
+    const win = { ...await project('win'), projectRoot: 'root' in row ? row.root : 'C:\\Work\\Repo' };
     await handler.writeResolvedEnv([{ key: 'MARKER', value: 'win' }], teamConfig, win);
     const zdotdir = path.join(tmpDir, 'zdotdir');
     await fse.ensureDir(zdotdir);
     const bin = path.join(tmpDir, 'bin');
+
+    if (shell === 'zsh' || hasBashAtLeast(4, 0)) {
+      await fse.outputFile(path.join(bin, 'tr'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    }
+
     if (cygpath) {
       await fse.outputFile(path.join(bin, 'cygpath'), `#!/bin/sh\n[ "$1" = -m ] && [ "$2" = '${p}' ] && printf '%s\\n' '${cygpath}'\n`, { mode: 0o755 });
     }
@@ -2069,11 +2076,11 @@ describe('team env by directory (#1018)', () => {
       ...member ? [member] : [],
     ].join('\n');
 
-    const run = spawnSync(shell, ['-c', `${stubs}\n. "$1"; printf '%s' "\${MARKER-}"`, 'teamai', path.join(homeDir, '.teamai', 'env-loader.sh')], {
-      cwd: tmpDir, env: { HOME: homeDir, PATH: `${bin}${path.delimiter}${process.env.PATH}`, ZDOTDIR: zdotdir }, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
+    const run = spawnSync(shell, ['-c', `${stubs}\n. "$1"; printf '%s|%s' "\${MARKER-}" "$LC_ALL"`, 'teamai', path.join(homeDir, '.teamai', 'env-loader.sh')], {
+      cwd: tmpDir, env: { HOME: homeDir, LC_ALL: 'POSIX', PATH: `${bin}${path.delimiter}${process.env.PATH}`, ZDOTDIR: zdotdir }, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'],
     });
 
-    expect(run.stdout, run.stderr).toBe(expected);
+    expect(run.stdout, run.stderr).toBe(`${expected}|POSIX`);
   });
 
   it.each(['zsh', 'bash'].filter(hasShell))('gives a %s started from a shell in the same directory the env a later pull wrote', async (shell) => {
