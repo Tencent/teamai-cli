@@ -2353,7 +2353,7 @@ async function pullForScope(
     const { recorder } = policy;
 
     try {
-      const namespaces = roleContext ? roleContext.activeNamespaces.prompts ?? [] : 'legacy';
+      const namespaces = roleContext ? roleContext.activeNamespaces.commands ?? [] : 'legacy';
       const count = await syncCommands(installOf(freshConfig, localConfig), localConfig.repo.localPath, namespaces, { ...ledger, recorder }, !!options.dryRun);
 
       if (count && !options.dryRun) log.success(`[${scopeLabel}] Updated ${count} slash command file(s)`);

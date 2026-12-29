@@ -30,7 +30,13 @@ async function readCommands(root: string, namespaces: readonly string[] | 'legac
   const resolutions = await Resources.list(RESOURCE_LAYOUTS.commands, { team: { root, namespaces: async () => namespaces } });
 
   for (const result of resolutions) {
-    if (result.kind === 'conflict') throw new Error(`Both ${result.first.source.path} and ${result.second.source.path} define /${result.name}.`);
+    if (result.kind === 'conflict') {
+      log.warn(`Skipped /${result.name}: both ${result.first.source.path} and ${result.second.source.path} define it.`);
+      // Keep the name in the desired set so cleanup leaves the installed copy in place.
+      commands.push({ name: result.name, content: null });
+      continue;
+    }
+
     const { item, name } = result;
 
     if (item.layer === 'teamai') continue;
@@ -121,8 +127,14 @@ export async function syncCommands(
     for (const { name, content, hash } of commands) {
       const file = path.join(dir, name + suffix);
       const existing = await entry(file);
+      const unchanged = existing?.isFile() && await recordedUnchanged(ledger.previous, file);
 
-      if (existing && (!existing.isFile() || !await recordedUnchanged(ledger.previous, file))) {
+      if (content === null) {
+        if (unchanged) ledger.recorder?.report('commands', file);
+        continue;
+      }
+
+      if (existing && !unchanged) {
         log.warn(`Kept ${file}: a local file or edit takes precedence over /${name}.`);
         continue;
       }

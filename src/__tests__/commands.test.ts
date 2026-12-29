@@ -12,7 +12,7 @@ import { trySymlink } from './helpers/symlink.js';
 const home = os.homedir();
 const prompt = '---\ndescription: Review a patch\n---\nReview $ARGUMENTS.\n';
 
-it('delivers the active prompt namespace only to native targets and reconciles edits and removals', async () => {
+it('delivers the active command namespace only to native targets and reconciles edits and removals', async () => {
   const root = path.join(home, 'workspace');
   const repo = path.join(root, '.teamai');
   const install: Install = {
@@ -40,14 +40,31 @@ it('delivers the active prompt namespace only to native targets and reconciles e
   expect(ledger.hashes).toEqual({});
   await syncCommands(install, repo, ['dev'], ledger, false);
   expect(Object.keys(ledger.hashes).sort()).toEqual([file, pi, copilot].sort());
-  expect((await recorder.merge(undefined)).commands?.sort()).toEqual([file, pi, copilot].sort());
+  const delivered = await recorder.merge(undefined);
+  expect(delivered.commands).toEqual([file, pi, copilot].sort());
   expect(await fs.readFile(file, 'utf8')).toBe(prompt);
   expect(await fs.readdir(path.join(root, '.codex'))).toEqual([]);
   expect(await fs.readdir(path.join(root, '.cursor'))).toEqual([]);
-  await expect(syncCommands(install, repo, ['dev', 'ops'], openLedger(ledger.hashes), false)).rejects.toThrow('ops/check.md');
+
   await fs.writeFile(pi, 'Edited');
-  const next = openLedger(ledger.hashes);
+  await fs.outputFile(path.join(source, 'ops/ship.md'), 'Ship');
+  await fs.outputFile(path.join(source, 'dev/new.md'), 'Dev');
+  await fs.outputFile(path.join(source, 'ops/new.md'), 'Ops');
+  const ship = path.join(root, '.claude/commands/ship.md');
+  const conflict = { ...openLedger(ledger.hashes), recorder: createDeliveryRecorder() };
+  await syncCommands(install, repo, 'legacy', conflict, false);
+  expect(await fs.readFile(ship, 'utf8')).toBe('Ship');
+  expect(await fs.pathExists(path.join(root, '.claude/commands/new.md'))).toBe(false);
+  expect(await fs.readFile(file, 'utf8')).toBe(prompt);
+  expect(await fs.readFile(buddy, 'utf8')).toBe('Personal');
+  const excluded = await conflict.recorder.merge(delivered);
+  expect(excluded.commands).toEqual(expect.arrayContaining([file, copilot, ship]));
+  expect(excluded.commands).not.toContain(pi);
+  expect(excluded.commands).not.toContain(buddy);
+
+  const next = openLedger(conflict.hashes);
   await syncCommands(install, repo, [], next, false);
+  expect(await fs.pathExists(ship)).toBe(false);
   expect(await fs.readFile(file, 'utf8')).toBe('Default');
   expect(await fs.readFile(copilot, 'utf8')).toBe('Default');
   await fs.remove(copilot);

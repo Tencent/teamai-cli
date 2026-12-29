@@ -47,7 +47,8 @@ teamai push --file review-diff.md --path commands/review-diff.md
 You can also commit the file directly in `commands/` in the team repo (`.teamai/commands/` in self mode). Once it lands, members run `teamai pull` and type `/review-diff` in a [supported tool](tool-support.md#native-slash-commands).
 
 - Use 1–64 ASCII letters, digits, dots, underscores or hyphens before `.md`. Pull skips hidden files, `README.md`, `*.draft.md` and reserved Windows names such as `CON.md`.
-- An active `resources.prompts` namespace can override the shared command with `commands/<namespace>/review-diff.md`. Without role or project filters, all namespaces are active. If two active namespaces supply the same name, pull keeps the installed commands until the conflict is resolved.
+- [Roles and projects](distribution.md#roles-and-projects) select slash commands with `resources.commands` and workflow prompts with `resources.prompts`. For example, setting `commands: [frontend]` under `resources` lets `commands/frontend/review-diff.md` override the shared command. Without role or project filters, all command namespaces are active.
+- If two active namespaces define the same command, pull names both files, leaves any installed copy of that command in place and syncs the rest.
 - Pull copies Markdown unchanged, so use plain text for portability. It skips unsupported tools and scopes without creating skills. HTTP delivery skips commands too. A plain `teamai push` does not scan local commands.
 - Delete the team file to withdraw a command on the next pull. Pull and uninstall preserve personal files and local edits.
 

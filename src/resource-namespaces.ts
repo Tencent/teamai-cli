@@ -34,7 +34,7 @@ type NamespacedType = (typeof NAMESPACED_RESOURCE_TYPES)[number] | 'learnings';
 const STEP_ROLE_PURPOSE = {
   knowledge: 'knowledge', skills: 'knowledge', agents: 'knowledge', docs: 'knowledge', wiki: 'knowledge', learnings: 'knowledge',
   env: 'channel', hooks: 'channel', mcp: 'channel', models: 'channel',
-  workflows: 'discovery', prompts: 'discovery', scorers: 'discovery', benchmarks: 'discovery',
+  workflows: 'discovery', prompts: 'discovery', commands: 'discovery', scorers: 'discovery', benchmarks: 'discovery',
 } as const satisfies Record<NamespacedType, 'knowledge' | 'channel' | 'discovery'>;
 
 /**

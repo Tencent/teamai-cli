@@ -47,7 +47,8 @@ teamai push --file review-diff.md --path commands/review-diff.md
 也可以直接把文件提交到团队仓库的 `commands/` 目录（self 模式下为 `.teamai/commands/`）。合入后，成员运行 `teamai pull`，就能在[支持的工具](tool-support.md#原生斜杠命令)中输入 `/review-diff`。
 
 - 文件名去掉 `.md` 后为 1–64 个字符，可用英文字母、数字、点、下划线和连字符。pull 跳过以点开头的文件、`README.md`、`*.draft.md` 和 `CON.md` 等 Windows 保留文件名。
-- `resources.prompts` 中生效的命名空间可以用 `commands/<namespace>/review-diff.md` 覆盖共享命令。没有角色或项目筛选时，所有命名空间都生效。两个生效的命名空间提供同名命令时，pull 会保留已安装的命令，直到冲突解决。
+- [角色和项目](distribution.md#角色和项目)用 `resources.commands` 选择斜杠命令，用 `resources.prompts` 选择工作流提示词。例如，在 `resources` 下设置 `commands: [frontend]`，即可用 `commands/frontend/review-diff.md` 覆盖共享命令。没有角色或项目筛选时，所有命令命名空间都生效。
+- 两个生效的命名空间提供同名命令时，pull 会指出冲突的两个文件，保留该命令已有的副本，其他命令照常同步。
 - pull 原样复制 Markdown，建议用纯文本以兼容不同工具。不支持的工具或范围会跳过，不会生成 skill。HTTP 分发也会跳过命令。直接运行 `teamai push` 不会扫描本地命令。
 - 删除团队仓库中的命令文件，下次 pull 会移除对应副本。pull 和卸载都会保留个人文件和本地修改。
 

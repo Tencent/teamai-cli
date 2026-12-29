@@ -153,14 +153,11 @@ Git を基盤に、3 層の能力を構築します：
 
 <sup>✓³</sup> skill driver で実行したワークフローのみ評価されます。
 
-チームリポジトリの `commands/review-diff.md` にプロンプトを書き、`teamai pull` を実行すると、[スラッシュコマンドに標準対応するツール](docs/guide/tool-support.md#native-slash-commands)で `/review-diff` が使えます。TeamAI は Codex などの非対応ツールをスキップし、コマンドを skill に自動変換しません。
-
-現在、1 つのコマンドは 1 つの Markdown ファイルで定義する必要があります。スクリプトやテンプレートなどのファイルも必要な場合は、手動で [skill](docs/guide/sharing.md#skills) に移行することをおすすめします。
-
 ## 詳細情報
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill
 - [Usage Guide](docs/usage-guide.md) — setup, onboarding, daily workflows, and commands
+- [スラッシュコマンド](docs/guide/sharing.md#slash-commands) — Markdown 1 ファイルのコマンドを対応ツールにのみ同期し、skill には自動変換しません
 - [Product Overview](docs/product-overview.md) — architecture, distribution controls, and capability details
 - [Git Providers](docs/guide/providers.md) — supported repository providers
 - [Windows Setup](docs/guide/windows.md) — hooks and shell configuration

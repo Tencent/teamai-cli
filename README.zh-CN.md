@@ -159,14 +159,11 @@ teamai init https://github.com/your-org/your-repo --scope user
 
 <sup>✓³</sup> 仅对用 skill driver 运行的工作流评分。
 
-把提示词写入团队仓库的 `commands/review-diff.md`，运行 `teamai pull` 后即可在[原生支持斜杠命令的工具](docs/guide/zh-CN/tool-support.md#原生斜杠命令)中输入 `/review-diff`。TeamAI 会跳过 Codex 等不支持的工具，不会自动把命令转成 skill。
-
-TeamAI 目前只支持用单个 Markdown 文件定义一条命令。如果命令依赖脚本、模板等配套文件，建议手动将它改为 [skill](docs/guide/zh-CN/sharing.md#skills)。
-
 ## 了解更多
 
 - [快速开始](docs/guide/zh-CN/getting-started.md) — 搭建团队、加入团队或分享 skill
 - [使用指南](docs/usage-guide.zh-CN.md) — 安装、成员接入、日常流程与命令参考
+- [斜杠命令](docs/guide/zh-CN/sharing.md#斜杠命令) — 每条命令一个 Markdown 文件，仅同步到原生支持的工具，不自动转为 skill
 - [产品概览](docs/product-overview.zh-CN.md) — 架构、分发策略与能力详解
 - [Git Provider](docs/guide/zh-CN/providers.md) — 支持的代码托管平台
 - [Windows 配置](docs/guide/zh-CN/windows.md) — Hook 与 Shell 配置
