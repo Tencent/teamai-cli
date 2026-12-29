@@ -141,6 +141,12 @@ describe('models commands', () => {
       .toBe('first');
     expect(mixed.model_groups.filter((group) => group.protocols.includes('openai-responses')).flatMap((group) => group.models))
       .toContain('first');
+
+    await modelsConfigure('local:mixed', { protocol: 'openai-responses', model: 'second' });
+    const updated = (await loadLocalProfiles()).profiles.find((item) => item.id === 'mixed')!;
+
+    expect(updated.model_groups[0].models).toEqual(['first', 'second']);
+    expect(updated.model_groups.flatMap((group) => group.models).filter((model) => model === 'second')).toHaveLength(1);
   });
 
   it('leaves models.yaml unchanged when an edit is invalid or no key is configured', async () => {
