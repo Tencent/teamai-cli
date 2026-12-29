@@ -6,9 +6,9 @@
  * extension-less shim first), so the lookup lives here once.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { WIN_EXEC_EXTENSIONS } from './lookpath.js';
+import { pathDirs, WIN_EXEC_EXTENSIONS } from './lookpath.js';
 
 /** CLI 探测超时（毫秒），防止 execFileSync 挂死。 */
 export const CLI_DETECT_TIMEOUT_MS = 5_000;
@@ -72,7 +72,19 @@ function whereOnWindows(cmd: string): string | null {
 
     const p = pickWindowsCommand(out);
 
-    return p !== null && existsSync(p) ? p : null;
+    if (p === null || existsSync(p)) return p;
+
+    // A console-less `where` can write the Windows code page instead of UTF-8.
+    // Keep its choice of executable, but recover the directory from the Unicode PATH.
+    const name = path.win32.basename(p);
+
+    for (const dir of pathDirs({ delimiter: ';' })) {
+      const file = path.resolve(dir, name);
+
+      if (statSync(file, { throwIfNoEntry: false })?.isFile()) return file;
+    }
+
+    return null;
   } catch {
     // where 未找到时退出码非 0（stderr 为 "INFO: Could not find files..."），走这里
     return null;

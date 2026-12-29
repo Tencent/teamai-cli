@@ -37,7 +37,9 @@ vi.mock('@teamai/shared/log', () => ({
 }));
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import crossSpawn from 'cross-spawn';
 import { pickWindowsCommand, resolveCliPath, resolvePathCommand } from '@teamai/shared/cli-path';
 import { ghExec, isGhInstalled } from '../providers/github/gh-cli.js';
@@ -87,6 +89,19 @@ describe('resolveCliPath', () => {
       expect(mockedExecFileSync).not.toHaveBeenCalled();
     },
   );
+
+  it('recovers the selected shim from PATH when the Windows code page corrupts its directory', ({ onTestFinished }) => {
+    const dir = path.join(os.tmpdir(), '工具 bin');
+    const shim = path.join(dir, 'claude.cmd');
+    mkdirSync(dir);
+    writeFileSync(shim, '');
+    vi.stubEnv('PATH', `${dir};C:\\later`);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    mockedExecFileSync.mockReturnValue('C:\\\uFFFD bin\\claude\r\nC:\\\uFFFD bin\\claude.cmd\r\nC:\\later\\claude.exe\r\n');
+    mockedExistsSync.mockImplementation((file) => file === shim);
+
+    expect(resolveCliPath('claude', 'win32')).toBe(shim);
+  });
 
   it('rejects the MSYS path `which` prints on Windows', () => {
     // The exact string the old `execSync('which gh')` handed to spawnSync.
