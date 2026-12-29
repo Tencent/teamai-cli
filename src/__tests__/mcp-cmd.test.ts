@@ -47,6 +47,7 @@ vi.mock('@teamai/shared/log', () => ({
 import { autoDetectInit } from '../config.js';
 import { entryLayout } from '../namespaced-entries.js';
 import { LayeredEntries } from '../resources/layered-entries.js';
+import { entryHash } from '../resources/mcp-format.js';
 import { mcpInject, mcpList, mcpRemove } from '../mcp-cmd.js';
 import { installedMcpEntries, reconcileMcpForConfig, releaseCleanMcpGitExcludes, resolveMcpTargets } from '../mcp-reconcile.js';
 import { ensureExcludedFromGit } from '../mcp-git-exclude.js';
@@ -150,9 +151,10 @@ describe('mcpList', () => {
     (resolveMcpTargets as Mock).mockResolvedValueOnce([
       { tool: 'claude', format: 'claude', file: '/work/app/.mcp.json', projectScope: true },
     ]);
-    (readJson as Mock).mockResolvedValueOnce({ [managedMcpManifestKey('claude', true)]: [{ name: 'jira', hash: 'h' }] });
+    const jiraEntry = { command: 'jira-mcp' };
+    (readJson as Mock).mockResolvedValueOnce({ [managedMcpManifestKey('claude', true)]: [{ name: 'jira', hash: entryHash(jiraEntry) }] });
     const configEntries = new Map([['personal', { command: 'node' }]]);
-    if (configHasServer) configEntries.set('jira', { command: 'jira-mcp' });
+    if (configHasServer) configEntries.set('jira', jiraEntry);
     vi.mocked(installedMcpEntries).mockResolvedValueOnce(configEntries);
     (ensureExcludedFromGit as Mock).mockResolvedValueOnce({
       kind: 'failed',

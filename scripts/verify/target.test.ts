@@ -20,7 +20,8 @@ describe('a command for a member in a container', () => {
     expect(ran.command).toBe('docker');
     expect(ran.args).toEqual(['exec', '-i', '-w', '/w/members/carol/project', '-e', 'PATH=/opt/teamai/node_modules/.bin:/usr/bin:/bin', '-e', 'HOME', '-e', 'VERIFY_WORLD_CANARY', '-e', 'GATEWAY_TOKEN', 'teamai-verify-20261112T120000-aaaaaa-carol', 'teamai', 'pull']);
     expect(ran.args.join(' ')).not.toMatch(/c4n4ry|tok-secret/);
-    expect(ran.env).toMatchObject({ HOME: '/w/members/carol/home', VERIFY_WORLD_CANARY: 'c4n4ry', GATEWAY_TOKEN: 'tok-secret', PATH: '/usr/local/bin:/usr/bin', DOCKER_CONFIG: '/Users/me/.docker' });
+    // DOCKER_CONFIG belongs to the host process, not the container.
+    expect(ran.env).toMatchObject({ HOME: '/w/members/carol/home', VERIFY_WORLD_CANARY: 'c4n4ry', GATEWAY_TOKEN: 'tok-secret', PATH: '/usr/local/bin:/usr/bin', DOCKER_CONFIG: path.join('/Users/me', '.docker') });
   });
 });
 
@@ -83,7 +84,7 @@ describe('a probe of a machine of the world', () => {
     for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('ends one that ignores TERM at its time, and says NOT OBSERVED', () => {
+  it.skipIf(process.platform === 'win32')('ends one that ignores TERM at its time, and says NOT OBSERVED', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'capture-probe-'));
     roots.push(root);
     // As sbx asked in a world while its daemon hangs: it never answers, and a TERM does not stop it.

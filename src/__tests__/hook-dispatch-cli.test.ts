@@ -238,6 +238,28 @@ describe('hookDispatchCli', () => {
     expect(claudeHookRunsInAnotherHost('cursor', { CURSOR_VERSION: '1.2.3', HOME: home })).toBe(false);
     expect(claudeHookRunsInAnotherHost('copilot', { COPILOT_PROJECT_DIR: project })).toBe(false);
 
+    const grokHooks = path.join(home, '.grok', 'hooks', 'teamai.json');
+    const projectGrokHooks = path.join(project, '.grok', 'hooks', 'teamai.json');
+    fs.mkdirSync(path.dirname(grokHooks), { recursive: true });
+    fs.mkdirSync(path.dirname(projectGrokHooks), { recursive: true });
+    const grokStop = '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"},{"command":"echo RAN"}]}]}}';
+    fs.writeFileSync(grokHooks, grokStop);
+    fs.writeFileSync(projectGrokHooks, grokStop);
+    const inGrok = (tool: string, env: NodeJS.ProcessEnv, event: string | undefined = 'stop'): boolean =>
+      claudeHookRunsInAnotherHost(tool, env, true, undefined, event);
+    // Grok runs Claude and Cursor hooks too. They step aside only for an event Grok's own file dispatches.
+    expect(inGrok('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare })).toBe(false);
+    expect(inGrok('claude', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(true);
+    expect(inGrok('cursor', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(true);
+    expect(inGrok('grok', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(false);
+    expect(inGrok('claude', { GROK_HOOK_EVENT: 'stop', HOME: bare, GROK_WORKSPACE_ROOT: project })).toBe(true);
+    expect(inGrok('claude', { GROK_HOOK_EVENT: ' ', HOME: home })).toBe(false);
+    expect(inGrok('claude', { GROK_HOOK_EVENT: 'pre-tool-use', HOME: home }, 'pre-tool-use')).toBe(false);
+    expect(claudeHookRunsInAnotherHost('claude', { GROK_HOOK_EVENT: 'stop', HOME: home })).toBe(false);
+    fs.writeFileSync(grokHooks, '{}');
+    expect(inGrok('claude', { GROK_HOOK_EVENT: 'stop', HOME: home, GROK_HOME: path.join(home, '.grok') })).toBe(false);
+    fs.writeFileSync(grokHooks, grokStop);
+
     const runPrefix = (extra: NodeJS.ProcessEnv, event?: string, matcher?: string): string => execFileSync(
       'sh',
       ['-c', `${claudeHookOtherHostSkip(event, matcher, 'echo RAN', 'linux')}echo RAN`],
@@ -246,6 +268,15 @@ describe('hookDispatchCli', () => {
     expect(runPrefix({ CURSOR_VERSION: '1.2.3' }, 'Stop')).toBe('RAN\n');
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', HOME: home }, 'Stop')).toBe('');
     expect(runPrefix({ CURSOR_VERSION: '1.2.3', CURSOR_PROJECT_DIR: project }, 'Stop')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop' }, 'Stop')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', HOME: home }, 'Stop')).toBe('');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', GROK_WORKSPACE_ROOT: project }, 'Stop')).toBe('');
+    // Grok's copy replaces only the same command for the same event.
+    expect(runPrefix({ GROK_HOOK_EVENT: 'pre-tool-use', HOME: home }, 'PreToolUse')).toBe('RAN\n');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', HOME: home })).toBe('RAN\n');
+    fs.writeFileSync(grokHooks, '{"hooks":{"Stop":[{"hooks":[{"command":"teamai hook-dispatch stop --tool grok"}]}]}}');
+    expect(runPrefix({ GROK_HOOK_EVENT: 'stop', HOME: home }, 'Stop')).toBe('RAN\n');
+    fs.writeFileSync(grokHooks, grokStop);
     // Copilot runs the team command itself only when the project's hook file delivers it.
     expect(runPrefix({ COPILOT_PROJECT_DIR: project }, 'Stop')).toBe('RAN\n');
     const builtinCopilotHooks = fs.readFileSync(copilotHooks, 'utf8');
@@ -331,6 +362,32 @@ describe('hookDispatchCli', () => {
       else process.env.COPILOT_CLI = previousCopilotCli;
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
+    }
+  });
+
+  it('skips Grok\'s foreground Stop reply when the session is already closing', async () => {
+    const stdinFile = path.join(os.tmpdir(), `grok-stop-${process.pid}-${Date.now()}.json`);
+    const child = {
+      on: vi.fn(),
+      stdin: { on: vi.fn(), end: vi.fn((_: string, done: () => void) => done()) },
+      unref: vi.fn(),
+    };
+    mockSpawn.mockReturnValue(child);
+    mockDispatcher.dispatch.mockClear();
+    mockSpawn.mockClear();
+    try {
+      for (const reason of ['channel_closed', 'shutdown']) {
+        fs.writeFileSync(stdinFile, JSON.stringify({ reason, session_id: 's', cwd: os.tmpdir() }));
+        mockDispatcher.dispatch.mockClear();
+        await hookDispatchCli('stop', 'grok', '*', { stdinFile });
+        expect(mockDispatcher.dispatch, reason).not.toHaveBeenCalled();
+      }
+
+      fs.writeFileSync(stdinFile, JSON.stringify({ reason: 'end_turn', session_id: 's', cwd: os.tmpdir() }));
+      await hookDispatchCli('stop', 'grok', '*', { stdinFile });
+      expect(mockDispatcher.dispatch).toHaveBeenCalled();
+    } finally {
+      fs.rmSync(stdinFile, { force: true });
     }
   });
 
@@ -488,38 +545,56 @@ describe('hookDispatchCli', () => {
     }
   });
 
-  it('captures the session before the detached pull starts, and hands it the capture and the one git state it read (#1178)', async () => {
+  it.each([
+    { tool: 'claude', platform: 'claude-code', withCwd: true },
+    { tool: 'codebuddy', platform: 'codebuddy', withCwd: false },
+  ])('captures $tool before the detached pull starts (payload cwd: $withCwd)', async ({ tool, platform, withCwd }) => {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'capture-hook-')));
     const team = path.join(root, 'team');
     const project = path.join(root, 'project');
     initRepo(team);
     initRepo(project);
     commitFile(project, 'README.md');
-    const rev = commitFile(team, 'skills/review/SKILL.md');
+    const skillText = '---\nname: review\ndescription: Review a change\n---\nCheck the diff.\n';
+    const rev = commitFile(team, 'skills/review/SKILL.md', skillText);
+    const skill = path.join(project, '.agents', 'skills', 'review', 'SKILL.md');
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.writeFileSync(skill, skillText);
     const config: LocalConfig = {
       repo: { localPath: team, remote: 'local', kind: 'git' },
       username: 'tester', scope: 'project', additionalRoles: [], projectRoot: project, dataHome: path.join(root, 'data'),
     };
-    await recordDelivery(config, { rev, targets: ['claude'] });
+    await recordDelivery(config, { rev, targets: [tool], files: [skill] });
     const stdinFile = path.join(root, 'payload.json');
-    fs.writeFileSync(stdinFile, JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'c1', cwd: project, source: 'startup', teamai_capture: 'from-host' }));
-    const resolveConfig = vi.spyOn(await import('../dashboard-collector.js'), 'resolveHookScopeFor').mockResolvedValue({ config, dir: project });
-    const capturesDir = path.join(root, 'data', 'sessions', 'captures', 'claude-code', 'c1');
+    const dir = withCwd ? project : undefined;
+    fs.writeFileSync(stdinFile, JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'c1', cwd: dir, source: 'startup', teamai_capture: 'from-host' }));
+    const resolveConfig = vi.spyOn(await import('../dashboard-collector.js'), 'resolveHookScopeFor').mockResolvedValue({ config, dir });
+    const capturesDir = path.join(root, 'data', 'sessions', 'captures', platform, 'c1');
     let detachedPayload = '';
     let capturedFirst: string[] = [];
     mockSpawn.mockImplementation(() => {
       capturedFirst = fs.existsSync(capturesDir) ? fs.readdirSync(capturesDir) : [];
       return { on: vi.fn(), stdin: { on: vi.fn(), end: vi.fn((raw: string, done: () => void) => { detachedPayload = raw; done(); }) }, unref: vi.fn() };
     });
+    if (process.platform === 'win32') mockSpawn.mockReturnValueOnce(fakePowerShell(3, undefined, 'ReturnValue=21'));
     const originalCwd = process.cwd();
     vi.stubEnv('HOME', path.join(root, 'home'));
+    vi.stubEnv('TEAMAI_LAUNCHED_BY', undefined);
+    vi.stubEnv('TEAMAI_WORKFLOW_ATTEMPT', undefined);
 
     try {
-      await hookDispatchCli('session-start', 'claude', '*', { stdinFile });
-      expect(capturedFirst).toEqual([`${JSON.parse(detachedPayload).teamai_capture}.json`]);
-      expect(JSON.parse(fs.readFileSync(path.join(capturesDir, capturedFirst[0] ?? ''), 'utf8')).agent.team).toMatchObject({ revision: rev, localChanges: false });
-      const { agent } = JSON.parse(fs.readFileSync(path.join(capturesDir, capturedFirst[0] ?? ''), 'utf8'));
-      expect(JSON.parse(detachedPayload).teamai_git_at_start).toEqual({ head: agent.project.commit, dirty: agent.project.dirty });
+      if (!withCwd) process.chdir(project);
+      await hookDispatchCli('session-start', tool, '*', { stdinFile });
+      const forwarded = JSON.parse(detachedPayload);
+      expect(capturedFirst).toEqual([`${forwarded.teamai_capture}.json`]);
+      const capture = JSON.parse(fs.readFileSync(path.join(capturesDir, capturedFirst[0] ?? ''), 'utf8'));
+      expect(capture).toMatchObject({
+        agent: { team: { revision: rev, localChanges: false } },
+        teamSkills: { review: [skill] },
+        teamSkillInfo: { review: { description: 'Review a change' } },
+      });
+      expect(forwarded.cwd).toBe(project);
+      expect(forwarded.teamai_git_at_start).toEqual({ head: capture.agent.project.commit, dirty: capture.agent.project.dirty });
     } finally {
       process.chdir(originalCwd);
       vi.unstubAllEnvs();
