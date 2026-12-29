@@ -10,6 +10,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath } from 'node:url';
 import { FsFailureSchema, isPermissionDenied } from '@teamai/shared/fs-failure';
 import { z } from 'zod';
 import { openRegularFileSync } from '@teamai/shared/regular-file';
@@ -19,6 +20,19 @@ import type { Session } from './ir.js';
 // ---------------------------------------------------------------------------
 // cwd encode/decode
 // ---------------------------------------------------------------------------
+
+/** Decode local file URLs for tools that accept them as session paths. */
+export function sessionPathFromFileUrl(value: string, platform: NodeJS.Platform): string {
+  if (!value.startsWith('file://')) return value;
+
+  try {
+    const url = new URL(value);
+
+    return url.hostname ? value : fileURLToPath(url, { windows: platform === 'win32' });
+  } catch {
+    return value;
+  }
+}
 
 /**
  * Resolve cwd to its real path before encoding.
