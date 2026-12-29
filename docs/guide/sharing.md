@@ -34,6 +34,26 @@ A skill that is only its instructions can be one file in the team repo: `skills/
 - Push sends an edit back to the file. A file holds nothing else, so a file you add beside `SKILL.md` stays out, and push names it. To share it, turn the file into the folder `skills/<name>/` in the team repo.
 - Have every member upgrade before you commit one. An older teamai skips the file and delivers nothing for it.
 
+## Slash commands
+
+**TeamAI currently supports one Markdown file per command.** It treats subdirectories of `commands/` as namespaces and cannot deliver a whole folder as one command.
+
+Save a prompt such as “Review the current diff and list any regressions with file and line numbers” in `review-diff.md`. Propose the file with an explicit destination in the team repo.
+
+```bash
+teamai push --file review-diff.md --path commands/review-diff.md
+```
+
+You can also commit the file directly in `commands/` in the team repo (`.teamai/commands/` in self mode). Once it lands, members run `teamai pull` and type `/review-diff` in a [supported tool](tool-support.md#native-slash-commands).
+
+- Use 1–64 ASCII letters, digits, dots, underscores or hyphens before `.md`. Pull skips hidden files, `README.md`, `*.draft.md` and reserved Windows names such as `CON.md`.
+- [Roles and projects](distribution.md#roles-and-projects) select slash commands with `resources.commands` and workflow prompts with `resources.prompts`. For example, setting `commands: [frontend]` under `resources` lets `commands/frontend/review-diff.md` override the shared command. Without role or project filters, all command namespaces are active.
+- If two active namespaces define the same command, pull names both files, leaves any installed copy of that command in place and syncs the rest.
+- Pull copies Markdown unchanged, so use plain text for portability. It skips unsupported tools and scopes without creating skills. HTTP delivery skips commands too. A plain `teamai push` does not scan local commands.
+- Delete the team file to withdraw a command on the next pull. Pull and uninstall preserve personal files and local edits.
+
+If a command needs scripts, templates or other files, we recommend converting it to a [skill](#skills) manually. For example, put the prompt in `skills/review-diff/SKILL.md`, keep the supporting files under `skills/review-diff/` and update relative paths in the prompt.
+
 ## Rules
 
 ```bash

@@ -157,6 +157,7 @@ teamai init https://github.com/your-org/your-repo --scope user
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill
 - [Usage Guide](docs/usage-guide.md) — setup, onboarding, daily workflows, and commands
+- [คำสั่งสแลช](docs/guide/sharing.md#slash-commands) — ซิงค์คำสั่งที่เขียนในไฟล์ Markdown ไฟล์เดียวไปยังเครื่องมือที่รองรับเท่านั้น โดยไม่แปลงเป็น skill อัตโนมัติ
 - [Product Overview](docs/product-overview.md) — architecture, distribution controls, and capability details
 - [Git Providers](docs/guide/providers.md) — supported repository providers
 - [Windows Setup](docs/guide/windows.md) — hooks and shell configuration

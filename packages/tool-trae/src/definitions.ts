@@ -6,6 +6,7 @@ export const tools = {
   trae: {
     home: { dir: '.trae' },
     skillLoad: 'unknown',
+    commands: { project: '.trae/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     installedBy: 'home-edition',
     rules: {
@@ -51,6 +52,7 @@ export const tools = {
   'trae-cn': {
     home: { dir: '.trae-cn' },
     skillLoad: 'unknown',
+    commands: { user: 'commands', project: '.trae/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     installedBy: 'home-edition',
     rules: {

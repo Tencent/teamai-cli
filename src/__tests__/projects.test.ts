@@ -149,7 +149,7 @@ projects:
 version: 1
 projects:
   - id: x
-    resources: { commands: [x], skills: [x] }
+    resources: { future: [x], skills: [x] }
 `);
     try {
       const manifest = await loadProjectsManifest(repoDir);
@@ -157,7 +157,7 @@ projects:
       await saveProjectsManifest(repoDir, manifest);
 
       const saved = readFileSync(path.join(repoDir, 'manifest', 'projects.yaml'), 'utf-8');
-      expect(YAML.parse(saved).projects[0].resources).toEqual(expect.objectContaining({ commands: ['x'], skills: ['x'] }));
+      expect(YAML.parse(saved).projects[0].resources).toEqual(expect.objectContaining({ future: ['x'], skills: ['x'] }));
     } finally {
       warn.mockRestore();
       rmSync(repoDir, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 /**
  * A workflow copy that runs with a team role (`stepRole`) knows what that role knows, and executes what the member may
  * execute: its skills, rules, agents, docs, wiki and learnings come from the role and the member's projects, while its
- * hooks, MCP, env and models, and the workflows, prompts, scorers and benchmarks it can find, stay the member's.
+ * hooks, MCP, env and models, and the workflows, prompts, commands, scorers and benchmarks it can find, stay the member's.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,15 +27,15 @@ afterEach(() => {
 const ROLES = `version: 1
 roles:
   - id: frontend
-    resources: { knowledge: [frontend], skills: [frontend], agents: [frontend], docs: [fe-docs], learnings: [fe-notes], hooks: [frontend], mcp: [frontend], env: [frontend], models: [frontend], workflows: [frontend] }
+    resources: { knowledge: [frontend], skills: [frontend], agents: [frontend], docs: [fe-docs], learnings: [fe-notes], hooks: [frontend], mcp: [frontend], env: [frontend], models: [frontend], workflows: [frontend], prompts: [frontend], commands: [fe] }
   - id: review
-    resources: { knowledge: [review], skills: [review], agents: [review], docs: [rv-docs], learnings: [rv-notes], hooks: [rv-hook], mcp: [rv-mcp], env: [rv-env], models: [rv-models], workflows: [rv-flows] }
+    resources: { knowledge: [review], skills: [review], agents: [review], docs: [rv-docs], learnings: [rv-notes], hooks: [rv-hook], mcp: [rv-mcp], env: [rv-env], models: [rv-models], workflows: [rv-flows], commands: [review] }
 `;
 const PROJECTS = `version: 1
 projects:
   - id: app
     name: App
-    resources: { knowledge: [], skills: [app] }
+    resources: { knowledge: [], skills: [app], commands: [app] }
 `;
 
 function teamRepo(): string {
@@ -58,6 +58,7 @@ describe('the namespaces of a copy that runs with a team role', () => {
     expect(resolved?.activeNamespaces).toMatchObject({
       knowledge: ['review'], skills: ['review', 'app'], agents: ['review'], docs: ['rv-docs'], learnings: ['rv-notes'],
       hooks: ['frontend'], mcp: ['frontend'], env: ['frontend'], models: ['frontend'], workflows: ['frontend'],
+      prompts: ['frontend'], commands: ['fe', 'app'],
     });
   });
 
@@ -65,7 +66,7 @@ describe('the namespaces of a copy that runs with a team role', () => {
     const repo = teamRepo();
     fs.rmSync(path.join(repo, 'manifest', 'projects.yaml'));
     // On disk, each type has the two roles' namespaces and one that no role declares.
-    for (const type of ['workflows', 'prompts', 'scorers']) {
+    for (const type of ['workflows', 'prompts', 'commands', 'scorers']) {
       for (const namespace of ['frontend', 'rv-flows', 'shared-tools']) fs.mkdirSync(path.join(repo, type, namespace), { recursive: true });
     }
     const member = memberOf(repo, { primaryRole: undefined, projects: [] });
@@ -76,7 +77,7 @@ describe('the namespaces of a copy that runs with a team role', () => {
     const every = ['frontend', 'rv-flows', 'shared-tools'];
     expect(resolved?.activeNamespaces).toMatchObject({
       knowledge: ['review'], skills: ['review'], agents: ['review'], docs: ['rv-docs'], learnings: ['rv-notes'],
-      workflows: every, prompts: every, scorers: every,
+      workflows: every, prompts: every, commands: every, scorers: every,
     });
     expect(resolved?.inactivePromptsNamespaces).toEqual([]);
     expect(resolved?.inactiveScorersNamespaces).toEqual([]);

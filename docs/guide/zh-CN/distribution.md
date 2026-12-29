@@ -106,7 +106,7 @@ sharing:
 .teamai/mcp/mcp.yaml
 ```
 
-`teamai push` 发送所有分布式资源类型——skills、rules、agents、docs、env、hooks、mcp、models、claudemd、learnings、wiki、workflows、prompts、scorers、benchmarks——并按 `--project` 和 `--role` 做命名空间放置。
+`teamai push` 发送 skills、rules、agents、docs、env、hooks、mcp、models、claudemd、learnings、wiki、workflows、prompts、scorers、benchmarks，并按 `--project` 和 `--role` 做命名空间放置。发布[斜杠命令](sharing.md#斜杠命令)时，用 `--file` 和 `--path` 指定源文件和团队仓库中的路径。
 
 ### 共享指令：`claudemd/` 或 `agentsmd/`
 

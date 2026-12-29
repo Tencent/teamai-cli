@@ -126,6 +126,14 @@ teamai env exec -- <cmd>  # Run a CLI with this directory's team env and secrets
 Every other command, every flag, and the flags `--help` hides live in the
 generated reference below. Read it instead of guessing a flag.
 
+To share a native slash command, use the single-file flow in `teamai push --help`
+with team path `commands/<name>.md`. A plain push skips local commands.
+`teamai pull` copies them only to supported tools and never converts them to skills.
+Roles and projects select command namespaces with `resources.commands`. If two
+active namespaces define the same command, pull skips that name and syncs the rest.
+If a command needs supporting files, suggest moving it to a skill folder
+with `SKILL.md` and those files. TeamAI only shares single-file commands.
+
 `teamai pull` mirrors the non-hidden docs you receive into `sharing.docs.localDir`,
 removing teamai's copies of documents the team removed; the user's own files there
 stay, and an edited doc of a docs namespace you left is kept and named. Preview

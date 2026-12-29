@@ -26,6 +26,7 @@ import {
   applyInstructionPlan, channelReadiness, holdsInstructionBlocks, hookLimitProblem, instructionHookChannelInstallable, instructionHookText,
   planInstructionFiles, registerOpencodeContext, resolveInstructionTargets, retiredFilesOfReached, type InstructionBlocks, type InstructionTarget,
 } from './instruction-targets.js';
+import { syncCommands } from './resources/commands.js';
 import { getHandler, EnvHandler } from './resources/index.js';
 import { removedAgentOrigin, reportHeldAgents, updateJoycodeAgentIndex, type RedeployedCopy } from './resources/agents.js';
 import { ruleOrigin, rulesReceivingTools } from './resources/rules.js';
@@ -1238,13 +1239,20 @@ async function currentUserPath(recorded: string, currentHome: string, canonicalH
 
 /** Re-key a user record's absolute delivery paths to this process's HOME spelling. */
 async function rebaseUserDelivered(record: CheckoutRecord): Promise<void> {
-  if (!record.delivered) return;
+  if (!record.delivered && !record.commandHashes) return;
   const currentHome = path.resolve(getUserHome());
   const resolvedHome = await realpath(currentHome).catch(() => currentHome);
   const canonicalHome = process.platform === 'win32' ? resolvedHome.toLowerCase() : resolvedHome;
+
+  if (record.delivered) record.delivered = await rebaseHashes(record.delivered, currentHome, canonicalHome);
+
+  if (record.commandHashes) record.commandHashes = await rebaseHashes(record.commandHashes, currentHome, canonicalHome);
+}
+
+async function rebaseHashes(hashes: DeliveredHashes, currentHome: string, canonicalHome: string): Promise<DeliveredHashes> {
   const rebased: DeliveredHashes = {};
 
-  const entries = await Promise.all(Object.entries(record.delivered).map(async ([file, hash]) => ({
+  const entries = await Promise.all(Object.entries(hashes).map(async ([file, hash]) => ({
     file,
     hash,
     current: await currentUserPath(file, currentHome, canonicalHome),
@@ -1260,7 +1268,7 @@ async function rebaseUserDelivered(record: CheckoutRecord): Promise<void> {
     if (rebased[current] === undefined) rebased[current] = hash;
   }
 
-  record.delivered = rebased;
+  return rebased;
 }
 
 /**
@@ -1637,6 +1645,9 @@ function setAgentModels(record: CheckoutRecord, agentModels: AgentModelRecords):
 function setDelivered(record: CheckoutRecord, ledger: DeliveryLedger): void {
   record.delivered = ledger.hashes;
   record.createdRuleDirs = [...ledger.createdRuleDirs].sort();
+
+  if (Object.keys(ledger.commandHashes).length) record.commandHashes = ledger.commandHashes;
+  else delete record.commandHashes;
 }
 
 /** The ledger a pull of that checkout starts from (see DeliveryLedger), carrying the pull's `recorder` when it has one. */
@@ -1650,7 +1661,7 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
     .filter(([other]) => other !== storedKey)
     .map(([, other]) => other.delivered ?? {}));
 
-  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords, record?.createdRuleDirs);
+  const ledger = openLedger(record?.delivered, record?.agentModels, otherRecords, record?.createdRuleDirs, record?.commandHashes);
 
   return recorder ? { ...ledger, recorder } : ledger;
 }
@@ -1664,7 +1675,7 @@ async function openCheckoutLedger(localConfig: LocalConfig, state?: State, recor
  */
 export async function editDeliveryRecord(localConfig: LocalConfig): Promise<{ ledger: DeliveryLedger; save: () => Promise<void> }> {
   const ledger = await openCheckoutLedger(localConfig);
-  const recorded = (): string => JSON.stringify([ledger.hashes, [...ledger.createdRuleDirs]]);
+  const recorded = (): string => JSON.stringify([ledger.hashes, ledger.commandHashes, [...ledger.createdRuleDirs]]);
   const opened = recorded();
 
   return {
@@ -1851,6 +1862,8 @@ function awaitingFullSync(records: Record<string, CheckoutRecord>): Record<strin
     if (record.root !== undefined) reset.root = record.root;
 
     if (record.delivered) reset.delivered = record.delivered;
+
+    if (record.commandHashes) reset.commandHashes = record.commandHashes;
 
     if (record.createdRuleDirs) reset.createdRuleDirs = record.createdRuleDirs;
 
@@ -2347,6 +2360,27 @@ async function pullForScope(
     }
   }
 
+  const deliverCommands = async (ledger: DeliveryLedger): Promise<number> => {
+    if (localConfig.repo.kind === 'http') return 0;
+    const { recorder } = policy;
+
+    try {
+      const namespaces = roleContext ? roleContext.activeNamespaces.commands ?? [] : 'legacy';
+      const count = await syncCommands(installOf(freshConfig, localConfig), localConfig.repo.localPath, namespaces, { ...ledger, recorder }, !!options.dryRun);
+
+      if (count && !options.dryRun) log.success(`[${scopeLabel}] Updated ${count} slash command file(s)`);
+
+      return count;
+    } catch (error) {
+      recorder?.failed('commands');
+      log.warn(`[${scopeLabel}] Failed to sync slash commands: ${error instanceof Error ? error.message : String(error)}`);
+
+      if (result) { result.resourceSyncFailed = true; result.delivery = 'failed'; }
+
+      return 0;
+    }
+  };
+
   // Step 1b: Skip sync if the repo version hasn't changed since last pull
   let currentTargets: string[] | null = null;
   let currentPlaces: PlacesRecord | null = null;
@@ -2467,6 +2501,7 @@ async function pullForScope(
           // never moves again. Re-run the cleanup so the upgrade reaches it (#576).
           const tombstoned = await editDeliveryRecord(localConfig);
           await cleanupTombstonedResources(freshConfig, localConfig, scopeLabel, tombstoned.ledger);
+          await deliverCommands(tombstoned.ledger);
           await tombstoned.save();
 
           // Same reason: a CLI that moves a tool's user team rules into a file
@@ -2934,6 +2969,8 @@ async function pullForScope(
   let rootSkillUndelivered = false;
 
   if (await checkoutRemoved()) return;
+
+  totalSynced += await deliverCommands(ledger);
 
   // Step 3: Clean up tombstoned resources
   if (!options.dryRun) {

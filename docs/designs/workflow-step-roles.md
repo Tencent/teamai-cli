@@ -25,7 +25,7 @@ The step's worktree copy then holds:
 |---|---|---|
 | Knowledge: skills, rules, agents, docs, wiki, learnings | the step role, plus Alice's projects | `rv-only`, not `fe-only` |
 | Channels: hooks, MCP, env, models | Alice's roles | `fe-guard`, not `rv-hook` |
-| Discovery: workflows, prompts, scorers, benchmarks | Alice's roles | what Alice can run today |
+| Discovery: workflows, prompts, slash commands, scorers, benchmarks | Alice's roles | what Alice can run today |
 | Alice's tags and skill exclusions | nothing: not applied | — |
 | Alice's checkout, `config.yaml`, checkout record | unchanged | — |
 | Alice's recall | Alice's knowledge: the copy's pull drops her index, which rebuilds from her selection | `fe-docs`, not `rv-docs` |

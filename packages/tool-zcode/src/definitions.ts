@@ -6,6 +6,7 @@ export const tools = {
   zcode: {
     home: { dir: '.zcode' },
     skillLoad: { calls: [{ name: 'Skill', evidence: 'source' }] },
+    commands: { user: 'commands', project: '.zcode/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     rules: {
       user: { channel: 'inline', label: 'ZCode AGENTS.md' },

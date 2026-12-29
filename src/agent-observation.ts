@@ -205,7 +205,7 @@ export async function observeCheckout(launch: ToolLaunch): Promise<PreparedAgent
 
     observed.team = {
       revision: delivery.commit,
-      localChanges: !await allUnchanged(delivery.record.delivered ?? {}),
+      localChanges: !await allUnchanged({ ...delivery.record.commandHashes, ...delivery.record.delivered }),
       selection: delivered,
     };
   }

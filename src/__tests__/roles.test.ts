@@ -176,14 +176,14 @@ roles:
     resources:
       knowledge: [hai]
       skills: [hai]
-      commands: [hai]
+      future: [hai]
 `);
 
     try {
       await saveRolesManifest(repoDir, await loadRolesManifest(repoDir));
 
       const saved = YAML.parse(readFileSync(path.join(repoDir, 'manifest', 'roles.yaml'), 'utf-8'));
-      expect(saved.roles[0].resources).toEqual(expect.objectContaining({ commands: ['hai'], skills: ['hai'] }));
+      expect(saved.roles[0].resources).toEqual(expect.objectContaining({ future: ['hai'], skills: ['hai'] }));
     } finally {
       warn.mockRestore();
       rmSync(repoDir, { recursive: true, force: true });

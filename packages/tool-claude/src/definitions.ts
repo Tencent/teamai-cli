@@ -7,6 +7,7 @@ export const tools = {
     // Claude Code keeps its sign-in, its settings and each project's state in ~/.claude.json.
     home: { dir: '.claude', rootVariable: 'CLAUDE_CONFIG_DIR', stateFiles: ['.claude.json'] },
     skillLoad: { calls: [{ name: 'Skill', evidence: 'verified' }] },
+    commands: { user: 'commands', project: '.claude/commands', evidence: 'docs' },
     skills: { user: [{ base: 'home', path: '.claude/skills', evidence: 'docs' }], project: 'unknown' },
     rules: {
       user: { channel: 'dir', format: 'verbatim', reads: [{ base: 'home', path: '.claude/rules', evidence: 'verified' }] },

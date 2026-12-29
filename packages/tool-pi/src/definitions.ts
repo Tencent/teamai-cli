@@ -5,6 +5,7 @@ export const tools = {
   pi: {
     home: { dir: '.pi', moves: { root: '.pi/agent', by: [{ kind: 'env', name: 'PI_CODING_AGENT_DIR', evidence: 'verified' }], defaultHomeLeftovers: true } },
     skillLoad: { calls: [], promptForm: 'skill-block' },
+    commands: { user: 'prompts', project: '.pi/prompts', evidence: 'docs' },
     skills: {
       user: [{ base: 'home', path: '.pi/agent/skills', evidence: 'verified' }],
       project: [{ base: 'project', path: '.pi/skills', when: 'cwdOnly', evidence: 'verified' }],
@@ -54,6 +55,7 @@ export const tools = {
   omp: {
     home: { dir: '.omp', moves: { root: '.omp/agent', by: [{ kind: 'omp-agent', evidence: 'source' }] } },
     skillLoad: { calls: [] },
+    commands: { user: 'commands', project: '.omp/commands', evidence: 'docs' },
     skills: { user: [{ base: 'home', path: '.omp/agent/skills', evidence: 'verified' }], project: 'unknown' },
     rules: {
       user: { channel: 'dir', format: 'omp', reads: [{ base: 'home', path: '.omp/agent/rules', evidence: 'verified' }] },

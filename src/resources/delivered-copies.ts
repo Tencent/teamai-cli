@@ -69,6 +69,8 @@ export interface DeliveryLedger {
   readonly previous: DeliveredHashes | undefined;
   /** What the pull leaves on record: `previous` with its writes and removals applied. */
   readonly hashes: DeliveredHashes;
+  /** Command directories can also receive rules. Only these hashes prove command ownership. */
+  readonly commandHashes: DeliveredHashes;
   readonly kept: { dest: string; teamRelPath: string; teamChanged: boolean }[];
   /** Files with no record that pull left as the member's, and the team resource each holds back (#993). */
   readonly members: { dest: string; teamRelPath: string; link?: true }[];
@@ -111,11 +113,12 @@ export interface DeliveryLedger {
 
 export function openLedger(
   previous: DeliveredHashes | undefined, agentModels?: AgentModelRecords, otherRecords: DeliveredHashes = {},
-  createdRuleDirs: Iterable<string> = [],
+  createdRuleDirs: Iterable<string> = [], commandHashes?: DeliveredHashes,
 ): DeliveryLedger {
   return {
     previous,
     hashes: { ...previous },
+    commandHashes: { ...commandHashes },
     kept: [],
     members: [],
     otherRecords,

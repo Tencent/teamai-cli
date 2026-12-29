@@ -16,6 +16,7 @@ export const tools = {
       // the generic `/name` counts too, for a build that sends that.
       promptForm: ['/name', 'command-uri'],
     },
+    commands: { user: 'commands', project: '.codebuddy/commands', evidence: 'docs' },
     skills: { user: [{ base: 'home', path: '.codebuddy/skills', evidence: 'verified' }], project: 'unknown' },
     rules: {
       user: { channel: 'dir', format: 'codebuddy', reads: [{ base: 'home', path: '.codebuddy/rules', evidence: 'verified' }] },
@@ -82,6 +83,7 @@ export const tools = {
     home: { dir: '.workbuddy' },
     installedBy: 'own-root',
     skillLoad: { calls: [{ name: 'Skill', evidence: 'source' }, { name: 'skill', evidence: 'assumed' }] },
+    commands: { project: '.codebuddy/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     // The engine resolves user rules as `<configDir>/rules` (`loadProjectRules`
     // passes no explicit dir, so it falls to the app's config dir) and only

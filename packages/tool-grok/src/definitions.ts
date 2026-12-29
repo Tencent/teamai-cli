@@ -15,6 +15,7 @@ export const tools = {
       moves: { by: [{ kind: 'env', name: 'GROK_HOME', evidence: 'docs' }] },
     },
     skillLoad: { calls: [{ name: 'skill', evidence: 'docs' }] },
+    commands: { user: 'commands', project: '.grok/commands', evidence: 'docs' },
     skills: {
       user: [
         { base: 'home', path: '.grok/skills', evidence: 'docs' },

@@ -76,6 +76,40 @@ Paths are relative to the project root. `cwd only`: the tool reads it only from 
 | Antigravity | `.agents/skills` v | `.agents/rules` v | `.agents/rules` v | `.agents/agents` v | user hooks | `.agents/plugins/teamai/mcp_config.json` v |
 | Grok | `.grok/skills` d<br>`.agents/skills` d | `.grok/rules` d | `.grok/rules` d | `.grok/agents` d | `.grok/hooks/teamai.json` d | `.grok/config.toml` d |
 
+## Native slash commands
+
+For [`commands/review-diff.md`](sharing.md#slash-commands), `teamai pull` writes the files below and skips scopes marked `—`. [Kiro](https://kiro.dev/docs/cli/chat/manage-prompts/) supports `/review-diff` in CLI V3. [Copilot prompt files](https://code.visualstudio.com/docs/agent-customization/prompt-files) run only in VS Code’s Local harness. [Antigravity](https://antigravity.google/docs/migration/workflows-to-skills/) still reads legacy Markdown workflows but has deprecated them.
+
+| Tool | User scope | Project scope |
+| --- | --- | --- |
+| Claude Code | `~/.claude/commands/review-diff.md` d | `.claude/commands/review-diff.md` d |
+| Codex CLI | — | — |
+| Codex CLI Internal | — | — |
+| Claude Code Internal | — | — |
+| TClaude | — | — |
+| TCodex | — | — |
+| Cursor | `~/.cursor/commands/review-diff.md` d | `.cursor/commands/review-diff.md` d |
+| Copilot | — | `.github/prompts/review-diff.prompt.md` d |
+| JoyCode | — | — |
+| Qoder | `~/.qoder/commands/review-diff.md` d | `.qoder/commands/review-diff.md` d |
+| Qoder CN | `~/.qoder-cn/commands/review-diff.md` d | `.qoder/commands/review-diff.md` d |
+| Kiro | `~/.kiro/prompts/review-diff.md` d | `.kiro/prompts/review-diff.md` d |
+| Trae | — | `.trae/commands/review-diff.md` d |
+| Trae CN | `~/.trae-cn/commands/review-diff.md` d | `.trae/commands/review-diff.md` d |
+| ZCode | `~/.zcode/commands/review-diff.md` d | `.zcode/commands/review-diff.md` d |
+| Oh My Pi | `~/.omp/agent/commands/review-diff.md` d | `.omp/commands/review-diff.md` d |
+| Pi Coding Agent | `~/.pi/agent/prompts/review-diff.md` d | `.pi/prompts/review-diff.md` d |
+| CodeBuddy | `~/.codebuddy/commands/review-diff.md` d | `.codebuddy/commands/review-diff.md` d |
+| OpenClaw | — | — |
+| Hermes | — | — |
+| DeepSeek Harness | — | — |
+| WorkBuddy | — | `.codebuddy/commands/review-diff.md` d |
+| WorkBuddy Pro | — | — |
+| OpenCode | `~/.config/opencode/commands/review-diff.md` d | `.opencode/commands/review-diff.md` d |
+| Muse Code | — | — |
+| Antigravity | `~/.gemini/config/global_workflows/review-diff.md` d | `.agents/workflows/review-diff.md` d |
+| Grok | `~/.grok/commands/review-diff.md` d | `.grok/commands/review-diff.md` d |
+
 ## Run time and teamai's own AI
 
 User scope, from #1221's matrix; a fix merged since is marked `t`, with a note. `✓` works. `◐` works by default, and a condition breaks it while doctor still reports it delivered. `✗` broken in the default setup. `+` the tool supports it and teamai does not build it. `—` the tool has no such feature. `?` unknown. The letter after the mark is the evidence, as above.

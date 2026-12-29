@@ -9,6 +9,7 @@ export const tools = {
       moves: { by: [{ kind: 'env', name: 'OPENCODE_CONFIG_DIR', evidence: 'source' }, { kind: 'xdg', child: 'opencode', evidence: 'source' }], defaultHomeLeftovers: true },
     },
     skillLoad: { calls: [{ name: 'skill', evidence: 'verified' }] },
+    commands: { user: 'commands', project: '.opencode/commands', evidence: 'docs' },
     skills: {
       user: [{ base: 'home', path: '.config/opencode/skills', evidence: 'verified' }, { base: 'home', path: '.claude/skills', evidence: 'verified' }],
       project: [

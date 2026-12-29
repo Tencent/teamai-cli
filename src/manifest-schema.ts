@@ -88,6 +88,7 @@ export const HAND_DECLARED_RESOURCE_TYPES = [
   'wiki',
   'workflows',
   'prompts',
+  'commands',
   'scorers',
   'benchmarks',
 ] as const;
@@ -124,6 +125,7 @@ export const HandDeclaredNamespaceFields = {
   wiki: OptionalNamespaceList,
   workflows: OptionalNamespaceList,
   prompts: OptionalNamespaceList,
+  commands: OptionalNamespaceList,
   scorers: OptionalNamespaceList,
   benchmarks: OptionalNamespaceList,
 } satisfies Record<HandDeclaredResourceType, z.ZodOptional<z.ZodArray<z.ZodType<string>>>>;

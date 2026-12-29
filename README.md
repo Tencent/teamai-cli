@@ -157,6 +157,7 @@ Three layers of capability, built on Git:
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill
 - [Usage Guide](docs/usage-guide.md) — setup, onboarding, daily workflows, and commands
+- [Slash commands](docs/guide/sharing.md#slash-commands) — share one Markdown file per command with supported tools without converting it to a skill
 - [Product Overview](docs/product-overview.md) — architecture, distribution controls, and capability details
 - [Git Providers](docs/guide/providers.md) — supported repository providers
 - [Windows Setup](docs/guide/windows.md) — hooks and shell configuration

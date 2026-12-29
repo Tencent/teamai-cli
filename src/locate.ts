@@ -14,7 +14,7 @@ import { MCP_SERVER_KEY } from './resources/mcp-format.js';
 import { SESSION_PLATFORM_FACTS, type SessionPlatform, type StoredSessionPlatform } from './session-flow/adapters/platform-facts.js';
 import { TOOLS, type ToolId } from './tools.js';
 import { type Activation, type BlocksFile, type BlocksHeader, type ChannelProbe, type FirstExistingRead, type HomeRead, type HookAdapter, type HookAdapterId, type HookFormat, type HookSettings, type McpProject, type McpUser, type ProjectRead, type ReadGateKind, type RunTime, type SkillReads, type RunTimeVia } from '@teamai/tool-core/definition';
-import { baseToolOf, channelsOf, installGateOf, isToolId, hasDefaultHomeLeftovers, mcpScopeFor, toolOf, toolRootsKeyOf } from './tool-registry.js';
+import { baseDescriptorOf, baseToolOf, channelsOf, installGateOf, isToolId, hasDefaultHomeLeftovers, mcpScopeFor, toolOf, toolRootsKeyOf } from './tool-registry.js';
 import { instanceReadPath } from './tool-instances.js';
 import {
   CODEX_TOOL_ID, CURSOR_CONFIG_TOOL_ID, CURSOR_DATA_TOOL_ID,
@@ -23,7 +23,7 @@ import {
   WORKBUDDY_AI_ROOT, WORKBUDDY_LIVE_ROOT_LEAVES, WORKBUDDY_TOOL_ID, WORKBUDDY_TOOL_ROOT,
   type HomePaths, type LocalConfig, type Scope, type TeamaiConfig,
 } from './types.js';
-import { absoluteOn, defaultToolHome, movedToolHome, realHost, toolHome, toolHomeOf, type Host } from './tool-home.js';
+import { absoluteOn, defaultToolHome, homeRoot, movedToolHome, realHost, toolHome, toolHomeOf, type Host } from './tool-home.js';
 import { openclawTeamHookPluginIn, resolveOpenclawConfigPath, resolveOpenclawWorkspace, type OpenclawWorkspace } from './openclaw-home.js';
 import { hasWorkspaceChildren } from './workspace-children.js';
 
@@ -566,6 +566,7 @@ type PathField = 'skills' | 'rules' | 'agents' | 'claudemd' | 'mcp' | 'mcpProjec
  */
 type Roots = {
   readonly base: string;
+  readonly commandRoot?: string;
   readonly home: { readonly root: string; readonly dir: string } | undefined;
   readonly paths: ToolPaths | undefined;
   readonly configured: (field: PathField) => string | null;
@@ -609,6 +610,30 @@ export function agentsDirAt(tool: string, place: DeliveryPlace, host: Host = rea
 
   // Which tools are selected and whether git excludes the copies take no part in where they land.
   return rootsOf(tool, { ...place, scope: 'user', agents: {}, gitExclude: false }, host).configured('agents');
+}
+
+/** Native slash commands use the tool's own paths even if a team redirects its skills. */
+export function commandLocation(tool: string, install: Install, host: Host = realHost()) {
+  const baseTool = toolOf(tool)?.base;
+  const descriptor = baseDescriptorOf(tool);
+
+  if (!baseTool || !descriptor?.commands) return null;
+  const { commands } = descriptor;
+  const relative = commands[install.scope];
+
+  if (!relative) return null;
+  const roots = rootsOf(tool, install, host);
+
+  const dir = install.scope === 'project'
+    ? roots.declared('project', relative)
+    : roots.declared('home', `${homeRoot(baseTool)}/${relative}`);
+
+  const parent = host.path.dirname(dir);
+  const commandRoot = install.scope === 'user' && parent === defaultToolHome(baseTool, host) ? roots.join(host.home, descriptor.home.dir) : parent;
+  const base = install.scope === 'user' && !isAtOrUnder(host.path, dir, roots.base) ? parent : roots.base;
+  const enabled = async () => (await gatesOf(tool, install, host, { ...roots, commandRoot })).every((gate) => gate.met);
+
+  return { dir, base, enabled, suffix: commands.suffix ?? '.md' };
 }
 
 function rootsOf(tool: string, install: Install, host: Host): Roots {
@@ -811,6 +836,8 @@ async function installedGateOf(tool: string, install: Install, host: Host, roots
 
   // Every user path of an instance with a home is in that home or one the tool reads from any home (~/.agents/skills).
   if (install.scope === 'user' && home && toolOf(tool)?.instance?.home !== undefined) return probe(home.dir);
+
+  if (roots.commandRoot !== undefined) return probe(roots.commandRoot);
   const { paths } = roots;
   // A bare `claudemd` such as `AGENTS.md` is shared by several tools and says nothing about any one of them.
   const nestedClaudemd = paths?.claudemd?.includes('/') ? paths.claudemd : undefined;

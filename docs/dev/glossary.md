@@ -37,8 +37,11 @@ _Avoid_: feature, plugin, bundle
 ## Resources
 
 **Agent resource**:
-One thing teamai delivers to an **agent harness**: a skill, rule, agent definition, learning, model, MCP server, hook, workflow or scorer. Short form: **resource**, once the full form opens the page or section, or where nothing else could be meant, as in code.
+One thing teamai delivers to an **agent harness**: a skill, slash command, rule, agent definition, learning, model, MCP server, hook, workflow or scorer. Short form: **resource**, once the full form opens the page or section, or where nothing else could be meant, as in code.
 _Avoid_: "asset" (also as AI asset), component, primitive, customization
+
+**Slash command**:
+A Markdown **resource** a member invokes by typing `/<name>` in a **tool**. The team keeps it in `commands/`.
 
 **Agent definition**:
 A **resource** that sets up an **agent** for a role: its prompt, and optionally its tools and model. A **tool** runs it as a subagent, or as the main agent when a member starts a conversation with it. It lives in `agents/`; short form: agent, where nothing else could be meant, as in code.
