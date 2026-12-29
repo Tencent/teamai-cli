@@ -150,6 +150,26 @@ describe('CodeBuddyIdeAdapter', () => {
     expect(session.metadata?.model).toBe('test-model');
   });
 
+  it.each([
+    ['Screenshot', 'GIF89a', 'image/gif'],
+    ['Screenshot', 'GIF87a', 'image/gif'],
+    ['Screenshot', 'GIF', 'image/png'],
+    ['Screenshot.png', 'GIF89a', 'image/png'],
+  ])('reads %s with header %s as %s', async (label, header, mimeType) => {
+    const sessionId = '33333333333333333333333333333333';
+    const workspace = buildWorkspace(instanceHistory(tmpHome), fs.realpathSync(tmpHome), [{
+      id: sessionId,
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'image', image: `codebuddy-asset://assets/${label}` }] }],
+    }]);
+    const assets = path.join(workspace, sessionId, 'assets');
+    fs.mkdirSync(assets);
+    const bytes = Buffer.from(header);
+    fs.writeFileSync(path.join(assets, label), bytes);
+
+    const session = await new CodeBuddyIdeAdapter().readSession({ sessionId, projectPath: tmpHome });
+    expect(session.messages[0].content[0]).toMatchObject({ type: 'image', mimeType, label, data: bytes.toString('base64') });
+  });
+
   it('writes a new conversation id and leaves the source session in place', async () => {
     seed();
     const adapter = new CodeBuddyIdeAdapter();

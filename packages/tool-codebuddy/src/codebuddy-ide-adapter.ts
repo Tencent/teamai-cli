@@ -114,13 +114,21 @@ function parseImageBlock(block: IdeBlock, convDir: string): ImageBlock | null {
   }
 
   const ext = path.extname(filePath).replace('.', '').toLowerCase();
-  const mimeType = MIME_BY_EXT.get(ext) ?? 'image/png';
+  let mimeType = MIME_BY_EXT.get(ext) ?? 'image/png';
   const label = path.basename(filePath);
 
   let data: string | undefined;
 
   try {
-    data = readRegularFileSync(filePath).toString('base64');
+    const bytes = readRegularFileSync(filePath);
+
+    if (!ext) {
+      const header = bytes.toString('latin1', 0, 6);
+
+      if (header === 'GIF87a' || header === 'GIF89a') mimeType = 'image/gif';
+    }
+
+    data = bytes.toString('base64');
   } catch {
     data = undefined; // File missing (cleaned up / another machine): keep the pointer; the write side degrades
   }
