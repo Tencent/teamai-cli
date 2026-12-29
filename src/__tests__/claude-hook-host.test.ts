@@ -48,6 +48,7 @@ describe('claudeHookOtherHostSkip on native Windows shells', () => {
   it('uses PowerShell guards instead of bash syntax for native PowerShell', () => {
     const guard = claudeHookOtherHostSkip('Stop', undefined, 'echo RAN', 'win32', null);
     expect(guard).toContain('$env:CURSOR_VERSION');
+    expect(guard).toContain('$env:GROK_HOOK_EVENT');
     expect(guard).toContain('Select-String');
     expect(guard).toContain('-Encoding UTF8');
     expect(guard).not.toContain('grep -q');
@@ -58,6 +59,7 @@ describe('claudeHookOtherHostSkip on native Windows shells', () => {
     const guard = claudeHookOtherHostSkip('Stop', undefined, 'echo RAN', 'linux', null);
     expect(guard).toContain('grep -q');
     expect(guard).toContain('2>/dev/null');
+    expect(guard).toContain('$GROK_HOOK_EVENT');
     expect(guard).not.toContain('$env:CURSOR_VERSION');
   });
 

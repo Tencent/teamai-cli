@@ -1,4 +1,4 @@
-import matter from 'gray-matter';
+import { parseMatter } from '../utils/frontmatter.js';
 import { z } from 'zod';
 import { ParsedValueSchema, type ParsedFields } from './agent-format.js';
 
@@ -67,7 +67,7 @@ const RuleDataSchema = z.record(z.string(), ParsedValueSchema.catch(null));
  */
 export function teamRuleData(raw: string): ParsedFields {
   try {
-    return RuleDataSchema.parse(matter(raw, {}).data);
+    return RuleDataSchema.parse(parseMatter(raw).data);
   } catch {
     // Invalid YAML — retry below with unsafe scalars quoted.
   }
@@ -78,7 +78,7 @@ export function teamRuleData(raw: string): ParsedFields {
   const quoted = quoteYamlUnsafeScalars(block);
 
   try {
-    return RuleDataSchema.parse(matter(quoted.endsWith('\n') ? quoted : `${quoted}\n`, {}).data);
+    return RuleDataSchema.parse(parseMatter(quoted.endsWith('\n') ? quoted : `${quoted}\n`).data);
   } catch {
     return {};
   }

@@ -4,7 +4,8 @@ import { GitHubProvider } from './github/index.js';
 import { CNBProvider } from './cnb/index.js';
 import { GitLabProvider } from './gitlab/index.js';
 import { GitCodeProvider } from './gitcode/index.js';
-import { GenericGitProvider } from './git/index.js';
+import { CodeupProvider } from './codeup/index.js';
+import { provider as gitProvider } from '@teamai/provider-git';
 import { getCurrentPackageName } from '../package-info.js';
 import { probeSelfHostedGitLab } from './gitlab/probe.js';
 import { makeProviderRegistry, type ProviderDefinition } from '@teamai/provider-core/registry';
@@ -36,7 +37,8 @@ const DEFINITIONS = [
   { name: 'cnb', hosts: ['cnb.cool'], defaultEligible: true, create: () => new CNBProvider() },
   { name: 'gitlab', hosts: ['gitlab.com'], defaultEligible: true, create: () => new GitLabProvider() },
   { name: 'gitcode', hosts: ['gitcode.com'], defaultEligible: true, create: () => new GitCodeProvider() },
-  { name: 'git', hosts: [], defaultEligible: false, create: () => new GenericGitProvider() },
+  { name: 'codeup', hosts: ['codeup.aliyun.com'], defaultEligible: true, create: () => new CodeupProvider() },
+  gitProvider,
 ] as const satisfies readonly ProviderDefinition<string, GitProvider>[];
 
 const REGISTRY = makeProviderRegistry(DEFINITIONS);
