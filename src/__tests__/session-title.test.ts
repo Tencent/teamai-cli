@@ -6,7 +6,7 @@ import { ClaudeCodeAdapter } from '@teamai/tool-core/formats/claude-code';
 import { sessionStoreDir } from '../locate.js';
 import { getAdapter } from '../session-flow/adapters/index.js';
 import { scrubSession } from '../session-flow/scrub.js';
-import { cleanTitleText, fallbackTitle, isInjectedText, titleFromCandidates } from '@teamai/tool-core/sessions/title';
+import { cleanTitleText, fallbackTitle, isInjectedText, titleFromCandidates, typedText } from '@teamai/tool-core/sessions/title';
 
 describe('session title cleaning', () => {
   it('detects platform-injected message heads', () => {
@@ -18,6 +18,16 @@ describe('session title cleaning', () => {
 
   it('strips injected wrapper tags and keeps human text', () => {
     expect(cleanTitleText('<system-reminder>x</system-reminder> 怎么迁移会话')).toBe('怎么迁移会话');
+  });
+
+  it('keeps the typed command or question without Claude task notifications and interruption records', () => {
+    const notice = '<task-notification>\n<task-id>abc</task-id>\n<summary>Build complete</summary>\n</task-notification>';
+    const command = '<command-name>/review</command-name>\n<command-args>check the parser</command-args>';
+    const records = [notice, '[Request interrupted by user]', '[Request interrupted by user for tool use]', command];
+
+    expect(records.map(typedText)).toEqual(['', '', '', '/review check the parser']);
+    expect(typedText(`Did it pass?\n\n${notice}`)).toBe('Did it pass?');
+    expect(typedText('Explain [Request interrupted by user]')).toBe('Explain [Request interrupted by user]');
   });
 
   it('truncates long titles', () => {
