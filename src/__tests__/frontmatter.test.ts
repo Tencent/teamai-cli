@@ -211,6 +211,28 @@ describe('stringifyFrontmatter', () => {
         const out = stringifyFrontmatter({ name: 'a', description: 'b' }, 'body');
         expect(out.includes('\r')).toBe(false);
     });
+
+    it('serializes bigint values recursively without mutating the input', () => {
+        const data = {
+            small: 123n,
+            large: 9007199254740993n,
+            nested: [1n, { count: 9007199254740995n }],
+        };
+
+        const out = stringifyFrontmatter(data, 'body');
+        const { data: parsed } = parseFrontmatter(out);
+
+        expect(parsed).toMatchObject({
+            small: 123,
+            large: '9007199254740993',
+            nested: [1, { count: '9007199254740995' }],
+        });
+        expect(data).toEqual({
+            small: 123n,
+            large: 9007199254740993n,
+            nested: [1n, { count: 9007199254740995n }],
+        });
+    });
 });
 
 describe('splitFrontmatter – unclosed frontmatter warning', () => {

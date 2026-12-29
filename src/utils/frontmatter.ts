@@ -50,6 +50,45 @@ const SAFE_MATTER_OPTIONS = {
   },
 };
 
+/** Convert TOML bigint values into YAML-safe values without changing the input. */
+function normalizeFrontmatterValue(value: FrontmatterInputValue): FrontmatterValue {
+    // oxlint-disable-next-line teamai/no-runtime-typeof -- bigint is the only accepted input variant that YAML cannot serialize.
+    if (typeof value === 'bigint') {
+        const number = Number(value);
+
+        return Number.isSafeInteger(number) ? number : value.toString();
+    }
+
+    if (Array.isArray(value)) {
+        return value.map(normalizeFrontmatterValue);
+    }
+
+    if (value === null || value instanceof Date || value instanceof Uint8Array) {
+        return value;
+    }
+
+    // oxlint-disable-next-line teamai/no-runtime-typeof -- after bigint and array handling, this separates scalar values from recursive maps.
+    if (typeof value !== 'object') return value;
+
+    const normalized: FrontmatterData = {};
+
+    for (const [key, nested] of Object.entries(value)) {
+        normalized[key] = normalizeFrontmatterValue(nested);
+    }
+
+    return normalized;
+}
+
+function normalizeFrontmatterData(data: FrontmatterInputData): FrontmatterData {
+    const normalized: FrontmatterData = {};
+
+    for (const [key, value] of Object.entries(data)) {
+        normalized[key] = normalizeFrontmatterValue(value);
+    }
+
+    return normalized;
+}
+
 /** Result of splitting a document into its YAML frontmatter and body. */
 export interface FrontmatterSplit {
   /** Parsed frontmatter fields. Empty object when absent or unparseable. */
@@ -182,5 +221,5 @@ export function hasFrontmatter(content: string): boolean {
  * beginning with `---js`).
  */
 export function stringifyFrontmatter(data: FrontmatterInputData, body: string): string {
-    return matter.stringify({ content: body }, data, SAFE_MATTER_OPTIONS);
+    return matter.stringify({ content: body }, normalizeFrontmatterData(data), SAFE_MATTER_OPTIONS);
 }
