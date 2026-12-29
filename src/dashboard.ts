@@ -14,6 +14,7 @@ import {
   getDataHome,
   type LocalConfig,
   type RunModeSplit,
+  usesBranchWorktree,
 } from './types.js';
 import type { JsonValue } from '@teamai/shared/json';
 import { getDashboardHtml } from './dashboard-html.js';
@@ -22,6 +23,7 @@ import { aggregateDailySessions, computeDailyStatsDelta, summarizeTrendWindow, s
 import { HttpError, isLocalHost, isLocalWrite, readJsonBody } from './dashboard/http.js';
 import { SessionOutcomes } from './session-outcomes.js';
 import { summarizeTokenCosts } from './dashboard/token-costs.js';
+import { readTeamTokens, type TeamTokensAnswer } from './dashboard/team-tokens.js';
 import type { ReportedHistory } from './dashboard/workflow-runs.js';
 
 // ─── Dashboard server architecture ──────────────────────
@@ -624,6 +626,34 @@ export async function startDashboard(port?: number): Promise<void> {
         const status = e instanceof HttpError ? e.status : 500;
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
+      }
+
+      return;
+    }
+
+    if (url.pathname === '/api/tokens/team') {
+      // The team's total from the stats members report, read from the reports checkout as the last pull left it.
+      try {
+        const days = Number(url.searchParams.get('days') ?? 7);
+
+        if (![7, 30, 90].includes(days)) throw new HttpError(400, 'days must be 7, 30 or 90');
+        const config = workspace?.config;
+        let answer: TeamTokensAnswer;
+
+        if (!config) answer = { available: false, reason: 'no-team' };
+        else if (!usesBranchWorktree(config)) answer = { available: false, reason: 'http' };
+        else {
+          const [{ readableReportsWorktree }, { memberReadRoots }] = await Promise.all([import('./utils/reports-branch.js'), import('./members.js')]);
+          const reportsRoot = await readableReportsWorktree(config, { dryRun: true });
+          answer = { available: true, ...await readTeamTokens(reportsRoot, memberReadRoots(reportsRoot, config), { days, now: new Date() }) };
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(answer));
+      } catch (e) {
+        log.debug(`dashboard: /api/tokens/team failed: ${e instanceof Error ? e.message : String(e)}`);
+        res.writeHead(e instanceof HttpError ? e.status : 500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: e instanceof HttpError ? e.message : 'Failed to load the team token total.' }));
       }
 
       return;

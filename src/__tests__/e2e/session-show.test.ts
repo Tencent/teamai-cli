@@ -70,14 +70,15 @@ describe('teamai session show', () => {
     expect(shown.stdout).not.toContain(SECRET);
   });
 
-  it.skipIf(findSqlite3() === null)('prints a Hermes session from its SQLite store', () => {
+  it.skipIf(findSqlite3() === null).each([false, true])('prints a Hermes coding session (created_source column: %s)', (hasOrigin) => {
     const db = path.join(String(env.HOME), '.hermes', 'state.db');
     fs.rmSync(path.dirname(db), { recursive: true, force: true });
     fs.mkdirSync(path.dirname(db), { recursive: true });
     execFileSync(String(findSqlite3()), [db, [
-      'CREATE TABLE sessions (id TEXT, source TEXT, created_source TEXT, model TEXT, cwd TEXT, title TEXT, started_at REAL, ended_at REAL, last_activity_at REAL, message_count INTEGER);',
+      'CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, cwd TEXT, title TEXT, started_at REAL, ended_at REAL, last_activity_at REAL, message_count INTEGER);',
       'CREATE TABLE messages (id INTEGER, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL, finish_reason TEXT, reasoning TEXT, reasoning_content TEXT, active INTEGER, compacted INTEGER);',
-      `INSERT INTO sessions VALUES ('${HERMES_SESSION}', 'cli', NULL, 'anthropic/claude-sonnet', '${app}', 'Fix the parser', 1793761200, 1793761260, 1793761260, 2);`,
+      `INSERT INTO sessions VALUES ('${HERMES_SESSION}', 'cli', 'anthropic/claude-sonnet', '${app}', 'Fix the parser', 1793761200, 1793761260, 1793761260, 2);`,
+      hasOrigin ? "ALTER TABLE sessions ADD COLUMN created_source TEXT; UPDATE sessions SET source = 'local', created_source = 'cli';" : '',
       `INSERT INTO messages VALUES (1, '${HERMES_SESSION}', 'user', 'Fix the parser so it keeps comments', NULL, NULL, NULL, 1793761201, NULL, NULL, NULL, 1, 0);`,
       `INSERT INTO messages VALUES (2, '${HERMES_SESSION}', 'assistant', 'The parser now keeps comments.', NULL, NULL, NULL, 1793761202, 'stop', NULL, NULL, 1, 0);`,
     ].join(' ')]);
@@ -87,6 +88,9 @@ describe('teamai session show', () => {
     expect(shown.code, shown.stderr).toBe(0);
     expect(shown.stdout).toContain('Fix the parser so it keeps comments');
     expect(shown.stdout).toContain('The parser now keeps comments.');
+
+    execFileSync(String(findSqlite3()), [db, hasOrigin ? "UPDATE sessions SET created_source = 'telegram';" : "UPDATE sessions SET source = 'local';"]);
+    expect(teamai('session', 'show', HERMES_SESSION, '--source', 'hermes').code).toBe(1);
   });
 
   it.skipIf(process.platform === 'win32')('keeps stdout for the JSON with --json, and warns on stderr, when a folder of the store is one it cannot read', () => {

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { stringify as stringifyYaml } from 'yaml';
-import matter from 'gray-matter';
+import { parseMatter, stringifyFrontmatter } from '../utils/frontmatter.js';
 import { stringify as stringifyToml, parse as parseToml } from 'smol-toml';
 import { z } from 'zod';
 import { agyToolsFor } from '../agy-hook-io.js';
@@ -353,7 +353,7 @@ export function renderForCursor(spec: AgentSpec): RenderResult {
     }
   }
 
-  const content = matter.stringify(spec.instructions, frontmatterData);
+  const content = stringifyFrontmatter(frontmatterData, spec.instructions);
 
   return { ext: agentFileExtensionForTool('cursor'), content };
 }
@@ -405,7 +405,7 @@ export function renderForCopilot(spec: AgentSpec): RenderResult {
 
   return {
     ext: agentFileExtensionForTool('copilot'),
-    content: matter.stringify(spec.instructions, frontmatterData),
+    content: stringifyFrontmatter(frontmatterData, spec.instructions),
   };
 }
 
@@ -484,7 +484,7 @@ export function renderForMuse(spec: AgentSpec): RenderResult {
   if (requested !== undefined && requested !== null) frontmatterData['tools'] = museTools(requested).kept;
   else delete frontmatterData['tools'];
 
-  return { ext: agentFileExtensionForTool('muse'), content: matter.stringify(spec.instructions, frontmatterData) };
+  return { ext: agentFileExtensionForTool('muse'), content: stringifyFrontmatter(frontmatterData, spec.instructions) };
 }
 
 /**
@@ -503,7 +503,7 @@ export function renderForAgy(spec: AgentSpec, resolved?: ResolvedAgentModel): Re
   if (tools.length > 0) frontmatterData['tools'] = tools;
   Object.assign(frontmatterData, spec.tool_extras?.agy);
 
-  return { ext: agentFileExtensionForTool('agy'), content: matter.stringify(spec.instructions, frontmatterData) };
+  return { ext: agentFileExtensionForTool('agy'), content: stringifyFrontmatter(frontmatterData, spec.instructions) };
 }
 
 /** Reverse an agy agent: its `model` and `tools` are agy's own, so they go back as `tool_extras.agy`, never the team's. */
@@ -623,7 +623,7 @@ export function renderForOpencode(spec: AgentSpec, resolved?: ParsedFields): Ren
     }
   }
 
-  const content = matter.stringify(spec.instructions, frontmatterData);
+  const content = stringifyFrontmatter(frontmatterData, spec.instructions);
 
   return { ext: agentFileExtensionForTool('opencode'), content };
 }
@@ -657,7 +657,7 @@ function renderMarkdownAgent(spec: AgentSpec, extras?: ParsedFields, resolved?: 
     }
   }
 
-  return matter.stringify(spec.instructions, frontmatterData);
+  return stringifyFrontmatter(frontmatterData, spec.instructions);
 }
 
 /**
@@ -768,10 +768,10 @@ const COMMON_OPENCODE_FIELDS = new Set(['description', 'model']);
 type MarkdownAgentFile = { ok: true; fields: ParsedFields; body: string } | { ok: false; reason: string };
 
 function readMarkdownAgent(content: string): MarkdownAgentFile {
-  let parsed: matter.GrayMatterFile<string>;
+  let parsed: ReturnType<typeof parseMatter>;
 
   try {
-    parsed = matter(content);
+    parsed = parseMatter(content);
   } catch (err) {
     return { ok: false, reason: `parse error: ${err instanceof Error ? err.message : String(err)}` };
   }
@@ -1343,6 +1343,8 @@ export function renderForTool(spec: AgentSpec, tool: ToolName, resolved?: Resolv
       return renderForWorkbuddy(target);
     case 'muse': return renderForMuse(target);
     case 'agy': return renderForAgy(spec, resolved);
+    case 'grok':
+      return { ext, content: renderMarkdownAgent(target, toolExtrasFor(spec, tool), fields) };
     case 'trae':
     case 'trae-cn':
       return { ext, content: renderForTrae(spec, tool, resolved, scope) };
@@ -1405,6 +1407,8 @@ function reverseByParser(tool: ToolName, filePath: string, content: string): Rev
       return reverseFromMuse(filePath, content);
     case 'agy':
       return reverseFromAgy(filePath, content);
+    case 'grok':
+      return reverseFromClaude(filePath, content);
     case 'trae':
     case 'trae-cn':
       return reverseFromTrae(filePath, content);

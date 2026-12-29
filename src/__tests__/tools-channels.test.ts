@@ -36,6 +36,7 @@ const BEFORE: {
     'trae-cn': TRAE_RULE_FORMAT,
     codebuddy: CODEBUDDY_RULE_FORMAT,
     workbuddy: CODEBUDDY_RULE_FORMAT,
+    workbuddypro: CODEBUDDY_RULE_FORMAT,
     omp: OMP_RULE_FORMAT,
     agy: AGY_RULE_FORMAT,
   },
@@ -43,7 +44,7 @@ const BEFORE: {
   extensionRules: ['pi'],
   agentTools: [
     'claude', 'claude-internal', 'tclaude', 'codebuddy', 'codex', 'codex-internal', 'tcodex', 'cursor', 'copilot', 'joycode',
-    'qoder', 'qoder-cn', 'kiro', 'zcode', 'omp', 'opencode', 'workbuddy', 'muse', 'agy',
+    'qoder', 'qoder-cn', 'kiro', 'zcode', 'omp', 'opencode', 'workbuddy', 'workbuddypro', 'muse', 'agy', 'grok',
   ],
   hookFormats: { copilot: 'copilot', codex: 'codex', 'codex-internal': 'codex', tcodex: 'codex', muse: 'codex', zcode: 'zcode', cursor: 'cursor' },
 };

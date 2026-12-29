@@ -82,7 +82,7 @@ it('fails with no_tool when no tool teamai launches is on PATH', async () => {
   vi.stubEnv('TEAMAI_AI_TOOL', '');
   const caller = createToolCaller({ resolveTool: () => null, resolveScope: async () => undefined });
 
-  await expect(caller.callTool('hi', { launchedBy: 'answer' })).rejects.toMatchObject({ kind: 'no_tool', message: 'No AI tool teamai launches is on PATH. Install one of: claude, claude-internal, tclaude, codex, codex-internal, tcodex, opencode, codebuddy, workbuddy, openclaw, cursor, copilot, qoder, kiro, pi, omp, muse, hermes, agy, or set TEAMAI_AI_TOOL to one you have.' });
+  await expect(caller.callTool('hi', { launchedBy: 'answer' })).rejects.toMatchObject({ kind: 'no_tool', message: 'No AI tool teamai launches is on PATH. Install one of: claude, claude-internal, tclaude, codex, codex-internal, tcodex, opencode, codebuddy, workbuddy, workbuddypro, openclaw, cursor, copilot, qoder, kiro, pi, omp, muse, hermes, agy, grok, or set TEAMAI_AI_TOOL to one you have.' });
 });
 
 it('picks the tool again on the next call when no tool was on PATH, so a long-lived process sees one installed since', async () => {
@@ -549,10 +549,10 @@ it('runs the tool the member names now, in a scope where a call ran on the one n
 });
 
 it.each([
-  { level: 'TEAMAI_AI_TOOL', named: 'gemini', message: () => 'TEAMAI_AI_TOOL is "gemini", which is not a tool teamai launches. Set it to one of: claude, claude-internal, tclaude, codex, codex-internal, tcodex, opencode, codebuddy, workbuddy, openclaw, cursor, copilot, qoder, kiro, pi, omp, muse, hermes, agy. Or unset it.' },
+  { level: 'TEAMAI_AI_TOOL', named: 'gemini', message: () => 'TEAMAI_AI_TOOL is "gemini", which is not a tool teamai launches. Set it to one of: claude, claude-internal, tclaude, codex, codex-internal, tcodex, opencode, codebuddy, workbuddy, workbuddypro, openclaw, cursor, copilot, qoder, kiro, pi, omp, muse, hermes, agy, grok. Or unset it.' },
   { level: 'TEAMAI_AI_TOOL', named: 'kiro', message: () => 'TEAMAI_AI_TOOL is "kiro", which is not on PATH. Install kiro, or unset TEAMAI_AI_TOOL to use the next setting or the first installed tool.' },
   { level: 'TEAMAI_AI_TOOL', named: 'trae', message: () => 'TEAMAI_AI_TOOL is "trae", which is not a tool teamai launches.' },
-  { level: 'project', named: 'gemini', message: (file: string) => `ai.tool in the workspace config ${file} is "gemini", which is not a tool teamai launches. Set it to one of: claude, claude-internal, tclaude, codex, codex-internal, tcodex, opencode, codebuddy, workbuddy, openclaw, cursor, copilot, qoder, kiro, pi, omp, muse, hermes, agy. Or remove it.` },
+  { level: 'project', named: 'gemini', message: (file: string) => `ai.tool in the workspace config ${file} is "gemini", which is not a tool teamai launches. Set it to one of: claude, claude-internal, tclaude, codex, codex-internal, tcodex, opencode, codebuddy, workbuddy, workbuddypro, openclaw, cursor, copilot, qoder, kiro, pi, omp, muse, hermes, agy, grok. Or remove it.` },
   { level: 'project', named: 'kiro', message: (file: string) => `ai.tool in the workspace config ${file} is "kiro", which is not on PATH. Install kiro, or remove it to use the next setting or the first installed tool.` },
   { level: 'machine', named: 'kiro', message: (file: string) => `ai.tool in the machine config ${file} is "kiro", which is not on PATH. Install kiro, or remove it to use the next setting or the first installed tool.` },
 ] as const)('fails the call when $level names $named, naming the setting to change, rather than run another tool', async ({ level, named, message }) => {

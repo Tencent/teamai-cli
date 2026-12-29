@@ -39,7 +39,7 @@ import {
   resolveGitExclude,
   resolveToolRootDir,
 } from './types.js';
-import { BUILTIN_HOOK_FORMS, builtinHookDefs, builtinHookForm, applyBuiltinOverride, getCodebuddyTeamHookDispatchCommand, getRawDispatchCommand, recognisedBuiltinHookDefs, skipToolsWithoutShell, WAITED_LOGIN_FORM } from './builtin-hooks.js';
+import { BUILTIN_HOOK_FORMS, builtinHookDefs, builtinHookForm, applyBuiltinOverride, getCodebuddyTeamHookDispatchCommand, getRawDispatchCommand, getTeamHookDispatchCommand, getTeamHookDispatchCommandWindows, recognisedBuiltinHookDefs, skipToolsWithoutShell, WAITED_LOGIN_FORM } from './builtin-hooks.js';
 import { codebuddyTeamHookPayload, encodeCodebuddyProjectGate, isCodebuddyTeamGateForProject, parseCodebuddyTeamGate, regateCodebuddyTeamHookCommand } from './codebuddy-team-hooks.js';
 import type { BuiltinHookForm, BuiltinHookOverride } from './builtin-hooks.js';
 import { DeliveredFolders } from './resources/delivered-folders.js';
@@ -93,6 +93,7 @@ export interface HookEventNames {
 /** Claude PascalCase event → Cursor camelCase event (for tests / docs). */
 export const CLAUDE_TO_CURSOR_EVENTS: HookEventNames = {
   SessionStart: 'sessionStart',
+  PreToolUse: 'preToolUse',
   Stop: 'stop',
   PostToolUse: 'postToolUse',
   UserPromptSubmit: 'beforeSubmitPrompt',
@@ -359,6 +360,11 @@ function isMarkedTeamaiHookCommand(command: string): boolean {
   return TEAMAI_COMMAND_MARKERS.some((marker) => command.includes(marker));
 }
 
+/** A Cursor dispatcher entry, which a built-ins-only pass must leave for its bridge. */
+function isCursorTeamDispatcherCommand(command: string): boolean {
+  return command.includes('hook-dispatch') && command.includes('--tool cursor') && command.includes('--team-hooks');
+}
+
 /**
  * Whether `command` invokes any teamai subcommand. A conservative probe for
  * uninstall deciding a hook file may hold teamai's entries, never proof that
@@ -397,7 +403,8 @@ function desiredDefs(
   opts: { builtinOverride?: BuiltinHookOverride; teamOnly?: boolean; builtinForm?: BuiltinHookForm },
 ): HookDef[] {
   // A bridged tool's file holds its team hooks alone: its bridge dispatches the built-ins itself.
-  const builtins = opts.teamOnly || isBridgedTeamHookTool(tool) ? [] : applyBuiltinOverride(builtinHookDefs(tool, opts.builtinForm), opts.builtinOverride);
+  const builtins = opts.teamOnly || (isBridgedTeamHookTool(tool) && tool !== 'cursor')
+    ? [] : applyBuiltinOverride(builtinHookDefs(tool, opts.builtinForm), opts.builtinOverride);
 
   return [...builtins, ...teamDefsForTool(teamDefs, tool)];
 }
@@ -444,6 +451,10 @@ export interface ReconcileHooksOptions {
   teamOnly?: boolean;
   /** Render CodeBuddy project hooks through its Windows IDE/CLI dual-runner dispatcher. */
   codebuddyDualRunner?: boolean;
+  /** The on-disk format to reconcile, when a bridge file differs from the tool's native format. */
+  hookFormatOverride?: HookFormat;
+  /** The manifest key to own, when one tool also has a separate bridge file. */
+  manifestKey?: string;
   /**
    * With `removeAll`, leave the built-in entries: another install runs them
    * from the same file. Read by the settings.json format, the one a
@@ -548,6 +559,7 @@ const FileHookSchema = z.object({
   commandWindows: OptionalTextSchema,
   args: z.array(z.unknown()).optional().catch(undefined),
   timeout: z.number().optional().catch(undefined),
+  additionalContextLimit: z.int().nonnegative().optional().catch(undefined),
   async: z.boolean().optional().catch(undefined),
 }).catch({});
 
@@ -640,7 +652,7 @@ async function judgeUnrecordedTeamEntries(
   opts: ReconcileHooksOptions,
 ): Promise<UnrecordedTeamEntries> {
   const result: UnrecordedTeamEntries = { adopted: [], kept: [] };
-  const format = hookFormatOf(tool);
+  const format = hookFormatOf(tool, opts.hookFormatOverride);
 
   // A Claude file outside a project is swept by marker: every marked entry is teamai's already.
   if (!opts.teamHookHistory || (format === 'claude' && !opts.teamOnly && !opts.teamHookProjectRoot)) return result;
@@ -811,6 +823,18 @@ export type ManagedHookRecord = {
 
 /** ~/.teamai/managed-hooks.json — team hooks injected per tool. */
 export type ManagedHooksManifest = Record<string, ManagedHookRecord[]>;
+
+/** Remove the records owned by `tool`'s Claude-format bridge, and the manifest once nothing else needs it. */
+export async function forgetBridgedTeamHookManifest(manifestPath: string, tool: string): Promise<void> {
+  const manifest = await readManifest(manifestPath);
+  const manifestKey = tool === 'cursor' ? `${tool}:bridge` : tool;
+
+  if (!Object.hasOwn(manifest, manifestKey)) return;
+  delete manifest[manifestKey];
+
+  if (Object.keys(manifest).length === 0) await rm(expandHome(manifestPath), { force: true });
+  else await writeJson(expandHome(manifestPath), manifest);
+}
 
 /**
  * Install the built-in hooks alone, for a team set that did not resolve:
@@ -1174,8 +1198,9 @@ function heldEntryCheck(
   held: readonly ManagedHookRecord[],
   found: Map<ManagedHookRecord, string>,
   byMarker: boolean,
+  formatOverride?: HookFormat,
 ): HeldEntryCheck {
-  const format = hookFormatOf(tool);
+  const format = hookFormatOf(tool, formatOverride);
 
   const fileEvent = (event: string): string | undefined => format === 'cursor' ? CLAUDE_TO_CURSOR_EVENTS[event]
     : format === 'copilot' ? CLAUDE_TO_COPILOT_EVENTS[event] : event;
@@ -1745,6 +1770,8 @@ async function heldCodexFileHooks(file: string, recorded: readonly ManagedHookRe
     if (matcher && matcher !== '*') fileHook.matcher = matcher;
 
     if (hook.timeout !== undefined) fileHook.timeout = hook.timeout;
+
+    if (hook.additionalContextLimit !== undefined) fileHook.additionalContextLimit = hook.additionalContextLimit;
     found.push(fileHook);
   }
 
@@ -1788,6 +1815,8 @@ async function placeCodexTeamHooks(
 
     if (hook.timeout !== undefined) def.timeout = hook.timeout;
 
+    if (hook.additionalContextLimit !== undefined) def.additionalContextLimit = hook.additionalContextLimit;
+
     return def;
   });
 
@@ -1799,6 +1828,8 @@ async function placeCodexTeamHooks(
     if (def.matcher && def.matcher !== '*') hook.matcher = def.matcher;
 
     if (def.timeout !== undefined) hook.timeout = def.timeout;
+
+    if (def.additionalContextLimit !== undefined) hook.additionalContextLimit = def.additionalContextLimit;
 
     return hook;
   }), ...heldHooks, ...heldInFile];
@@ -1888,8 +1919,8 @@ async function reconcileSelfLocalTeamHooks(
     : { manifestPath, removeAll: opts.removeAll, builtinOverride: opts.builtinOverride, teamHookHistory: opts.teamHookHistory, heldTeamHookIds: opts.heldTeamHookIds, codexTrust: opts.codexTrust });
 }
 
-/** Delete an untracked hook file that holds nothing but empty hook lists. */
-async function removeEmptyHookFile(file: string): Promise<void> {
+/** Delete a hook file no commit can take that holds nothing but empty hook lists. */
+export async function removeEmptyHookFile(file: string): Promise<void> {
   const json = await readJson<JsonValue>(file);
 
   if (!isJsonObject(json)) return;
@@ -1900,9 +1931,9 @@ async function removeEmptyHookFile(file: string): Promise<void> {
       && Object.values(hooks).every((entries) => Array.isArray(entries) && entries.length === 0)));
 
   if (!empty) return;
-  const { gitTracks } = await import('./git-exclude.js');
+  const { gitUntracked } = await import('./git-exclude.js');
 
-  if ((await gitTracks(file, 'entry')).kind === 'untracked') await rm(file, { force: true });
+  if (await gitUntracked(file, 'entry')) await rm(file, { force: true });
 }
 
 /**
@@ -1959,15 +1990,25 @@ export async function releaseRemovedCheckoutHooks(teamConfig: TeamaiConfig, loca
     const manifestPath = getManagedHooksPath({ ...localConfig, projectRoot: root });
     const gateRoot = await canonicalRemovedRoot(root);
 
-    for (const tool of Object.keys(await readManifest(manifestPath))) {
+    for (const manifestKey of Object.keys(await readManifest(manifestPath))) {
+      const bridge = manifestKey.endsWith(':bridge');
+      const tool = bridge ? manifestKey.slice(0, -':bridge'.length) : manifestKey;
       const settings = toolPaths[tool]?.settings;
 
-      const file = isBridgedTeamHookTool(tool) ? bridgedTeamHookFile(tool)
+      const file = bridge || (isBridgedTeamHookTool(tool) && tool !== 'cursor') ? bridgedTeamHookFile(tool)
+        : tool === 'cursor' ? hookSettingsFile(tool, getUserHome(), settings ?? '.cursor/hooks.json')
         : channelsOf(tool).hooks.self === 'user' && hookSettingsFormatOf(tool) !== null && settings !== undefined
           ? hookSettingsFile(tool, getUserHome(), settings) : null;
 
       if (file !== null && await pathExists(file)) {
-        await reconcileHooks(file, tool, [], { manifestPath, removeAll: true, teamOnly: true, teamHookProjectRoot: gateRoot });
+        const options: ReconcileHooksOptions = { manifestPath, removeAll: true, teamOnly: true, teamHookProjectRoot: gateRoot };
+
+        if (bridge) {
+          options.hookFormatOverride = 'claude';
+          options.manifestKey = manifestKey;
+        }
+
+        await reconcileHooks(file, tool, [], options);
       }
     }
   }
@@ -2438,6 +2479,7 @@ async function reconcileCursorFormat(
   tool: string,
   teamDefs: HookDef[],
   opts: ReconcileHooksOptions,
+  teamActive: boolean,
   priorTeamCommands: Set<string>,
   isHeld: HeldEntryCheck,
 ): Promise<void> {
@@ -2452,7 +2494,15 @@ async function reconcileCursorFormat(
   const isManaged = (entry: JsonValue): boolean => {
     const command = hookFileEntryOf(entry)?.command;
 
-    return command !== undefined && (isMarkedTeamaiHookCommand(command) || priorTeamCommands.has(command));
+    if (command === undefined) return false;
+
+    if (!teamActive && !opts.removeAll && isCursorTeamDispatcherCommand(command)) return false;
+
+    if (opts.teamHookProjectRoot && isCursorTeamDispatcherCommand(command)) {
+      return isGatedForProject(command, opts.teamHookProjectRoot) || priorTeamCommands.has(command);
+    }
+
+    return isMarkedTeamaiHookCommand(command) || priorTeamCommands.has(command);
   };
 
   const defs = opts.removeAll ? [] : desiredDefs(tool, teamDefs, opts);
@@ -3505,6 +3555,7 @@ export async function reconcileHooks(
   given: ReconcileHooksOptions = {},
 ): Promise<void> {
   const opts = { ...given, builtinForm: given.removeAll ? WAITED_LOGIN_FORM : await builtinHookFormOf({ tool, settingsPath, from: given.builtinFormFrom ?? 'version', toolRoots: given.toolRoots }) };
+  const manifestKey = opts.manifestKey ?? tool;
 
   if (opts.mainCheckout) {
     const target = opts.mainCheckout;
@@ -3531,11 +3582,11 @@ export async function reconcileHooks(
     ? await readManifest(opts.legacyManifestPath) : null;
 
   if (legacy?.[tool]?.length && manifest && opts.manifestPath) {
-    manifest[tool] = [...(manifest[tool] ?? []), ...legacy[tool]];
+    manifest[manifestKey] = [...(manifest[manifestKey] ?? []), ...legacy[tool]];
     await writeJson(expandHome(opts.manifestPath), manifest);
   }
 
-  const allPriorRecords = manifest?.[tool] ?? [];
+  const allPriorRecords = manifest?.[manifestKey] ?? [];
   const renderCodebuddyWindows = tool === 'codebuddy' && process.platform === 'win32' && opts.codebuddyDualRunner === true;
   const scopedDefs = scopedTeamDefs(teamDefs, opts.teamHookProjectRoot, { tool, file: settingsPath }, false, opts.teamHookChildRoots, renderCodebuddyWindows);
 
@@ -3563,17 +3614,17 @@ export async function reconcileHooks(
     : held;
 
   const keptHeld = new Map<ManagedHookRecord, string>();
-  const isHeld = heldEntryCheck(tool, heldRecords, keptHeld, !opts.teamHookProjectRoot);
+  const isHeld = heldEntryCheck(tool, heldRecords, keptHeld, !opts.teamHookProjectRoot, opts.hookFormatOverride);
   const recorded = projectRecords.filter((r) => !heldIds.has(r.id));
   const priorRecords = [...recorded, ...adopted.filter((r) => !heldIds.has(r.id))];
   const desiredTeamCommands = new Set(scopedDefs.filter((d) => !d.tools || d.tools.includes(tool)).map((d) => d.command));
   const priorTeamCommands = new Set(priorRecords.map((r) => r.command));
 
-  const format = hookFormatOf(tool);
+  const format = hookFormatOf(tool, opts.hookFormatOverride);
   let codex: Awaited<ReturnType<typeof reconcileCodexFormat>> | undefined;
 
   if (format === 'cursor') {
-    await reconcileCursorFormat(settingsPath, tool, scopedDefs, opts, priorTeamCommands, isHeld);
+    await reconcileCursorFormat(settingsPath, tool, scopedDefs, opts, teamActive, priorTeamCommands, isHeld);
   } else if (format === 'copilot') {
     await reconcileCopilotFormat(settingsPath, tool, scopedDefs, opts, priorTeamCommands, isHeld);
   } else if (format === 'codex') {
@@ -3602,7 +3653,7 @@ export async function reconcileHooks(
       ...heldRecords.filter((r) => keptHeld.has(r)).map((r) => followCodexMove({ ...r, command: keptHeld.get(r)! })),
     ];
 
-    const prev = manifest[tool] ?? [];
+    const prev = manifest[manifestKey] ?? [];
 
     // Main-checkout team-only files belong to one project; their old gated
     // records are consumed on migration. HOME retains the other projects.
@@ -3612,15 +3663,15 @@ export async function reconcileHooks(
 
     const nextRecords = [...retained, ...records];
     const sameAsPrev = JSON.stringify(prev) === JSON.stringify(nextRecords);
-    const hadEntry = Object.prototype.hasOwnProperty.call(manifest, tool);
+    const hadEntry = Object.prototype.hasOwnProperty.call(manifest, manifestKey);
 
     if (nextRecords.length === 0) {
       if (hadEntry) {
-        delete manifest[tool];
+        delete manifest[manifestKey];
         await writeJson(expandHome(opts.manifestPath), manifest);
       }
     } else if (!sameAsPrev) {
-      manifest[tool] = nextRecords;
+      manifest[manifestKey] = nextRecords;
       await writeJson(expandHome(opts.manifestPath), manifest);
     }
   }
@@ -3798,12 +3849,14 @@ export async function hasTeamaiHooks(
   manifestPath?: string,
 ): Promise<boolean> {
   const manifest = manifestPath ? await readManifest(manifestPath) : null;
+  const bridgeFile = path.resolve(expandHome(settingsPath)) === path.resolve(bridgedTeamHookFile(tool));
+  const manifestKey = bridgeFile && tool === 'cursor' ? `${tool}:bridge` : tool;
   // Manifest records are only a signal when the recorded command still exists in
   // the settings file. A stale manifest entry (user hand-stripped the hook) must
   // NOT count as "still using teamai" — intersect manifest with actual content.
-  const priorTeamCommands = new Set((manifest?.[tool] ?? []).map((r) => r.command));
+  const priorTeamCommands = new Set((manifest?.[manifestKey] ?? []).map((r) => r.command));
 
-  const format = hookFormatOf(tool);
+  const format = bridgeFile ? 'claude' : hookFormatOf(tool);
   const settings = await readJsonObject(expandHome(settingsPath), hookSyntaxOf(tool));
   const events = hookEventsOf(settings.kind === 'ok' && isJsonValue(settings.value) ? settings.value : null, format);
 
@@ -3872,7 +3925,26 @@ async function reconcileOpencodePlugin(baseDir: string, removeAll = false, insta
 }
 
 /** Whether `tool`'s hook adapter is installed here: the gate its reconcile applies, and the bridged file follows. */
-async function isBridgedToolInstalled(tool: string, baseDir: string, installedBaseDir: string | undefined): Promise<boolean> {
+async function isBridgedToolInstalled(
+  tool: string,
+  baseDir: string,
+  installedBaseDir: string | undefined,
+  settingsPath?: string,
+): Promise<boolean> {
+  if (tool === 'cursor') {
+    const roots = [toolHome('cursor'), path.join(baseDir, '.cursor')];
+
+    if (installedBaseDir) {
+      roots.push(path.join(installedBaseDir, '.cursor'));
+    }
+
+    if (settingsPath) {
+      roots.push(path.dirname(expandHome(settingsPath)));
+    }
+
+    return (await Promise.all(roots.map(pathExists))).some(Boolean);
+  }
+
   const channel = channelsOf(tool).hooks.user;
 
   if (channel === 'none' || channel === 'unknown' || channel.channel !== 'adapter') return false;
@@ -3950,7 +4022,59 @@ async function reconcileBridgedTeamHooks(
   opts: Pick<ReconcileHooksOptions, 'manifestPath' | 'removeAll' | 'teamHookProjectRoot' | 'teamHookChildRoots' | 'heldTeamHookIds' | 'teamHookHistory' | 'keepRecords' | 'teamOnly'>,
 ): Promise<void> {
   const unbridged = opts.removeAll ? [] : reportUnbridgedTeamHooks(tool, defs);
-  await reconcileHooks(bridgedTeamHookFile(tool), tool, defs.filter((d) => !unbridged.includes(d)), opts);
+
+  const options: ReconcileHooksOptions = {
+    ...opts,
+    hookFormatOverride: 'claude',
+  };
+
+  // Cursor's native file and bridge share a tool id, so keep their records apart.
+  // A bridge that existed before this split keeps its original manifest key.
+  if (tool === 'cursor') {
+    options.manifestKey = `${tool}:bridge`;
+    options.teamOnly = true;
+  }
+
+  await reconcileHooks(bridgedTeamHookFile(tool), tool, defs.filter((d) => !unbridged.includes(d)), options);
+}
+
+/** One Cursor-native entry per event: all team hooks for that event run in teamai's bridge. */
+async function cursorTeamDispatcherDefs(defs: HookDef[]): Promise<HookDef[]> {
+  const timeouts = new Map<string, number>();
+
+  for (const def of teamDefsForTool(defs, 'cursor')) {
+    if (!BRIDGED_TEAM_HOOK_EVENTS.has(def.event)) continue;
+    timeouts.set(def.event, Math.max(timeouts.get(def.event) ?? 0, def.timeout ?? 60));
+  }
+
+  // A held hook can stay in the bridge file after it leaves the current defs.
+  const bridge = await readJsonObject(bridgedTeamHookFile('cursor'));
+
+  if (bridge.kind === 'ok' && isJsonValue(bridge.value)) {
+    for (const [event, entries] of hookEventsOf(bridge.value, 'claude') ?? []) {
+      if (!BRIDGED_TEAM_HOOK_EVENTS.has(event)) continue;
+
+      for (const entry of entries) {
+        for (const hook of hookFileEntryOf(entry)?.hooks ?? []) {
+          if (hook.command === undefined) continue;
+          const timeout = hook.timeout !== undefined && hook.timeout > 0 ? hook.timeout : 60;
+
+          timeouts.set(event, Math.max(timeouts.get(event) ?? 0, timeout));
+        }
+      }
+    }
+  }
+
+  return [...timeouts].map(([event, timeout]) => ({
+    source: 'team',
+    key: `cursor-team-hooks-${event}`,
+    event,
+    command: process.platform === 'win32'
+      ? getTeamHookDispatchCommandWindows(event, 'cursor')
+      : getTeamHookDispatchCommand(event, 'cursor'),
+    timeout,
+    description: `[teamai:hook:cursor-team-hooks-${event}] Run Cursor team hooks through teamai`,
+  }));
 }
 
 /**
@@ -4236,8 +4360,8 @@ export async function reconcileHooksToAllTools(
 
   // A bridged tool keeps its user hooks in HOME, so a project install gates its team hooks there, as for ZCode.
   // Before the adapter: Kiro's and Hermes's hook entries are written from this file.
-  const reconcileBridged = async (tool: string): Promise<void> => {
-    if (!opts.removeAll && !await isBridgedToolInstalled(tool, baseDir, opts.installedBaseDir)) return;
+  const reconcileBridged = async (tool: string, settingsPath?: string): Promise<void> => {
+    if (!opts.removeAll && !await isBridgedToolInstalled(tool, baseDir, opts.installedBaseDir, settingsPath)) return;
     const homeHooks = opts.scope === 'project';
 
     const options: ReconcileHooksOptions = {
@@ -4486,7 +4610,12 @@ export async function reconcileHooksToAllTools(
       ], { removeAll: opts.removeAll, teamHookHistory: opts.teamHookHistory, heldTeamHookIds: opts.heldTeamHookIds, codexTrust: opts.codexTrust });
 
       // Dispatched: teamai's entries leave the file, through its manifest, a held one the dispatcher took over included.
-      const fileDefs = placed?.dispatched ? [] : [...defs, ...placed?.heldIntoFile ?? []];
+      let fileDefs = placed?.dispatched ? [] : [...defs, ...placed?.heldIntoFile ?? []];
+
+      if (tool === 'cursor' && !opts.builtinsOnly && !opts.settingsOnly) {
+        await reconcileBridged(tool, settingsPath);
+        fileDefs = await cursorTeamDispatcherDefs(defs);
+      }
 
       const heldTeamHookIds = placed?.heldOutOfFile.length
         ? opts.heldTeamHookIds?.filter((id) => !placed.heldOutOfFile.includes(id)) : opts.heldTeamHookIds;
@@ -4540,6 +4669,8 @@ export async function reconcileHooksToAllTools(
           if (opts.teamHookChildRoots) options.teamHookChildRoots = opts.teamHookChildRoots;
           await reconcileHooks(settingsPath, tool, fileDefs, options);
         }
+
+        reconciledMainTools.add(tool);
       }
 
       // With the team hooks unresolved, the ones installed there are kept.
@@ -5187,6 +5318,8 @@ export async function sweepLegacyProjectHooks(
 export type TeamHooksReconcile = {
   /** The tools whose hook files a write failure left as they were; absent when none. */
   unwritten?: string[];
+  /** The tools the reconcile actually reached and applied hooks to, so a caller can report what it wrote instead of "all". */
+  reconciled?: string[];
 } & (
   | { ok: true; defs: HookDef[] }
   | { ok: false; builtins: BuiltinsOnly }
@@ -5495,9 +5628,55 @@ export async function reconcileTeamHooksForConfig(
   if (!opts.removeAll) await installProjectGitHook(localConfig);
   const failed = unwritten.length > 0 ? { unwritten } : {};
 
-  if (builtinsOnly) return { ok: false, builtins: builtinsOnly, ...failed };
+  const applied = [...reconciledMainTools];
+  const appliedField = applied.length > 0 ? { reconciled: applied } : {};
 
-  return { ok: true, defs: teamDefs, ...failed };
+  if (builtinsOnly) return { ok: false, builtins: builtinsOnly, ...failed, ...appliedField };
+
+  return { ok: true, defs: teamDefs, ...failed, ...appliedField };
+}
+
+/**
+ * Gate the team hooks of every workspace this checkout sits in, so the workspace's gate leaves
+ * this nested checkout out (#15): a `git worktree` of a workspace's repo has no config of its own,
+ * registers as a scope of its own, and would otherwise run the workspace's team hooks as well as
+ * its own. The workspace is reconciled again on its own config, whose children now name this
+ * checkout (`readWorkspaceChildren`), which re-renders its gate with this checkout excluded.
+ * Returns the workspaces regated; one that cannot be read or resolved is skipped, as its next pull
+ * regates it again. Nothing runs in the user scope, in self mode, or outside a workspace's root.
+ */
+export async function regateEnclosingWorkspaceHooks(
+  teamConfig: TeamaiConfig,
+  localConfig: LocalConfig,
+  opts: { silent?: boolean } = {},
+): Promise<string[]> {
+  if (localConfig.scope !== 'project' || !localConfig.projectRoot || isSelfMode(localConfig)) return [];
+  const { detectProjectConfig } = await import('./config.js');
+  const { readWorkspaceChildren } = await import('./workspace-children.js');
+  const { registeredWorkspaceRoots } = await import('./utils/partition.js');
+  const root = path.resolve(localConfig.projectRoot);
+  const regated: string[] = [];
+
+  const enclosingRoots = (await registeredWorkspaceRoots(getDataHome(localConfig)))
+    .filter((enclosing) => path.resolve(enclosing) !== root)
+    .filter((enclosing) => isWithin(root, enclosing) || isWithin(enclosing, root));
+
+  for (const enclosing of enclosingRoots) {
+    try {
+      const workspace = await detectProjectConfig(enclosing, undefined, { dryRun: true, selfHeal: false });
+
+      if (!workspace || workspace.scope !== 'project' || !workspace.projectRoot) continue;
+      const children = await readWorkspaceChildren(workspace);
+
+      if (!children.children?.roots.some((child) => path.resolve(child) === root)) continue;
+      await reconcileTeamHooksForConfig(teamConfig, children, { auto: true, silent: opts.silent ?? true });
+      regated.push(enclosing);
+    } catch (e) {
+      log.debug(`[workspace] Could not keep the team hooks of ${enclosing} out of ${root}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  return regated;
 }
 
 /**
