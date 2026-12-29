@@ -56,22 +56,58 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
  * between them so the line the cut runs through cannot join another. A reader of JSON lines then finds a tool's first
  * lines (Codex's thread) and its last (the reply), whatever it printed between.
  */
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/** At most `room` code units, stopping before a surrogate pair that would otherwise be split. */
+function takeHead(text: string, room: number) {
+  if (room <= 0) return { head: '', rest: text };
+  let take = Math.min(room, text.length);
+
+  if (take > 0 && take < text.length && isHighSurrogate(text.charCodeAt(take - 1)) && isLowSurrogate(text.charCodeAt(take))) take -= 1;
+
+  return { head: text.slice(0, take), rest: text.slice(take) };
+}
+
+function withoutTrailingHigh(text: string): string {
+  return text.length > 0 && isHighSurrogate(text.charCodeAt(text.length - 1)) ? text.slice(0, -1) : text;
+}
+
 export function boundedEnds({ head, tail }: { head: number; tail: number }): BoundedTail {
+  // Held whole while the stream still fits in head + tail, so a character on that boundary is not cut and then dropped.
+  let held = '';
   let start = '';
-  let pushed = 0;
+  let overflowed = false;
   const end = boundedTail(tail);
+
+  const overflow = (text: string): void => {
+    overflowed = true;
+    const cut = takeHead(text, head);
+    start = cut.head;
+
+    if (cut.rest.length > 0) end.push(cut.rest);
+    held = '';
+  };
 
   return {
     push(chunk) {
-      pushed += chunk.length;
-      const room = head - start.length;
+      if (!overflowed) {
+        held += chunk;
 
-      if (room > 0) start += chunk.slice(0, room);
+        if (held.length > head + tail) overflow(held);
 
-      if (chunk.length > room) end.push(chunk.slice(Math.max(room, 0)));
+        return;
+      }
+
+      end.push(chunk);
     },
     text() {
-      return pushed > head + tail ? `${start}\n${end.text()}` : `${start}${end.text()}`;
+      return overflowed ? `${withoutTrailingHigh(start)}\n${end.text()}` : held;
     },
   };
 }
