@@ -457,14 +457,14 @@ function codexStdout(stdout: string): ToolReport | null {
 }
 
 /**
- * The error event `opencode run --format json` prints, on stdout: `error` is a kind and a message in 2.x
- * (`{"type":"provider.rate-limit","message":…}`), and a name with `data.message` in 1.x.
+ * An error from `opencode run --format json` carries `error.data.message` in 1.x and `error.message` in 2.x.
+ * Some 2.x versions also give the kind in `error.type`, such as `provider.rate-limit`.
  */
-const OpenCodeError = z.object({
+export const OpenCodeError = z.object({
   type: z.literal('error'),
   error: z.union([
     z.string().transform((message) => ({ message, kind: undefined })),
-    z.object({ type: z.string(), message: z.string() }).transform(({ type, message }) => ({ message, kind: type })),
+    z.object({ type: Label, message: z.string() }).transform(({ type, message }) => ({ message, kind: type })),
     z.object({ data: z.object({ message: z.string() }) }).transform(({ data }) => ({ message: data.message, kind: undefined })),
   ]),
 });
@@ -487,6 +487,64 @@ function opencodeStdout(stdout: string): ToolReport | null {
   return { ...report, error: error.message, ...(error.kind !== undefined && { errorKind: OPENCODE_LIMIT.test(error.kind) ? 'usage_limit' : 'other' }) };
 }
 
+/** The one JSON object `grok -p --output-format json` prints. */
+const GrokReply = z.object({
+  text: Label,
+  stopReason: Label,
+  error: Label,
+  sessionId: Label,
+  usage: z.object({
+    inputTokens: Count,
+    input_tokens: Count,
+    outputTokens: Count,
+    output_tokens: Count,
+    cachedReadTokens: Count,
+    cache_read_input_tokens: Count,
+  }).optional().catch(undefined),
+});
+
+/** What Grok's headless reply reports: its text as the step's output when it is JSON, the session, tokens, and its error. */
+function grokStdout(stdout: string): ToolReport | null {
+  const reply = jsonRecords(stdout).flatMap((record) => {
+    const parsed = GrokReply.safeParse(record);
+
+    return parsed.success ? [parsed.data] : [];
+  }).at(-1);
+
+  if (!reply) return null;
+  const report: ToolReport = {};
+
+  try {
+    const output: unknown = reply.text === undefined ? undefined : JSON.parse(reply.text);
+
+    if (output !== undefined) report.output = output;
+  } catch {
+    // A reply that is not JSON reports no output.
+  }
+
+  if (reply.sessionId) report.session = reply.sessionId;
+
+  const stop = reply.stopReason ?? '';
+
+  if (stop !== '' && stop !== 'end_turn' && stop !== 'stop') report.error = reply.error || stop;
+
+  const usage = reply.usage;
+  const tokens: TokenUsage = {};
+  const input = usage?.inputTokens ?? usage?.input_tokens;
+  const output = usage?.outputTokens ?? usage?.output_tokens;
+  const cached = usage?.cachedReadTokens ?? usage?.cache_read_input_tokens;
+
+  if (input !== undefined) tokens.input = input;
+
+  if (output !== undefined) tokens.output = output;
+
+  if (cached !== undefined) tokens.cachedInput = cached;
+
+  if (Object.keys(tokens).length > 0) report.tokens = tokens;
+
+  return report;
+}
+
 /** What stdout of a tool on this adapter reports. CodeBuddy prints Claude's result record. */
 export function toolStdout(adapter: string, stdout: string): ToolReport | null {
   if (adapter === 'claude' || adapter === 'codebuddy') return claudeStdout(stdout);
@@ -496,6 +554,8 @@ export function toolStdout(adapter: string, stdout: string): ToolReport | null {
   if (adapter === 'agy') return agyStdout(stdout);
 
   if (adapter === 'opencode') return opencodeStdout(stdout);
+
+  if (adapter === 'grok') return grokStdout(stdout);
 
   return readToolMetadata(stdout);
 }

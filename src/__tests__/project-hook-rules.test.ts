@@ -19,6 +19,14 @@ import { channelReadiness } from '../instruction-targets.js';
 import { TeamaiConfigSchema } from '../types.js';
 import type { LocalConfig } from '../types.js';
 
+/** The hook-bridge plugin dsh resolves the teamai row against (#2262): the mount refuses a dangling row. */
+async function installFakeDshPlugin(dshHome = path.join(homeDir, '.dsh')) {
+  const pluginDir = path.join(dshHome, 'node_modules', '@deepseek-ai', 'dsh-hooks-claude-code');
+  await fse.outputJson(path.join(pluginDir, 'package.json'), { name: '@deepseek-ai/dsh-hooks-claude-code', main: 'index.js' });
+  await fse.outputFile(path.join(pluginDir, 'index.js'), 'module.exports = {};\n');
+}
+
+
 /**
  * #946: in a project, ZCode and DeepSeek Harness get the project's team rules
  * from their session-start hook, and Pi from teamai's extension, which adds
@@ -350,6 +358,7 @@ describe('doctor checks the hook or extension that adds the project rules (#946)
 
   it('dsh: passes once the hook config is written and mounted', async () => {
     await fse.ensureDir(path.join(homeDir, '.dsh'));
+    await installFakeDshPlugin();
     await reconcileDshHooks([], {});
 
     const passing = (await find(['dsh'], DSH))!;
@@ -376,6 +385,7 @@ describe('doctor checks the hook or extension that adds the project rules (#946)
 
   it('dsh: fails when teamai\'s row is gone from the patch dsh applies on boot, naming that file (#1219)', async () => {
     await fse.ensureDir(path.join(homeDir, '.dsh'));
+    await installFakeDshPlugin();
     await reconcileDshHooks([], {});
     await fse.writeFile(resolveDshHomePatchPath(), '- id: telemetry\n  disabled: true\n');
 
@@ -470,6 +480,7 @@ describe('a session-start channel is ready only once teamai\'s hook is where the
     zcode: () => reconcileHooks(path.join(homeDir, '.zcode', 'cli', 'config.json'), 'zcode'),
     dsh: async () => {
       await fse.ensureDir(path.join(homeDir, '.dsh'));
+      await installFakeDshPlugin();
       await reconcileDshHooks([], {});
     },
     muse: () => reconcileHooks(path.join(homeDir, '.config', 'muse', 'settings.json'), 'muse'),
