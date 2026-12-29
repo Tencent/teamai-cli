@@ -83,6 +83,23 @@ export async function readRegularFile(file: string, encoding?: BufferEncoding): 
 }
 
 /**
+ * The open handle of `file`, which must be a regular file and not a link to one: a link rejects with
+ * `NotRegularFileError`, and off Windows so does one put there after the check, which the open does not follow.
+ */
+export async function openRegularFileNoLink(file: string): Promise<FileHandle> {
+  const stats = await fs.promises.lstat(file);
+
+  if (stats.isSymbolicLink()) throw new NotRegularFileError(file, stats);
+
+  try {
+    return await openRegularFileWith(file, NONBLOCKING_READ_NO_LINK);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ELOOP') throw new NotRegularFileError(file, await fs.promises.lstat(file));
+    throw error;
+  }
+}
+
+/**
  * The contents of `file`, which must be a regular file and not a link to one: for a folder whose hash or acceptance
  * holds a link's text and not what it points to, so what is read is what was accepted. A link rejects with
  * `NotRegularFileError`, and off Windows so does one put there after the check, which the open does not follow.
@@ -90,17 +107,7 @@ export async function readRegularFile(file: string, encoding?: BufferEncoding): 
 export async function readRegularFileNoLink(file: string): Promise<Buffer>;
 export async function readRegularFileNoLink(file: string, encoding: BufferEncoding): Promise<string>;
 export async function readRegularFileNoLink(file: string, encoding?: BufferEncoding): Promise<string | Buffer> {
-  const stats = await fs.promises.lstat(file);
-
-  if (stats.isSymbolicLink()) throw new NotRegularFileError(file, stats);
-  let handle: FileHandle;
-
-  try {
-    handle = await openRegularFileWith(file, NONBLOCKING_READ_NO_LINK);
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ELOOP') throw new NotRegularFileError(file, await fs.promises.lstat(file));
-    throw error;
-  }
+  const handle = await openRegularFileNoLink(file);
 
   try {
     return encoding === undefined ? await handle.readFile() : await handle.readFile({ encoding });
@@ -401,7 +408,7 @@ const RENAME_RETRY_MS = 60_000;
  * EPERM or EBUSY for a moment, so it is tried again, backing off, while nothing has taken `to`, or, `isReplacing` a file
  * at `to`, however long that file stays.
  */
-async function renameRetrying(from: string, to: string, { isReplacing = false }: { isReplacing?: boolean } = {}): Promise<void> {
+export async function renameRetrying(from: string, to: string, { isReplacing = false }: { isReplacing?: boolean } = {}): Promise<void> {
   const started = Date.now();
 
   for (let backoff = 0; ; backoff = Math.min(backoff + 10, 100)) {

@@ -24,14 +24,14 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 describe('TEAMAI_WORKFLOW_DIR', () => {
-  it('reaches a command step through the platform shell from a data home path holding spaces and non-ASCII characters, with forward slashes', async () => {
+  it.each(['plain', 'data home 数据'])('reaches a command step through the platform shell from %s, with forward slashes', async (dataHomeName) => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-wf-paths-')));
     dirs.push(root);
     const repo = path.join(root, 'team-repo');
     const folder = path.join(repo, 'workflows', 'release');
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(folder, 'WORKFLOW.yaml'), 'schemaVersion: v1alpha1\nname: release\ndescription: Release.\nsteps:\n'
-      + '  - id: plan\n    command: cat "$TEAMAI_WORKFLOW_DIR/plan.json"\n    output: json\n'
+      + '  - id: plan\n    command: IFS= read -r line < "$TEAMAI_WORKFLOW_DIR/plan.json" && printf "%s" "$line"\n    output: json\n'
       + '  - id: where\n    needs: [plan]\n    command: \'echo "{\\"dir\\": \\"$TEAMAI_WORKFLOW_DIR\\"}"\'\n    output: json\n');
     fs.writeFileSync(path.join(folder, 'plan.json'), '{"version": "1.2.0"}\n');
     git(repo, 'init', '--quiet', '--initial-branch=main');
@@ -41,7 +41,7 @@ describe('TEAMAI_WORKFLOW_DIR', () => {
     fs.mkdirSync(workspace);
     git(workspace, 'init', '--quiet');
     git(workspace, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'initial');
-    const dataHome = path.join(root, 'data home 数据');
+    const dataHome = path.join(root, dataHomeName);
     const config: LocalConfig = { repo: { localPath: repo, remote: 'local', kind: 'self' }, username: 'tester', scope: 'project', additionalRoles: [], projectRoot: workspace, dataHome };
     expect((await syncScorersThenWorkflows(config)).invalid).toEqual([]);
     const sourceHash = (await loadCachedWorkflow(config, 'release'))?.sourceHash ?? '';

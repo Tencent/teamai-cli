@@ -38,11 +38,15 @@ export type StartCheck =
   | { kind: 'ok'; parallel: number; hitl: HitlMode }
   | { kind: 'confirm-needed'; missing: StartAnswer[]; outOfRange?: { parallel: number; ceiling: number } };
 
+function requiredInputs({ inputs, defaultedInputs = [] }: WorkflowDescription): Array<[string, OutputSchema]> {
+  return Object.entries(inputs).filter(([name]) => !defaultedInputs.includes(name));
+}
+
 /** The answers a start of `description` needs before it can run. */
 export function neededAnswers(description: WorkflowDescription): StartAnswer[] {
   return [
     ...(description.invoke === 'ask' ? ['confirmed' as const] : []),
-    ...(Object.keys(description.inputs).length > 0 ? ['inputs' as const] : []),
+    ...(requiredInputs(description).length > 0 ? ['inputs' as const] : []),
     ...(description.facts.width > 1 ? ['parallel' as const] : []),
     ...(description.facts.gates.some((gate) => !gate.required) ? ['hitl' as const] : []),
   ];
@@ -280,8 +284,8 @@ function heldFact(held: HeldFact): string {
 
 /** What the person needs to know before `description` runs, a sentence each, in the order a run meets it. */
 function factsOf(description: WorkflowDescription, judging: Judging, answering: GateAnswering): string[] {
-  const { name, inputs, facts } = description;
-  const named = Object.entries(inputs).map(([input, type]) => `${input} (${typeOf(type)})`);
+  const { name, facts } = description;
+  const named = requiredInputs(description).map(([input, type]) => `${input} (${typeOf(type)})`);
   const required = facts.gates.filter((gate) => gate.required);
   const optional = facts.gates.filter((gate) => !gate.required);
   const { interactive } = facts;
@@ -380,9 +384,15 @@ function recommendedPick(description: WorkflowDescription): StartPick {
   return pick;
 }
 
-/** The inputs of `description`, as describe lists them for its `{inputs}` slot, each with what `proposed` holds for it. */
+/** The inputs for describe's `{inputs}` slot, including optional inputs the workflow proposes. */
 function inputsOf(description: WorkflowDescription, proposed: Proposed): DescribedInput[] {
-  return Object.entries(description.inputs).map(([input, type]) => ({ name: input, type, ...proposed[input] }));
+  const required = new Set(requiredInputs(description).map(([input]) => input));
+
+  if (required.size === 0) return [];
+
+  return Object.entries(description.inputs)
+    .filter(([input]) => required.has(input) || Object.hasOwn(proposed, input))
+    .map(([input, type]) => ({ name: input, type, ...proposed[input] }));
 }
 
 /** The value and why describe proposes, by input; an input it proposes nothing for is absent. */

@@ -660,6 +660,23 @@ scope: 'user',
       const content = await fse.readFile(path.join(tmpDir, 'rules', '.removed'), 'utf-8');
       expect(content.trim()).toBe('first-rule');
     });
+
+    it('ignores traversal, dot, absolute, and invalid entries in .removed', async () => {
+      await fse.writeFile(
+        path.join(tmpDir, 'rules', '.removed'),
+        ['.', '..', '../skills/live/SKILL', 'a/../b', '/etc/passwd', 'C:/outside', 'a\\b', 'trailing/', 'a//b', 'valid-rule', 'fe/nested'].join('\n') + '\n',
+      );
+      expect(await handler.readTombstones(localConfig)).toEqual(new Set(['valid-rule', 'fe/nested']));
+
+      const skillsHandler = new SkillsHandler();
+      await fse.outputFile(
+        path.join(tmpDir, 'skills', '.removed'),
+        ['.', '..', '../rules', 'live-skill/references', 'valid-skill'].join('\n') + '\n',
+      );
+      expect(await skillsHandler.readTombstones(localConfig)).toEqual(new Set(['valid-skill']));
+
+      await expect(handler.addTombstone('../escape', localConfig)).rejects.toThrow();
+    });
   });
 
   describe('SkillsHandler tombstone dedup and sort', () => {

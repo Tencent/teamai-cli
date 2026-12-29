@@ -117,6 +117,10 @@ skills and rules still sync, in each workspace where `teamai bind-project` ran o
 prompt. A worktree inherits its main checkout's choice, so run it once per
 project, not per worktree.
 
+For a Knot A2A device, enroll it on Linux with `--agent knot` and its own agent
+access token. Bind the approved workspace to an explicit project using
+`teamai bind-project --help`.
+
 **Claude Code or Codex kept in a different directory (`CLAUDE_CONFIG_DIR`,
 `CODEX_HOME`):** `init` records that directory (as `toolRoots.claude` /
 `toolRoots.codex` in the local config) and syncs every path of that tool there,

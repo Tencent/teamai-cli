@@ -25,9 +25,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AgentAdapter, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
 import { z } from 'zod';
-import type { Session, SessionMetadata, Message, ContentBlock, ThinkingBlock, ToolArguments, ToolCallBlock, ToolResultBlock } from '@teamai/tool-core/sessions/ir';
+import type { Session, SessionMetadata, Message, ContentBlock, ThinkingBlock, ToolArguments, ToolCallBlock } from '@teamai/tool-core/sessions/ir';
 import { imagePlaceholderText, MessageMetadataSchema, toolArgumentsFrom } from '@teamai/tool-core/sessions/ir';
-import { CbContentItemSchema, cbRecords, type CbFunctionCallProviderData, type CbRecord, type CbWrittenLine } from './codebuddy-adapter.js';
+import { CbContentItemSchema, cbRecords, cbToolResult, type CbFunctionCallProviderData, type CbRecord, type CbWrittenLine } from './codebuddy-adapter.js';
 import {
   encodeCwdCodeBuddy,
   decodeCwdGeneric,
@@ -194,12 +194,13 @@ function readMeta(jsonlPath: string): WorkBuddyMeta {
 // ---------------------------------------------------------------------------
 
 export class WorkBuddyAdapter extends AgentAdapter {
-  readonly platform = 'workbuddy';
+  readonly platform: string;
   private readonly storageRoot: string;
 
   /** @param storageRoot The session store (the registry passes the member's, `sessionStoreDir`). */
-  constructor(storageRoot: string, private readonly processes: Processes) {
+  constructor(storageRoot: string, private readonly processes: Processes, platform = 'workbuddy') {
     super();
+    this.platform = platform;
     this.storageRoot = storageRoot;
   }
 
@@ -452,12 +453,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
           messages.push({ role: 'assistant', content: [block] });
         }
       } else if (rtype === 'function_call_result') {
-        const callId = String(rec.callId ?? '');
-        const contentStr = rec.output?.text ?? '';
-
-        const status = String(rec.status ?? 'completed');
-        const isError = status === 'failed' || status === 'error';
-        const block: ToolResultBlock = { type: 'tool_result', callId, content: contentStr, isError };
+        const block = cbToolResult(rec);
 
         if (messages.length > 0 && messages[messages.length - 1].role === 'user') {
           messages[messages.length - 1].content.push(block);
@@ -568,19 +564,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
     const jsonlPath = path.join(projDir, `${sessionId}.jsonl`);
 
     const records: CbWrittenLine[] = [];
-
-    // callId → tool name: so function_call_result lines carry the real tool name (instead of always 'Agent')
     const toolNamesByCallId = new Map<string, string>();
-
-    for (const m of session.messages) {
-      for (const b of m.content) {
-        if (b.type === 'tool_call' && b.callId) {
-          toolNamesByCallId.set(b.callId, denormalizeToolName(b.toolName));
-        }
-      }
-    }
-
-    const resultToolName = (callId: string): string | undefined => toolNamesByCallId.get(callId);
 
     // 1. ai-title line
     records.push({
@@ -664,6 +648,8 @@ export class WorkBuddyAdapter extends AgentAdapter {
           const callId = block.callId || `call_${uuidV4()}`;
           const name = denormalizeToolName(block.toolName);
 
+          if (block.callId) toolNamesByCallId.set(block.callId, name);
+
           const providerData: CbFunctionCallProviderData = {
             arguments: block.arguments,
             argumentsDisplayText: argumentsDisplayText(name, block.arguments),
@@ -690,7 +676,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
       for (const block of otherBlocks) {
         if (block.type === 'tool_result') {
           const fcrId = uuidV4();
-          const name = resultToolName(block.callId) ?? 'Agent';
+          const name = toolNamesByCallId.get(block.callId) ?? 'Agent';
           records.push({
             id: fcrId,
             parentId,

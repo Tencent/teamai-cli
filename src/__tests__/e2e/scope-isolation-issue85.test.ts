@@ -217,7 +217,20 @@ describe('issue #85 remaining scope-isolation gaps (e2e)', () => {
     it('re-running inject is idempotent in both main-checkout and HOME team-hook files', async () => {
       const files = [...mainFiles(), path.join(homeDir, '.codebuddy', 'settings.json')];
       const before = files.map((file) => fs.readFileSync(file, 'utf-8'));
-      for (const settings of before) expect(settings.split('teamai-e2e-hook-marker')).toHaveLength(2);
+      const marker = 'teamai-e2e-hook-marker';
+      const command = `echo ${marker}`;
+      // One Stop entry runs the team command. Claude's other-host skip quotes that
+      // same command so Grok can match it, so the marker text occurs twice inside
+      // that one entry. Counting the text would report a duplicate that was never written.
+      for (const [file, settings] of files.map((hookFile, index) => [hookFile, before[index]] as const)) {
+        const parsed = JSON.parse(settings) as { hooks?: { Stop?: Array<{ hooks?: Array<{ command?: string }> }> } };
+        const commands = (parsed.hooks?.Stop ?? []).flatMap((entry) => entry.hooks ?? []).map((hook) => hook.command ?? '');
+        const matching = commands.filter((hook) => hook.includes(marker));
+        expect(matching, file).toEqual([
+          file.includes('.claude') ? `${claudeHookOtherHostSkip('Stop', undefined, command)}${command}` : expect.stringContaining(command),
+        ]);
+        expect(matching[0].split(marker), file).toHaveLength(file.includes('.claude') ? 3 : 2);
+      }
 
       const res = await runCLI(['hooks', 'inject'], { HOME: homeDir }, projectRoot);
       expect(res.code, res.output).toBe(0);
