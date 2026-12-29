@@ -1,7 +1,8 @@
-import { findGitBashWindows } from './bundled-runtime.js';
+import { findGitBashWindows, findPortableGitBashWindows } from './bundled-runtime.js';
 import { log } from '@teamai/shared/log';
 
-let gitBash: string | null | undefined;
+let installedBash: string | null | undefined;
+let warned = false;
 
 /**
  * The shell a team's commands run in: workflow `command` steps, checks and place setup, which are written for a POSIX
@@ -12,10 +13,13 @@ let gitBash: string | null | undefined;
 export function commandShell(env: NodeJS.ProcessEnv) {
   if (process.platform !== 'win32') return { shell: true, env };
 
-  if (gitBash === undefined) {
-    gitBash = findGitBashWindows();
+  // The installed shell is shared, but each command can supply a different PATH.
+  if (installedBash === undefined) installedBash = findGitBashWindows();
+  const gitBash = installedBash ?? findPortableGitBashWindows(env);
 
-    if (gitBash === null) log.warn('Git Bash was not found, so workflow commands run in cmd.exe, where "$NAME" is not expanded. Install Git for Windows to run them as written.');
+  if (gitBash === null && !warned) {
+    warned = true;
+    log.warn('Git Bash was not found, so workflow commands run in cmd.exe, where "$NAME" is not expanded. Install Git for Windows to run them as written.');
   }
 
   // Git's file:// transport needs MSYS path conversion in the shell it starts.
