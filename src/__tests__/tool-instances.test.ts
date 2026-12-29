@@ -150,8 +150,8 @@ describe('team tool instances', () => {
   });
 
   it.each([
-    ['kiro', 'name: acme-kiro', 'an instance extends claude or codex; teamai does not support an instance of kiro or any other tool yet'],
-    ['claude-internal', 'name: acme-claude', 'an instance extends claude or codex; teamai does not support an instance of claude-internal or any other tool yet'],
+    ['kiro', 'name: acme-kiro', 'an instance extends claude or codex or grok; teamai does not support an instance of kiro or any other tool yet'],
+    ['claude-internal', 'name: acme-claude', 'an instance extends claude or codex or grok; teamai does not support an instance of claude-internal or any other tool yet'],
     ['cursor', 'name: cursor', 'teamai does not adjust cursor with a tools/ file yet; move its paths with a toolPaths.cursor entry in teamai.yaml'],
   ])('refuses an instance of %s, which no instance extends yet, naming the file and what to do instead', async (base, name, reason) => {
     const stem = name.slice('name: '.length);

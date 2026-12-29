@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { getUserHome } from '@teamai/shared/home';
-import { isOnPath, pathDirs } from '@teamai/shared/lookpath';
+import { findOnPath, isOnPath, pathDirs } from '@teamai/shared/lookpath';
 import { log } from '@teamai/shared/log';
 import { type ToolId } from './tools.js';
 import { descriptorOf, toolOf, type DescriptorOf } from './tool-registry.js';
@@ -63,7 +63,7 @@ const VERSION_DIR = /^\d+(?:\.\d+)*(?:-\d+)?$/;
  */
 function workbuddyVersionDirs(runtime: WorkbuddyRuntime): string[] {
   const home = getUserHome();
-  const roots = [process.env.WORKBUDDY_CONFIG_DIR, path.join(home, '.workbuddy'), path.join(home, '.workbuddy-ai')];
+  const roots = [process.env.WORKBUDDY_CONFIG_DIR, path.join(home, '.workbuddy'), path.join(home, '.workbuddy-ai'), path.join(home, '.workbuddypro')];
 
   return roots.flatMap((root) => {
     if (!root) return [];
@@ -129,16 +129,16 @@ function resolveWorkbuddyShell(): string | null {
     _wbShellCache = null;
 
     if (process.platform === 'win32') {
-      const dir = workbuddyVersionDirs('PortableGit')[0];
+      // Newest first, but a version dir whose sh has not been unpacked yet holds
+      // no shell: keep looking past it, as the Node resolver does for its binary.
+      for (const dir of workbuddyVersionDirs('PortableGit')) {
+        const shBin = ['bin', path.join('usr', 'bin')]
+          .map(rel => path.join(dir, rel, 'sh.exe'))
+          .find(file => fs.existsSync(file));
 
-      if (dir) {
-        for (const rel of ['bin', path.join('usr', 'bin')]) {
-          const shBin = path.join(dir, rel, 'sh.exe');
-
-          if (fs.existsSync(shBin)) {
-            _wbShellCache = shBin;
-            break;
-          }
+        if (shBin !== undefined) {
+          _wbShellCache = shBin;
+          break;
         }
       }
     }
@@ -158,7 +158,9 @@ export function queryGitInstallPath(): string | null {
     const out = execFileSync(
       'reg.exe',
       ['query', 'HKLM\\SOFTWARE\\GitForWindows', '/v', 'InstallPath'],
-      { timeout: 5000, windowsHide: true, encoding: 'utf8' },
+      // A missing key is legitimate — the git may ship with an agent — and
+      // execFileSync would otherwise inherit reg.exe's complaint.
+      { timeout: 5000, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
 
     const match = out.match(/InstallPath\s+REG_SZ\s+(.+)/);
@@ -205,6 +207,21 @@ export function findGitBashWindows(
   }
 
   return null;
+}
+
+/** PortableGit has no registry entry. Use the git.exe on the command's PATH to
+ * find Bash in the same install, without selecting WSL's bare bash.exe. */
+export function findPortableGitBashWindows(env: NodeJS.ProcessEnv): string | null {
+  const git = findOnPath('git.exe', { platform: 'win32', delimiter: ';', pathEnv: env.PATH ?? env.Path ?? '' });
+
+  if (!git || !path.isAbsolute(git)) return null;
+  const dir = path.dirname(git);
+
+  if (!['cmd', 'bin'].includes(path.basename(dir).toLowerCase())) return null;
+  const root = path.dirname(dir);
+  const bash = path.join(root, 'bin', 'bash.exe');
+
+  return fs.existsSync(path.join(root, 'cmd', 'git.exe')) && fs.existsSync(bash) ? bash : null;
 }
 
 /**
@@ -303,6 +320,7 @@ type BundledShellTool = { [T in ToolId]: DescriptorOf<T>['hooks']['shell'] exten
 /** How each tool with a bundled shell finds it. Every other tool falls back to the conservative /bin/sh gate. */
 const BUNDLED_SHELLS: Record<BundledShellTool, () => string | null> = {
   workbuddy: resolveWorkbuddyShell,
+  workbuddypro: resolveWorkbuddyShell,
   codebuddy: resolveCodebuddyShell,
 };
 

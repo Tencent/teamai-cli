@@ -78,6 +78,13 @@ describe('models commands', () => {
       .rejects.toThrow(/Invalid model profile: base_url: must be the gateway root without \/v1/);
   });
 
+  it('reports a config it cannot read instead of a team with no profiles', async () => {
+    await fse.outputFile(path.join(home, '.teamai', 'config.yaml'), 'repo: [unclosed\n');
+
+    await expect(modelsList()).rejects.toThrow(/could not be read/);
+    expect(log.info).not.toHaveBeenCalledWith('No model profiles found.');
+  });
+
   it('lists every profile in full, or just the one named', async () => {
     await addMine();
     await modelsAdd('other', {
@@ -118,6 +125,10 @@ describe('models commands', () => {
       { protocols: ['anthropic', 'openai-responses', 'openai-chat-completions'], models: ['glm-5.3', 'kimi-k3'] },
       { protocols: ['anthropic', 'openai-chat-completions'], models: ['deepseek-v4-flash'] },
     ]);
+    await modelsConfigure('local:mine', { name: 'Renamed' });
+    expect((await loadLocalProfiles()).profiles[0]).toEqual({ ...profile, name: 'Renamed' });
+    await modelsConfigure('local:mine', { baseUrl: 'https://other.example.test' });
+    expect((await loadLocalProfiles()).profiles[0]).toEqual({ ...profile, name: 'Renamed', base_url: 'https://other.example.test' });
   });
 
   it('leaves models.yaml unchanged when an edit is invalid or no key is configured', async () => {

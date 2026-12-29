@@ -465,6 +465,13 @@ const ROWS: readonly MatrixRow[] = [
     source: 'agy 1.4.8 reads <root>/.agents/agents, where Muse\'s project copy would land in Muse\'s render (model kept): '
       + 'with both installed the dir is agy\'s, and nothing is retired there, since the files in it are agy\'s',
   },
+  {
+    tool: 'grok', scope: 'user', env: { GROK_HOME: '/grok' },
+    writes: ['/grok/agents'],
+    existingDirs: ['/grok'], installed: { probe: '/grok', met: true },
+    reads: [{ at: '/grok/agents', when: 'always' }],
+    source: 'Grok CLI: GROK_HOME moves the user agents directory',
+  },
 ];
 
 describeLocateMatrix('agents', ROWS);

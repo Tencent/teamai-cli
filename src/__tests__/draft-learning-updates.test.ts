@@ -40,3 +40,94 @@ describe('the stale step of teamai-draft-learning-updates', () => {
     }]);
   });
 });
+
+describe('context and writeDraft containment', () => {
+  it('reads and writes a draft for a valid entry inside docs/', async () => {
+    const docPath = path.join(repo, 'docs', 'guide.md');
+    fs.mkdirSync(path.dirname(docPath), { recursive: true });
+    fs.writeFileSync(docPath, '# Original guide\n');
+
+    const ctx = await DraftLearningUpdates.context(
+      { path: docPath, docId: 'guide' },
+      votesDir,
+      [],
+      { limit: 5, repoPath: repo },
+    );
+    expect(ctx.content).toBe('# Original guide\n');
+
+    const { draft } = await DraftLearningUpdates.writeDraft(docPath, '# Updated guide\n', repo);
+    expect(draft).toBe(`${docPath}.draft.md`);
+    expect(fs.readFileSync(draft, 'utf-8')).toBe('# Updated guide\n');
+  });
+
+  it('rejects context and writeDraft for paths outside knowledge roots', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-draft-outside-'));
+    const outsideFile = path.join(outsideDir, 'secret.md');
+    fs.writeFileSync(outsideFile, 'TOP_SECRET\n');
+    const gitConfig = path.join(repo, '.git', 'config');
+    fs.mkdirSync(path.dirname(gitConfig), { recursive: true });
+    fs.writeFileSync(gitConfig, '[core]\n');
+
+    try {
+      await expect(
+        DraftLearningUpdates.context(
+          { path: outsideFile, docId: 'secret' },
+          votesDir,
+          [],
+          { limit: 5, repoPath: repo },
+        ),
+      ).rejects.toThrow(/outside|containment|traversal/i);
+
+      await expect(
+        DraftLearningUpdates.context(
+          { path: gitConfig, docId: 'config' },
+          votesDir,
+          [],
+          { limit: 5, repoPath: repo },
+        ),
+      ).rejects.toThrow(/outside|containment|traversal/i);
+
+      await expect(
+        DraftLearningUpdates.writeDraft(outsideFile, 'pwned', repo),
+      ).rejects.toThrow(/outside|containment|traversal/i);
+      expect(fs.existsSync(`${outsideFile}.draft.md`)).toBe(false);
+
+      await expect(
+        DraftLearningUpdates.writeDraft(path.join(repo, 'docs'), 'pwned', repo),
+      ).rejects.toThrow(/outside|containment|traversal/i);
+      expect(fs.existsSync(`${path.join(repo, 'docs')}.draft.md`)).toBe(false);
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects context and writeDraft when traversing through an escaping symlinked directory', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-draft-link-outside-'));
+    const outsideFile = path.join(outsideDir, 'secret.md');
+    fs.writeFileSync(outsideFile, 'LINKED_SECRET\n');
+
+    const docsDir = path.join(repo, 'docs');
+    fs.mkdirSync(docsDir, { recursive: true });
+    const linkDir = path.join(docsDir, 'linked');
+    fs.symlinkSync(outsideDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const escapedPath = path.join(linkDir, 'secret.md');
+
+    try {
+      await expect(
+        DraftLearningUpdates.context(
+          { path: escapedPath, docId: 'linked/secret' },
+          votesDir,
+          [],
+          { limit: 5, repoPath: repo },
+        ),
+      ).rejects.toThrow(/outside|containment|traversal/i);
+
+      await expect(
+        DraftLearningUpdates.writeDraft(escapedPath, 'pwned', repo),
+      ).rejects.toThrow(/outside|containment|traversal/i);
+      expect(fs.existsSync(`${outsideFile}.draft.md`)).toBe(false);
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+});

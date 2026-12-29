@@ -57,6 +57,7 @@ import {
   confirmUnredactedArchive,
   deriveArchiveIdentity,
   listedCounts,
+  sessionPreview,
   listSource,
   pullArchive,
   pushToRemote,
@@ -383,7 +384,14 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         process.exit(1);
       }
 
-      if (opts.session) {
+      if (opts.session !== undefined) {
+        if (!opts.session.trim()) {
+          console.error('Error: --session requires a non-empty session id.');
+          process.exitCode = 1;
+
+          return;
+        }
+
         const { reports: config } = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun() });
 
         if (opts.all || !config) {
@@ -427,6 +435,16 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         }
       }
 
+      const limitInput = String(opts.limit).trim();
+      const limit = /^[+]?\d+$/.test(limitInput) ? Number(limitInput) : NaN;
+
+      if (!opts.all && (!Number.isSafeInteger(limit) || limit < 1)) {
+        console.error('Error: --limit must be a positive safe integer.');
+        process.exitCode = 1;
+
+        return;
+      }
+
       const workCwd = opts.cwd ?? process.cwd();
       const archive = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun() });
       const { root: repoRoot, reports, legacy } = archive;
@@ -436,9 +454,6 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
       const metas = await listPushSource(source, workCwd, Boolean(opts.all));
 
       if (!metas) return;
-      const limitRaw = parseInt(opts.limit, 10);
-      // Non-numeric / 0 / negative all fall back to the default. slice(0, -1)'s negative semantics would quietly drop one result
-      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 5;
       const sorted = metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       const selected = opts.all ? sorted : sorted.slice(0, limit);
 
@@ -453,7 +468,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         console.log(`\nDry-run: would archive ${selected.length} session(s) from ${source}:`);
 
         for (const m of selected) {
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${safeText(m.title).slice(0, 50)}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50, '')}${listedCounts(m)}`);
         }
 
         console.log(`  Repo root: ${repoRoot}`);
@@ -474,8 +489,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         console.log(`\nAbout to push ${selected.length} session(s) from ${source}:`);
 
         for (const m of selected) {
-          const title = safeText(m.title);
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${title.length > 50 ? title.slice(0, 50) + '...' : title}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50)}${listedCounts(m)}`);
         }
 
         const ans = await ask('\nPush all of the above? (y/N): ');
@@ -796,11 +810,17 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         return;
       }
 
+      if (opts.publish !== undefined || opts.idle !== undefined || opts.within !== undefined || opts.scorers !== undefined) {
+        return refuseCommand({ code: 'invalid_arguments', message: '--publish, --idle, --within and --scorers only apply to the --finished listing. Add --finished.' }, opts.json);
+      }
+
       if (opts.suite !== undefined || opts.sizes !== undefined) {
         await listPushedCandidates(opts, isDryRun());
 
         return;
       }
+
+      if (opts.json) return refuseCommand({ code: 'invalid_arguments', message: '--json prints the --finished or --suite listing, so it takes --finished or --suite <dir>. Add one of them.' }, opts.json);
 
       const workCwd = opts.cwd ?? process.cwd();
       const archives = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun(), read: true });
@@ -893,9 +913,9 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         return;
       }
 
-      const workCwd = opts.cwd ?? process.cwd();
+      const resumeCwd = path.resolve(opts.cwd ?? '.');
       const archives = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun(), read: true });
-      const repoIdentity = resolveRepoIdentity(workCwd);
+      const repoIdentity = resolveRepoIdentity(resumeCwd);
 
       // A session teamai-reports does not hold is read from the archive the team kept on its default branch before.
       const held = archivedSessions(archives, () => [repoIdentity], opts.author)
@@ -917,7 +937,6 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         process.exit(1);
       }
 
-      const resumeCwd = opts.cwd ?? process.cwd();
       const resumeAdapter = await safeGetAdapter(opts.platform, resumeCwd);
       session.cwd = resumeCwd;
 
@@ -969,11 +988,19 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
     .option('--limit <n>', 'Max results (default: 10)', '10')
     .option('--all', 'Search across all projects (not just current)')
     .action(async (query, opts) => {
+      const limitInput = opts.limit.trim();
+      const limit = /^\+?\d+$/.test(limitInput) ? Number(limitInput) : NaN;
+
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        console.error('Error: --limit must be a positive safe integer.');
+        process.exitCode = 1;
+
+        return;
+      }
+
       const workCwd = opts.cwd ?? process.cwd();
       const archives = await resolveRepoRoot(opts.repoRoot, { dryRun: isDryRun(), read: true });
       const repoIdentity = resolveRepoIdentity(workCwd);
-      const limitRaw = parseInt(opts.limit, 10);
-      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 10;
 
       const loadedSessions: LoadedSession[] = [];
 
@@ -1009,8 +1036,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
       for (let i = 0; i < results.length; i++) {
         const hit = results[i];
         const date = hit.createdAt ? hit.createdAt.slice(0, 10) : 'unknown';
-        const snippet = safeText(hit.snippet);
-        const snippetShown = snippet.length > 150 ? snippet.slice(0, 150) + '...' : snippet;
+        const snippetShown = sessionPreview(hit.snippet, 150);
         console.log(`  [${i + 1}] ${safeText(hit.sessionName)} (${safeText(hit.author)}, ${date})`);
         // Two significant digits: a match only in tool output scores well under 0.1, and one decimal printed 0.0.
         console.log(`      Score: ${Number(hit.score.toPrecision(2))}`);
