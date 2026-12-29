@@ -127,6 +127,16 @@ describe('tokenize', () => {
     // Segmenter yields 排|查, so the bigram is what makes "排查" searchable.
     expect(tokenize('排查')).toContain('排查');
   });
+
+  it('mints bigrams for CJK Extension A ideographs', () => {
+    // 㐀 (U+3400) and 䶿 (U+4DBF) are CJK Extension A ideographs outside the
+    // BMP basic block [一-鿿] (U+4E00-U+9FFF). The segmenter still treats them
+    // as single word-like chars, so the bigram is what makes 㐀䶿 searchable.
+    const tokens = tokenize('㐀䶿');
+    expect(tokens).toContain('㐀');
+    expect(tokens).toContain('䶿');
+    expect(tokens).toContain('㐀䶿');
+  });
 });
 
 describe('wordSegments', () => {
@@ -143,6 +153,10 @@ describe('wordSegments', () => {
     // Segmenter splits 排查 into 排|查; reporting both would be noise.
     expect(wordSegments('排查')).toEqual(['排查']);
     expect(wordSegments('NUMA 排查')).toEqual(['NUMA', '排查']);
+  });
+
+  it('rejoins adjacent CJK Extension A ideographs', () => {
+    expect(wordSegments('㐀䶿')).toEqual(['㐀䶿']);
   });
 
   it('reattaches suffix chars the segmenter peels off CJK words', () => {

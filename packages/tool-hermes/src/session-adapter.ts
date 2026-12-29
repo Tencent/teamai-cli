@@ -76,11 +76,15 @@ function toolCallsOf(stored: string | null): ContentBlock[] {
 
   try { parsed = JSON.parse(stored); } catch { return []; }
 
-  const calls = z.array(StoredToolCall).safeParse(parsed);
+  const calls = z.array(z.unknown()).safeParse(parsed);
 
   if (!calls.success) return [];
 
-  return calls.data.flatMap((call) => {
+  return calls.data.flatMap((value) => {
+    const result = StoredToolCall.safeParse(value);
+
+    if (!result.success) return [];
+    const call = result.data;
     const name = call.function?.name ?? call.name;
     const callId = call.id ?? call.call_id;
 
@@ -174,13 +178,22 @@ export class HermesAdapter extends AgentAdapter {
   private async sessions(sessionId?: string): Promise<SessionRow[]> {
     if (sessionId !== undefined && !isSafeSessionFileId(sessionId)) return [];
     const id = sessionId === undefined ? '' : ` AND id = '${sessionId}'`;
+    const direct = `LOWER(source) IN (${SOURCE_SQL})`;
 
-    const raw = await this.query(
+    const select = (sources: string) => this.query(
       'SELECT id, source, model, cwd, title, started_at, ended_at, last_activity_at, message_count ' +
-      `FROM sessions WHERE (LOWER(source) IN (${SOURCE_SQL}) OR ` +
-      `(LOWER(source) = 'local' AND LOWER(created_source) IN (${LOCAL_SOURCE_SQL})))${id} ` +
-      'ORDER BY COALESCE(last_activity_at, ended_at, started_at) DESC;',
+      `FROM sessions WHERE (${sources})${id} ORDER BY COALESCE(last_activity_at, ended_at, started_at) DESC;`,
     );
+
+    let raw: unknown[];
+
+    try {
+      raw = await select(`${direct} OR (LOWER(source) = 'local' AND LOWER(created_source) IN (${LOCAL_SOURCE_SQL}))`);
+    } catch (error) {
+      // Without created_source a local session cannot be distinguished from a chat session.
+      if (!(error instanceof Error) || !/no such column: created_source\b/.test(error.message)) throw error;
+      raw = await select(direct);
+    }
 
     return raw.flatMap((value) => {
       const row = SessionRow.safeParse(value);

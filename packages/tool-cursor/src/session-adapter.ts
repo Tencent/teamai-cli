@@ -30,6 +30,7 @@ import { JsonValueSchema, type JsonValue } from '@teamai/shared/json';
 import {
   encodeCwdGeneric,
   decodeCwdGeneric,
+  resolveRealCwd,
   readJsonl,
   readJsonlHead,
   writeJsonl,
@@ -123,6 +124,10 @@ const CursorRecordSchema = z.object({
 
 type CursorRecord = z.infer<typeof CursorRecordSchema>;
 
+function hasAbsoluteCwd(record: CursorRecord): record is CursorRecord & { cwd: string } {
+  return record.cwd !== undefined && path.isAbsolute(record.cwd);
+}
+
 /** The lines of a transcript, each read by `CursorRecordSchema`. */
 function* cursorRecords(lines: Iterable<JsonlRecord>): Generator<CursorRecord> {
   for (const line of lines) yield CursorRecordSchema.parse(line);
@@ -151,9 +156,24 @@ function denormalizeToolName(irName: string): string {
   return IR_TO_CURSOR_TOOL.get(irName) ?? irName;
 }
 
-// ---------------------------------------------------------------------------
-// UUID helpers
-// ---------------------------------------------------------------------------
+/** A result is paired by ID across the session, including calls recorded after a missing ID. */
+function toolIdAllocator(messages: Message[]): () => string {
+  const recorded = new Set<string>();
+
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === 'tool_call') recorded.add(block.callId.trim());
+    }
+  }
+
+  let next = 0;
+
+  return () => {
+    while (recorded.has(`tool_${next}`)) next++;
+
+    return `tool_${next++}`;
+  };
+}
 
 // ---------------------------------------------------------------------------
 // CursorAdapter
@@ -225,6 +245,8 @@ export class CursorAdapter extends AgentAdapter {
 
     if (!dirExists(root)) return [];
 
+    const workspace = projectPath ? resolveRealCwd(projectPath) : undefined;
+
     const projDirs = projectPath
       ? [this.resolveProjectDir(projectPath)]
       : fs.readdirSync(root).map((d) => path.join(root, d));
@@ -240,7 +262,7 @@ export class CursorAdapter extends AgentAdapter {
         const fullPath = path.join(transcriptsDir, sid, `${sid}.jsonl`);
 
         if (!fileExists(fullPath)) continue;
-        const meta = this.extractMeta(fullPath, cwd, sid);
+        const meta = this.extractMeta(fullPath, cwd, sid, workspace);
 
         if (meta) metas.push(meta);
       }
@@ -249,7 +271,8 @@ export class CursorAdapter extends AgentAdapter {
     return metas;
   }
 
-  private extractMeta(jsonlPath: string, cwd: string, sessionId: string): SessionMeta | null {
+  private extractMeta(jsonlPath: string, cwd: string, sessionId: string, workspace?: string): SessionMeta | null {
+    let nativeCwd: string | undefined;
     let title = '';
     let createdAt: string | undefined;
     let updatedAt: string | undefined;
@@ -268,6 +291,13 @@ export class CursorAdapter extends AgentAdapter {
     try {
       // 50 lines are often all injected blocks; a too-small budget makes sessions with real questions fall back to "Session <id>"
       for (const record of cursorRecords(readJsonlHead(jsonlPath, 200))) {
+        // Distinct workspaces such as app-ui and app/ui share one encoded project directory.
+        if (nativeCwd === undefined && hasAbsoluteCwd(record)) {
+          nativeCwd = record.cwd;
+
+          if (workspace && nativeCwd !== workspace && resolveRealCwd(nativeCwd) !== workspace) return null;
+        }
+
         // Message lines have no type field
         if (record.type === 'turn_ended') continue;
 
@@ -312,7 +342,7 @@ export class CursorAdapter extends AgentAdapter {
     return {
       sessionId,
       title,
-      cwd,
+      cwd: nativeCwd ?? cwd,
       platform: this.platform,
       createdAt,
       updatedAt,
@@ -347,16 +377,7 @@ export class CursorAdapter extends AgentAdapter {
 
     // The archive key (repoIdentity) prefers the native cwd in the record (a real absolute path);
     // decoding the directory name is lossy, so if recovery fails fall back to the decoded directory name (design doc Key invariant).
-    let nativeCwd: string | undefined;
-
-    for (const rec of records) {
-      if (rec.cwd !== undefined && path.isAbsolute(rec.cwd)) {
-        nativeCwd = rec.cwd;
-        break;
-      }
-    }
-
-    const sessionCwd = nativeCwd ?? cwd;
+    const sessionCwd = records.find(hasAbsoluteCwd)?.cwd ?? cwd;
 
     const messages: Message[] = [];
 
@@ -375,6 +396,12 @@ export class CursorAdapter extends AgentAdapter {
         role,
         content: blocks,
       });
+    }
+
+    const nextToolId = toolIdAllocator(messages);
+
+    for (const message of messages) {
+      message.content = this.pairToolCalls(message.content, nextToolId);
     }
 
     // Extract the title
@@ -445,36 +472,27 @@ export class CursorAdapter extends AgentAdapter {
       if (btype === 'text') {
         blocks.push({ type: 'text', text: it.text });
       } else if (btype === 'tool_use') {
-        // Some Cursor versions export tool_use without an id (observed 173/173
-        // on one transcript). An empty callId then short-circuits the result
-        // pairing downstream and every call lands as "cancelled" in targets
-        // like CodeBuddy IDE. Synthesize a stable per-parse id instead --
-        // same approach as the writeSession fallback below.
-        const rawId = it.id.trim();
         blocks.push({
           type: 'tool_call',
           toolName: normalizeToolName(it.name),
-          callId: rawId || `tool_${blocks.length}`,
+          callId: it.id.trim(),
           arguments: it.input ?? {},
         });
       }
-      // Cursor transcripts carry no tool results and no thinking (the export
-      // stops at tool_use). Every tool_call therefore ends up without a paired
-      // result, and targets that render unpaired calls as "cancelled" (e.g.
-      // CodeBuddy IDE) show the whole session as cancelled. Synthesize an
-      // honest placeholder result so the pairing is complete and the target
-      // UI renders a normal state instead of a wall of cancellations.
     }
 
-    // Pair each tool_call that has no tool_result with a placeholder result.
-    const hasResult = new Set(blocks.flatMap((b) => (b.type === 'tool_result' ? [b.callId] : [])));
+    return blocks;
+  }
 
+  // Cursor omits results and sometimes IDs. Without a paired result CodeBuddy IDE shows a cancelled call.
+  private pairToolCalls(blocks: ContentBlock[], nextToolId: () => string): ContentBlock[] {
     const withResults: ContentBlock[] = [];
 
     for (const block of blocks) {
       withResults.push(block);
 
-      if (block.type === 'tool_call' && block.callId && !hasResult.has(block.callId)) {
+      if (block.type === 'tool_call') {
+        block.callId ||= nextToolId();
         withResults.push({
           type: 'tool_result',
           callId: block.callId,
@@ -517,6 +535,7 @@ export class CursorAdapter extends AgentAdapter {
     const jsonlPath = path.join(transcriptDir, `${sessionId}.jsonl`);
 
     const records: Array<CursorWrittenMessageLine | { type: 'turn_ended'; status: 'success' }> = [];
+    const nextToolId = toolIdAllocator(session.messages);
     // Native transcript turn semantics: 1 user + N consecutive assistant + 1 turn_ended.
     // Previously we wrote turn_ended after every assistant, splitting one tool round into dozens of turns.
     let lastAssistantRecord: CursorWrittenMessageLine | null = null;
@@ -598,7 +617,7 @@ export class CursorAdapter extends AgentAdapter {
             cursorContent.push({
               type: 'tool_use',
               // id lets readSession pair tool_use with tool_result (the reader expects it)
-              id: block.callId || `tool_${cursorContent.length}`,
+              id: block.callId.trim() || nextToolId(),
               name: denormalizeToolName(block.toolName),
               input: block.arguments,
             });

@@ -93,7 +93,7 @@ import {
   retiredFilesOfReached, nativeProjectInstructions,
 } from './instruction-targets.js';
 import { opencodeV1ClaudeFile } from './resources/opencode-config.js';
-import { commandFingerprint, reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
+import { commandFingerprint, PluginCommandError, pluginReconcileNeedsBackoff, reconcilePlugins, teardownAllPlugins, parseGetConfig, substituteVars, unresolvedPlaceholders, type PluginReconcileResult, type ReconcileDeps, type PluginState } from './plugin-lifecycle.js';
 import {
   resolveBaseDir,
   scopedToolPaths,
@@ -243,8 +243,9 @@ interface WorkspaceBinding {
  * projectName of a workspace that is enrolled (`teamai bind-project` ran in it)
  * but has no ClawPro project yet. Like `__skipped__` it reports project_id 0;
  * only this state prompts for a project. A workspace with no binding entry at
- * all is not enrolled: the local agent does not sync there, and only says so
- * once (see unenrolledNotice).
+ * all is not enrolled: project skills, rules, and MCP stay out of that
+ * directory, while user-level report, sync, and plugins still run. The notice
+ * says so once (see unenrolledNotice).
  */
 const PENDING_BINDING_NAME = '__pending__';
 
@@ -292,6 +293,7 @@ export const DEFAULT_ROUTES = {
   sync: '/api/local-agent/sync',
   ack: '/api/local-agent/commands/ack',
   getConfig: '/api/local-agent/get-config',
+  pluginReport: '/api/local-agent/plugin-report',
 } as const;
 
 export type RouteName = keyof typeof DEFAULT_ROUTES;
@@ -371,8 +373,18 @@ interface LocalAgentCommand {
 
 type ModelConfigTool = DeliveredModelTool;
 
+type CodexModelTool = 'codex' | 'codex-internal' | 'tcodex';
+
+type DeliveredModelRecordTool = ModelConfigTool | CodexModelTool;
+
 // SAFETY: DELIVERED_MODEL_TOOLS holds exactly the DeliveredModelTool ids; zod only needs the non-empty tuple type.
 const ModelConfigToolSchema = z.enum(DELIVERED_MODEL_TOOLS as [ModelConfigTool, ...ModelConfigTool[]]);
+
+const DeliveredModelRecordToolSchema = z.union([
+  ModelConfigToolSchema,
+  z.literal('codex-internal'),
+  z.literal('tcodex'),
+]);
 
 /** The provider container every delivered candidate shares, checked before use. */
 const MANAGED_PROVIDER = 'teamai';
@@ -459,6 +471,8 @@ export interface DeliveredModel {
   max_tokens?: number;
   context_window?: number;
   input_types?: string[];
+  /** Catalog protocol. Absent on commands from an older control plane. */
+  model_type?: 'openai-completions' | 'openai-responses' | 'anthropic-messages';
 }
 
 interface BuddyModelManifest {
@@ -478,7 +492,7 @@ interface ModelConfigManifest extends BuddyModelManifest {
    */
   providers?: Record<string, string>;
   workspaceModels?: Record<string, BuddyModelManifest>;
-  deliveredModels?: Partial<Record<ModelConfigTool, ModelDeliveryRecord>>;
+  deliveredModels?: Partial<Record<DeliveredModelRecordTool, ModelDeliveryRecord>>;
 }
 
 const ManagedModelIdsSchema = z.record(z.string(), z.string());
@@ -495,7 +509,7 @@ const ModelConfigManifestSchema = BuddyModelManifestSchema.extend({
   claudeEnv: ManagedModelIdsSchema.optional(),
   providers: ManagedModelIdsSchema.optional(),
   workspaceModels: z.record(z.string(), BuddyModelManifestSchema).optional(),
-  deliveredModels: z.partialRecord(ModelConfigToolSchema, ModelDeliveryRecordSchema).optional(),
+  deliveredModels: z.partialRecord(DeliveredModelRecordToolSchema, ModelDeliveryRecordSchema).optional(),
 }) satisfies z.ZodType<ModelConfigManifest>;
 
 type ModelAgentKind = 'codebuddy' | 'workbuddy' | 'claude' | ModelConfigTool;
@@ -521,14 +535,19 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function codexModelTool(tool: string | undefined): CodexModelTool {
+  return tool === 'codex-internal' || tool === 'tcodex' ? tool : 'codex';
+}
+
+function isCodexModelTool(tool: string): tool is CodexModelTool {
+  return codexModelTool(tool) === tool;
+}
+
 function modelAgentKind(tool: string | undefined): ModelAgentKind | undefined {
-  // codex-internal and tcodex normalize to codex, but this phase only writes the
-  // real Codex home. Reject them before that fold so their config stays untouched.
-  if (tool === 'codex-internal' || tool === 'tcodex') return undefined;
-
-  if (tool === 'codex') return 'codex';
-
+  // codex-internal and tcodex report as codex, but each keeps its own Codex home.
   const normalized = normalizeAgentType(tool ?? '');
+
+  if (normalized === 'codex') return 'codex';
 
   if (normalized === 'codebuddy' || normalized === 'codebuddy-internal') return 'codebuddy';
 
@@ -828,8 +847,10 @@ async function claudeUserRoot(): Promise<string> {
   return resolveToolRootDir(CLAUDE_TOOL_ID, DEFAULT_CLAUDE_ROOT, await memberToolRoots());
 }
 
-/** Codex's user root: CODEX_HOME, else the root `teamai init` recorded, else ~/.codex. */
-async function codexUserRoot(): Promise<string> {
+/** Codex's user root: CODEX_HOME, else recorded root, else ~/.codex. Variants stay in their own home. */
+async function codexUserRoot(tool: CodexModelTool = 'codex'): Promise<string> {
+  if (tool === 'codex-internal' || tool === 'tcodex') return path.join(getUserHome(), `.${tool}`);
+
   const { envVar, defaultRoot } = RELOCATABLE_TOOLS[CODEX_TOOL_ID];
   const fromEnv = envVar ? process.env[envVar]?.trim() : undefined;
 
@@ -1641,12 +1662,157 @@ function authHeaders(token: string | undefined, json = true): HttpHeaders {
 
 class LocalAgentHttpError extends Error {
   readonly status: number;
+  readonly reason?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, reason?: string) {
     super(message);
     this.name = 'LocalAgentHttpError';
     this.status = status;
+    this.reason = reason;
   }
+}
+
+/** onesuite-pilot names that differ from the tool teamai reports. Anything else is the tool name. */
+const ONESUITE_AGENT_NAMES = new Map<string, string>([
+  ['claude', 'claude-code'],
+  ['grok', 'grok-build'],
+]);
+
+function onesuiteAgentName(tool: string): string {
+  const key = tool.trim().toLowerCase();
+
+  return ONESUITE_AGENT_NAMES.get(key) ?? key;
+}
+
+function onesuitePilotConfigPath(): string {
+  return path.join(getUserHome(), '.onesuite-pilot', 'config.json');
+}
+
+/** Agents this process turned off after the cloud removed them. Not onesuite's own `enabled: false`. */
+const OnesuiteClsOffSchema = z.array(z.string());
+
+function onesuiteClsOffPath(): string {
+  return path.join(getLocalAgentHome(), 'onesuite-cls-off.json');
+}
+
+async function onesuiteClsOffNames(): Promise<Set<string>> {
+  const parsed = OnesuiteClsOffSchema.safeParse(await readJson(onesuiteClsOffPath()));
+
+  return new Set(parsed.success ? parsed.data : []);
+}
+
+async function saveOnesuiteClsOff(names: Set<string>): Promise<void> {
+  const file = onesuiteClsOffPath();
+
+  if (names.size === 0) {
+    await remove(file);
+
+    return;
+  }
+
+  await writeJsonAtomic(file, [...names].sort());
+}
+
+/**
+ * The cloud removed this agent. Turn off its onesuite collector and restart
+ * the pilot so a process that already read the config stops flushing it.
+ * A missing config is left alone: this does not install onesuite.
+ * An agent that is already off is left alone, and the pilot is not restarted.
+ */
+async function disableRemovedAgentCls(tag: string, tool: string | undefined): Promise<void> {
+  const trimmed = tool?.trim();
+
+  if (!trimmed) {
+    log.debug(`${tag} agent token rejected, but this request names no tool`);
+
+    return;
+  }
+
+  const name = onesuiteAgentName(trimmed);
+  const configPath = onesuitePilotConfigPath();
+  const parsed = JsonObjectSchema.safeParse(await readJson(configPath));
+
+  if (!parsed.success) return;
+
+  const config = parsed.data;
+  const agents = isJsonObject(config.agents) ? config.agents : undefined;
+  const existing = agents?.[name];
+
+  if (isJsonObject(existing) && existing.enabled === false) return;
+
+  const nextAgents = agents ?? {};
+  const current = nextAgents[name];
+  nextAgents[name] = isJsonObject(current) ? { ...current, enabled: false } : { enabled: false };
+  config.agents = nextAgents;
+  await writeJsonAtomic(configPath, config);
+
+  try {
+    const off = await onesuiteClsOffNames();
+    off.add(name);
+    await saveOnesuiteClsOff(off);
+  } catch (error) {
+    log.debug(`${tag} could not remember the onesuite CLS disable: ${messageOf(error)}`);
+  }
+
+  log.warn(`${tag} disabled onesuite CLS for ${name}: the cloud removed this agent`);
+  restartOnesuitePilot();
+}
+
+/**
+ * A later report or sync succeeded, so the cloud accepted this agent again.
+ * Turn its collector back on only when this process is the one that turned it off.
+ */
+async function restoreRemovedAgentCls(tag: string, tool: string | undefined): Promise<void> {
+  const trimmed = tool?.trim();
+
+  if (!trimmed) return;
+
+  const name = onesuiteAgentName(trimmed);
+  const off = await onesuiteClsOffNames();
+
+  if (!off.has(name)) return;
+
+  const configPath = onesuitePilotConfigPath();
+  const parsed = JsonObjectSchema.safeParse(await readJson(configPath));
+
+  if (!parsed.success) return;
+
+  const config = parsed.data;
+  const agents = isJsonObject(config.agents) ? config.agents : {};
+  const current = agents[name];
+
+  if (!(isJsonObject(current) && current.enabled === true)) {
+    agents[name] = isJsonObject(current) ? { ...current, enabled: true } : { enabled: true };
+    config.agents = agents;
+    await writeJsonAtomic(configPath, config);
+    log.warn(`${tag} enabled onesuite CLS for ${name}: this agent connected again`);
+    restartOnesuitePilot();
+  }
+
+  off.delete(name);
+  await saveOnesuiteClsOff(off);
+}
+
+/** `~/.local/bin/onesuite-pilot restart`, or the same command on PATH. The hook does not wait. */
+function restartOnesuitePilot(): void {
+  const localBin = path.join(getUserHome(), '.local', 'bin', 'onesuite-pilot');
+
+  void pathExists(localBin).then((found) => {
+    const bin = found ? localBin : 'onesuite-pilot';
+
+    const child = spawn(bin, ['restart'], {
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+
+    child.on('error', (error) => {
+      log.debug(`[local-agent] onesuite-pilot restart failed to start: ${messageOf(error)}`);
+    });
+    child.unref();
+  }).catch((error) => {
+    log.debug(`[local-agent] onesuite-pilot restart failed to start: ${messageOf(error)}`);
+  });
 }
 
 async function localAgentFetch<T = JsonValue>(
@@ -1686,11 +1852,31 @@ async function localAgentFetch<T = JsonValue>(
   logHttpResponse(tag, method, url, response.status, response.statusText, opts?.redactResponseLog ? '<redacted>' : body);
 
   if (!response.ok) {
-    const message = body instanceof Object && !Array.isArray(body) && 'error' in body
+    const message = isJsonObject(body) && 'error' in body
       ? String(body.error)
       : text || `${response.status} ${response.statusText}`;
 
-    throw new LocalAgentHttpError(response.status, message);
+    const reason = z.string().safeParse(isJsonObject(body) ? body.reason : undefined).data;
+
+    // get-config answers this reason for a token that is not bound yet. Only
+    // report and sync mean the cloud has removed the agent.
+    if (response.status === 401 && reason === 'agent_token_invalid' && (route === 'report' || route === 'sync')) {
+      try {
+        await disableRemovedAgentCls(tag, opts?.tool);
+      } catch (error) {
+        log.debug(`${tag} could not disable onesuite CLS: ${messageOf(error)}`);
+      }
+    }
+
+    throw new LocalAgentHttpError(response.status, message, reason);
+  }
+
+  if (route === 'report' || route === 'sync') {
+    try {
+      await restoreRemovedAgentCls(tag, opts?.tool);
+    } catch (error) {
+      log.debug(`${tag} could not restore onesuite CLS: ${messageOf(error)}`);
+    }
   }
 
   // SAFETY: not checked here. T is the response body the caller names for `route`, as the backend
@@ -1728,15 +1914,16 @@ export async function fetchUserProjects(config: LocalAgentConfig, tool?: string)
   return response.projects ?? [];
 }
 
-/** Mask secret values (CLI flags / key=value / bearer tokens) so they don't reach logs. */
+/** Mask secret values (CLI flags / key=value / URL credentials / auth tokens) so they don't reach logs. */
 function redactSecrets(s: string): string {
   // Secret-bearing identifiers, matched case-insensitively in flag and key=value forms.
   const names = 'secret[_-]?(?:key|id)|api[_-]?key|access[_-]?token|token|password|passwd|pwd';
 
   return s
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, '$1***@')
     .replace(new RegExp(`(--(?:${names})[= ]+)\\S+`, 'gi'), '$1***')
     .replace(new RegExp(`((?:${names})"?\\s*[:=]\\s*"?)[^"\\s,}]+`, 'gi'), '$1***')
-    .replace(/(bearer\s+)[\w.-]+/gi, '$1***');
+    .replace(/((?:bearer|basic)\s+)[\w.+/=-]+/gi, '$1***');
 }
 
 /**
@@ -1803,16 +1990,19 @@ export async function execPluginCommand(
 
     timer = setTimeout(() => {
       signalChild(child, 'SIGKILL');
-      finish(() => reject(new Error(`command timed out after ${timeoutMs}ms`)));
+      finish(() => reject(new PluginCommandError(`command timed out after ${timeoutMs}ms`, { kind: 'timeout' })));
     }, timeoutMs);
-    child.on('error', (e) => finish(() => reject(e)));
+    child.on('error', (e) => {
+      const errno = 'code' in e ? z.string().safeParse(e.code).data : undefined;
+      finish(() => reject(new PluginCommandError(e.message, { kind: 'spawn', errno })));
+    });
     child.on('exit', (code, signal) =>
       finish(() => {
-        if (signal) return reject(new Error(`command killed by ${signal}`));
+        if (signal) return reject(new PluginCommandError(`command killed by ${signal}`, { kind: 'signal', signal }));
 
         if (code === 0) return resolve();
         const tail = stderr ? ' :: ' + redactSecrets(stderr.slice(0, 200).trim()) : '';
-        reject(new Error(`command failed (exit ${code})${tail}`));
+        reject(new PluginCommandError(`command failed (exit ${code})${tail}`, { kind: 'exit', exitCode: code ?? undefined }));
       }),
     );
   });
@@ -1827,8 +2017,9 @@ async function fetchPluginConfig(config: LocalAgentConfig, tag: string, tool?: s
   return localAgentFetch(config, tag, 'getConfig', { method: 'GET' }, { redactResponseLog: true, tool });
 }
 
-const PLUGIN_PULL_INTERVAL_MS = 12 * 60 * 60 * 1000;
-const PLUGIN_FAIL_BACKOFF_MS = 60 * 60 * 1000;
+const PLUGIN_PULL_INTERVAL_MS = 60 * 60 * 1000;
+const PLUGIN_FAIL_BACKOFF_MS = 5 * 60 * 1000;
+const REPORTABLE_PLUGIN_SLUGS = new Set(['cls', 'tokenlint']);
 
 function getPluginPullStatePath(): string {
   return path.join(getLocalAgentHome(), 'plugin-pull.json');
@@ -2120,6 +2311,35 @@ async function maybeReconcilePlugins(context: LocalAgentContext): Promise<void> 
   } catch (e) { log.debug(`[local-agent] plugin reconcile spawn skipped: ${messageOf(e)}`); }
 }
 
+/** POST install/update/uninstall results for cls and tokenlint. A failed post does not move the pull stamps. */
+async function reportPluginResults(
+  config: LocalAgentConfig,
+  tag: string,
+  results: PluginReconcileResult[],
+): Promise<void> {
+  const reportable = results.filter((result) =>
+    (result.action === 'install' || result.action === 'update' || result.action === 'uninstall')
+    && REPORTABLE_PLUGIN_SLUGS.has(result.slug));
+
+  if (reportable.length === 0) return;
+
+  try {
+    await localAgentFetch(config, tag, 'pluginReport', {
+      method: 'POST',
+      body: JSON.stringify({
+        results: reportable.map((result) => ({
+          slug: result.slug,
+          version: result.version ?? '',
+          status: result.status === 'failed' ? 'failed' : 'success',
+          message: result.status === 'failed' ? (result.reportMessage ?? 'command failed') : '',
+        })),
+      }),
+    }, { tool: process.env.TEAMAI_PLUGIN_TOOL });
+  } catch (error) {
+    log.debug(`${tag} plugin report skipped: ${messageOf(error)}`);
+  }
+}
+
 /** Detached worker: reconcile plugins while sharing the HTTP source lifecycle lock. */
 export async function runPluginReconcileWorker(): Promise<void> {
   if (!await loadLocalAgentConfig({ dryRun: true })) return;
@@ -2186,13 +2406,32 @@ export async function runPluginReconcileWorker(): Promise<void> {
 
       const deps = buildReconcileDeps(tag);
       const legacy = (slug: string) => !slug.startsWith(A2A_PLUGIN_PREFIX);
-      await reconcilePlugins(resolved.filter((p) => legacy(p.slug)), {
+
+      const results = await reconcilePlugins(resolved.filter((p) => legacy(p.slug)), {
         ...deps,
         readPlugins: async () => Object.fromEntries(Object.entries(await readPluginState()).filter(([slug]) => legacy(slug))),
       });
-      log.debug(`${tag} reconcile complete (${resolved.length} plugin(s) processed)`);
-      await writeJson(statePath, { lastPullAt: Date.now() });
+
+      if (pluginReconcileNeedsBackoff(results)) {
+        const prev = (await readJson<{ lastPullAt?: number; lastFailAt?: number }>(statePath)) ?? {};
+        await writeJson(statePath, { ...prev, lastFailAt: Date.now() });
+        log.debug(`${tag} plugin command failed; next pull waits for the failure backoff`);
+      } else {
+        log.debug(`${tag} reconcile complete (${resolved.length} plugin(s) processed)`);
+        await writeJson(statePath, { lastPullAt: Date.now() });
+      }
+
+      await reportPluginResults(config, tag, results);
     } catch (e) {
+      // 401/403 means the backend has not registered this agent (or rejected the
+      // token), which the next session fixes: do not hide plugin config behind
+      // the failure backoff.
+      if (e instanceof LocalAgentHttpError && (e.status === 401 || e.status === 403)) {
+        log.debug(`${tag} get-config unauthorized (${e.status}); keeping plugin backoff unarmed for the next session`);
+
+        return;
+      }
+
       const prev = (await readJson<{ lastPullAt?: number; lastFailAt?: number }>(statePath)) ?? {};
       await writeJson(statePath, { ...prev, lastFailAt: Date.now() });
       log.debug(`${tag} reconcile failed: ${messageOf(e)}`);
@@ -2587,8 +2826,8 @@ function unenrolledNotice(context: LocalAgentContext, workspacePath: string): vo
   if (bindingHintMarkerFresh(marker)) return;
 
   const text = [
-    `[teamai] This workspace is not enrolled, so teamai reports and syncs nothing here: ${workspacePath}`,
-    'Run `teamai bind-project` once in it to enroll — bind a ClawPro project, or `--skip` to enroll without one.',
+    `[teamai] This workspace is not enrolled, so project skills, rules, and MCP servers are not synced here: ${workspacePath}`,
+    'User-level registration and plugins still run. Run `teamai bind-project` once in it to enroll — bind a ClawPro project, or `--skip` to enroll without one.',
   ].join('\n');
 
   const hookOutput = JSON.stringify({
@@ -2668,22 +2907,13 @@ interface ReportedRule extends ReportedResource {
 }
 
 /**
- * Resolve a resource's source by looking it up in the local-agent manifest:
- * slugs recorded there were installed via HTTP distribution (`enterprise`);
- * everything else present only on disk is treated as `local`.
- */
-function resolveSource(slug: string, manifestSlugs: Set<string>): string {
-  return manifestSlugs.has(slug) ? 'enterprise' : 'local';
-}
-
-/**
- * Scan a tool's on-disk skills directory. Each sub-directory containing a
- * SKILL.md is one installed skill; slug/version/display_name come from its
- * front-matter (falling back to the directory name).
+ * Scan a tool's on-disk skills directory. Enterprise skills matched by on-disk
+ * directory name keep the manifest's server slug and version so report matches
+ * sync's catalog; local skills fall back to SKILL.md front-matter and dir name.
  */
 async function scanSkillsFromDisk(
   skillsDir: string,
-  manifestSlugs: Set<string>,
+  manifestSkillsByDir: Map<string, { slug: string; entry: ManifestResource }>,
   workspaceOnly = false,
 ): Promise<ReportedResource[]> {
   if (!(await pathExists(skillsDir))) return [];
@@ -2703,14 +2933,21 @@ async function scanSkillsFromDisk(
     if (!exists) continue;
     const fm = await readFrontmatter(skillMd);
     const displayName = fm.name || dir;
-    const slug = workspaceOnly ? dir : displayName;
-    const version = fm.version != null ? String(fm.version) : undefined;
-    results.push({
-      slug,
-      version,
-      display_name: displayName,
-      source: resolveSource(slug, manifestSlugs),
-    });
+    const diskVersion = fm.version != null ? String(fm.version) : undefined;
+    const owned = manifestSkillsByDir.get(dir);
+    results.push(owned
+      ? {
+          slug: owned.slug,
+          version: owned.entry.version ?? diskVersion,
+          display_name: displayName,
+          source: 'enterprise',
+        }
+      : {
+          slug: workspaceOnly ? dir : displayName,
+          version: diskVersion,
+          display_name: displayName,
+          source: 'local',
+        });
   }
 
   return results.sort((a, b) => a.slug.localeCompare(b.slug));
@@ -2751,22 +2988,28 @@ async function scanRulesFromDisk(rulesDir: string): Promise<ReportedRule[]> {
   return results.sort((a, b) => a.slug.localeCompare(b.slug));
 }
 
-/** Collect every skill slug recorded across all manifest scopes, dir_name included.
- * scanSkillsFromDisk uses the SKILL.md name as the reported slug, so the
- * on-disk dir_name also has to resolve as 'enterprise' when it differs.
- */
-function collectManifestSkillSlugs(manifest: LocalAgentManifest): Set<string> {
-  const skills = new Set<string>();
+/** Index manifest skill entries for one scope and tool by their on-disk directory name. */
+function collectManifestSkillsByDir(
+  manifest: LocalAgentManifest,
+  scope: LocalAgentScope,
+  workspacePath: string | undefined,
+  tool: string,
+): Map<string, { slug: string; entry: ManifestResource }> {
+  const byDir = new Map<string, { slug: string; entry: ManifestResource }>();
 
-  for (const scope of Object.values(manifest.scopes)) {
-    for (const [slug, entry] of Object.entries(scope.skills ?? {})) {
-      skills.add(slug);
+  for (const manifestScope of reportManifestScopes(manifest, scope, workspacePath)) {
+    for (const [slug, entry] of Object.entries(manifestScope.skills ?? {})) {
+      if (!manifestEntryReachesTool(entry, tool)) continue;
+      const dirName = entry.dir_name ?? slug;
+      const existing = byDir.get(dirName);
 
-      if (entry.dir_name) skills.add(entry.dir_name);
+      if (!existing || (entry.installed_at ?? '') > (existing.entry.installed_at ?? '')) {
+        byDir.set(dirName, { slug, entry });
+      }
     }
   }
 
-  return skills;
+  return byDir;
 }
 
 /** The manifest scopes whose entries own a report scope; `instance` is the pre-2 user key. */
@@ -2993,7 +3236,8 @@ async function scanModelsFromDisk(tool: string, workspacePath?: string): Promise
 
   if (agentKind !== undefined && (agentKind === 'openclaw' || agentKind === 'hermes' || agentKind === 'dsh' || agentKind === 'grok' || agentKind === 'codex')) {
     if (workspacePath) return [];
-    const record = manifest.deliveredModels?.[agentKind];
+    const key = tool === 'codex-internal' || tool === 'tcodex' ? tool : agentKind;
+    const record = manifest.deliveredModels?.[key];
 
     return record ? scanDeliveredModels(agentKind, record) : [];
   }
@@ -3150,6 +3394,24 @@ function selectToolWorkspaces(
 
     return wsTool === currentTool;
   });
+}
+
+/**
+ * Paths this tool reports. The hook's own directory is included only when it
+ * is enrolled, so an unbound checkout does not become a project_id 0 binding.
+ */
+async function selectEnrolledToolWorkspaces(
+  config: LocalAgentConfig,
+  context: { cwd?: string; tool?: string },
+  sessionPath: string | null | undefined,
+): Promise<{ enrolled: boolean; paths: string[] }> {
+  const enrolled = !sessionPath || await enrollWorkspace(config, context.cwd, sessionPath);
+  const currentTool = normalizeAgentType(context.tool ?? 'workbuddy');
+
+  return {
+    enrolled,
+    paths: selectToolWorkspaces(config, enrolled ? sessionPath : undefined, currentTool),
+  };
 }
 
 /** Identity fields shared by the local-agent report/sync payloads. */
@@ -3810,7 +4072,6 @@ export async function buildReportPayload(
   // there are `enterprise`, the rest `local`.
   const tool = context.tool ?? 'workbuddy';
   const teamConfig = createLocalAgentTeamConfig(config.endpoint);
-  const manifestSkillSlugs = collectManifestSkillSlugs(manifest);
 
   // Resolve paths through the same user-scope seam the installers use: tools
   // that relocate their user customization root (copilot via $COPILOT_HOME) or
@@ -3835,7 +4096,8 @@ export async function buildReportPayload(
         ? path.join(workspacePath, '.agents', 'skills')
         : ownOf(await locate(tool, 'skills', install))?.path ?? null;
 
-    const skills = skillsDir === null ? [] : await scanSkillsFromDisk(skillsDir, manifestSkillSlugs, hermesA2aWorkspace);
+    const manifestSkillsByDir = collectManifestSkillsByDir(manifest, scope, workspacePath, tool);
+    const skills = skillsDir === null ? [] : await scanSkillsFromDisk(skillsDir, manifestSkillsByDir, hermesA2aWorkspace);
     const rulesDir = ownOf(await locate(tool, 'rules', install));
     const diskRules = rulesDir?.kind === 'dir' ? await scanRulesFromDisk(rulesDir.path) : [];
 
@@ -3902,9 +4164,13 @@ export async function buildReportPayload(
   };
 
   if (defaultWorkspace !== undefined) payload.default_workspace = defaultWorkspace;
-  const currentPath = a2aDefaultWorkspace ?? await resolveAgentWorkspacePath(config, tool, context.cwd);
   const currentTool = normalizeAgentType(tool);
-  const targetPaths = new Set(selectToolWorkspaces(config, currentPath, currentTool));
+  const hookPath = await resolveAgentWorkspacePath(config, tool, context.cwd);
+  const currentPath = a2aDefaultWorkspace ?? hookPath;
+
+  const targetPaths = new Set(a2aDefaultWorkspace !== undefined
+    ? selectToolWorkspaces(config, currentPath, currentTool)
+    : (await selectEnrolledToolWorkspaces(config, context, hookPath)).paths);
 
   if (defaultWorkspace && (a2aDefaultWorkspace || canRunOpenClawA2aControl(config))) targetPaths.add(defaultWorkspace);
 
@@ -3954,11 +4220,12 @@ export async function buildSyncPayload(
 
   const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
   const currentTool = normalizeAgentType(context.tool ?? 'workbuddy');
-  const targetPaths = selectToolWorkspaces(config, currentPath, currentTool);
+  const { enrolled, paths: targetPaths } = await selectEnrolledToolWorkspaces(config, context, currentPath);
 
   // The list stays complete so the server can replace its snapshot. This field
   // tells it to diff and return commands for the workspace this hook is in.
-  if (currentPath) payload.active_workspace = currentPath;
+  // An unenrolled directory is omitted so it is not recorded with project_id 0.
+  if (currentPath && enrolled) payload.active_workspace = currentPath;
 
   if (targetPaths.length > 0) {
     payload.workspaces = targetPaths.map((wsPath) => {
@@ -5181,6 +5448,17 @@ function optionalPositiveInteger(value: JsonValue | undefined, field: 'max_token
   return normalized.data;
 }
 
+function deliveredModelType(value: JsonValue | undefined): DeliveredModel['model_type'] {
+  const text = z.string().trim().safeParse(value);
+
+  if (!text.success) return undefined;
+  const type = text.data.toLowerCase();
+
+  if (type === 'openai-completions' || type === 'openai-responses' || type === 'anthropic-messages') return type;
+
+  return undefined;
+}
+
 /** The models an `apply_model_config` command delivers, and whether they are the full set (`{ models: [...] }`) or one model. */
 interface DeliveredModels {
   models: DeliveredModel[];
@@ -5227,6 +5505,10 @@ function parseDeliveredModels(raw: string | undefined): DeliveredModels {
       max_tokens: optionalPositiveInteger(input.max_tokens, 'max_tokens'),
       context_window: optionalPositiveInteger(input.context_window, 'context_window'),
     };
+
+    const modelType = deliveredModelType(input.model_type);
+
+    if (modelType !== undefined) model.model_type = modelType;
 
     if (input.input_types !== undefined) {
       model.input_types = z.array(z.string()).parse(input.input_types);
@@ -5564,15 +5846,13 @@ async function removeWorkspaceModels(): Promise<string[]> {
     }
   }
 
-  const deliveredCodex = manifest.deliveredModels?.codex;
+  for (const [codexTool, deliveredCodex] of Object.entries(manifest.deliveredModels ?? {})) {
+    if (!isCodexModelTool(codexTool) || Object.keys(deliveredCodex.files).length === 0) continue;
 
-  if (deliveredCodex && Object.keys(deliveredCodex.files).length > 0) {
     try {
-      await reconcileCodexModels([], true, deliveredCodex, await codexUserRoot(), async (record) => {
-        await writeJsonAtomic(getModelManifestPath(), {
-          ...manifest,
-          deliveredModels: { ...manifest.deliveredModels, codex: record },
-        });
+      await reconcileCodexModels([], true, deliveredCodex, await codexUserRoot(codexTool), async (record) => {
+        manifest.deliveredModels = { ...manifest.deliveredModels, [codexTool]: record };
+        await writeJsonAtomic(getModelManifestPath(), manifest);
       });
     } catch (e) {
       left.push(...Object.keys(deliveredCodex.files));
@@ -5931,7 +6211,7 @@ async function applyModelConfig(
 
   // The record is saved through `commit`, after the writes land: a failed record write rolls the files back instead
   // of leaving the member with models the manifest does not know teamai delivered.
-  const saveDelivered = (kind: 'openclaw' | 'hermes' | 'dsh' | 'grok' | 'codex') => async (record: ModelDeliveryRecord): Promise<void> => {
+  const saveDelivered = (kind: DeliveredModelRecordTool) => async (record: ModelDeliveryRecord): Promise<void> => {
     await writeJsonAtomic(getModelManifestPath(), {
       ...manifest,
       deliveredModels: { ...manifest.deliveredModels, [kind]: record },
@@ -5971,13 +6251,15 @@ async function applyModelConfig(
   }
 
   if (agentKind === 'codex') {
+    const codexTool = codexModelTool(context.tool);
+    const codexRoot = await codexUserRoot(codexTool);
     // An explicit profile switch takes precedence over server delivery. Keep
     // both the Agent config and delivery manifest intact for a later restore.
     const { isModelProfileManaged } = await import('./models/switch.js');
 
-    if (await isModelProfileManaged('codex')) return;
+    if (await isModelProfileManaged('codex', path.join(codexRoot, 'config.toml'))) return;
 
-    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.codex, await codexUserRoot(), saveDelivered('codex'));
+    await reconcileCodexModels(models, fullSnapshot, manifest.deliveredModels?.[codexTool], codexRoot, saveDelivered(codexTool));
 
     return;
   }
@@ -7046,6 +7328,7 @@ async function processCommands(
   let executedProjectCopyChange = false;
   const deferredCommands: LocalAgentCommand[] = [];
   const savedFetchTimeoutMs = activeFetchTimeoutMs;
+  const targetEnrollments = new Map<string, boolean>();
 
   for (let i = 0; i < commands.length; i++) {
     const command = commands[i];
@@ -7064,6 +7347,23 @@ async function processCommands(
     )) {
       log.debug(`${tag} skipping unimplemented command ${command.id} (${command.type})`);
       continue;
+    }
+
+    if (changesProjectCopies(command)) {
+      const targetCwd = command.workspace_path ?? context.cwd;
+      const cacheKey = targetCwd ?? '';
+      let targetEnrolled = targetEnrollments.get(cacheKey);
+
+      if (targetEnrolled === undefined) {
+        const commandPath = await resolveAgentWorkspacePath(config, context.tool, targetCwd);
+        targetEnrolled = !commandPath || await enrollWorkspace(config, targetCwd, commandPath);
+        targetEnrollments.set(cacheKey, targetEnrolled);
+      }
+
+      if (!targetEnrolled) {
+        log.debug(`${tag} skipping project command ${command.id} for an unenrolled workspace`);
+        continue;
+      }
     }
 
     if (options?.softDeadlineMs !== undefined) {
@@ -7168,26 +7468,29 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
   if (!config) return false;
 
-  // Enrollment is per workspace: a workspace where `teamai bind-project` never
-  // ran has no binding entry, and the local agent stays silent there — no
-  // report, sync or write; only unenrolledNotice says why. A worktree inherits
-  // its main checkout's entry, and a workspace an earlier release delivered to
-  // is enrolled. A session outside any workspace (HOME, a task dir) runs user
-  // scope.
+  // Enrollment is per workspace. An unenrolled directory still gets a user-level
+  // report, sync, and plugin install; project skills, rules, and MCP for that
+  // directory wait for `teamai bind-project`. A worktree inherits its main
+  // checkout, and a workspace an earlier release delivered to is enrolled. A
+  // session outside any workspace (HOME, a task dir) runs user scope.
+  // CloudStudio still stops here: reporting from the container would register
+  // a second agent card.
   const currentPath = await resolveAgentWorkspacePath(config, context.tool, context.cwd);
+  const enrolled = !currentPath || await enrollWorkspace(config, context.cwd, currentPath);
+  const skipReport = isCloudStudioSandbox() && process.env.TEAMAI_ALLOW_SANDBOX_REPORT !== '1';
 
-  if (currentPath && !await enrollWorkspace(config, context.cwd, currentPath)) {
-    log.debug(`[local-agent] workspace not enrolled, skipping: ${currentPath}`);
+  if (currentPath && !enrolled) {
+    log.debug(`[local-agent] workspace not enrolled, user scope only: ${currentPath}`);
 
     if (isBindPromptEnabled()) unenrolledNotice(context, currentPath);
 
-    return false;
+    if (skipReport) return false;
   }
 
   // Binding prompt is injected via stdout hook context (not HTTP), so it must run
   // even inside the CloudStudio sandbox — the sandbox guard below only skips the
   // HTTP report/sync that would produce a duplicate card.
-  if (currentPath && isBindPromptEnabled() && isBindPromptTool(context.tool)) {
+  if (enrolled && currentPath && isBindPromptEnabled() && isBindPromptTool(context.tool)) {
     const sid = context.event?.sessionId;
 
     if (context.event?.type === 'session_start') {
@@ -7204,8 +7507,6 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   // must still run so sandboxed agents can receive pushed cmds (e.g. uninstall);
   // sync produces no card, so there is no duplicate risk.
   // TEAMAI_ALLOW_SANDBOX_REPORT=1 restores the report too (backward compatible).
-  const skipReport = isCloudStudioSandbox() && process.env.TEAMAI_ALLOW_SANDBOX_REPORT !== '1';
-
   if (skipReport) {
     log.debug(
       '[local-agent] CloudStudio sandbox detected; skipping HTTP report ' +
@@ -7216,17 +7517,13 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
   const tag = localAgentTag(context);
   log.debug(`${tag} run: endpoint=${config.endpoint}`);
 
-  // Report-side bookkeeping (plugin reconcile + binding prune + tool stamp) is
-  // tied to the report path and must stay skipped inside the CloudStudio sandbox,
-  // exactly as before this branch stopped returning early. In particular,
+  // Report-side bookkeeping (binding prune + tool stamp) is tied to the report
+  // path and must stay skipped inside the CloudStudio sandbox, exactly as before
+  // this branch stopped returning early. In particular,
   // pruneDeadWorkspaceBindings would wrongly drop host bindings whose paths are
   // not mounted in the container. Only sync + command execution run when
   // skipReport is set.
   if (!skipReport) {
-    if (context.event?.type === 'session_start') {
-      await maybeReconcilePlugins(context);
-    }
-
     const pruned = await pruneDeadWorkspaceBindings(config);
     const stamped = stampWorkspaceTool(config, currentPath, context.tool ?? 'workbuddy');
 
@@ -7270,6 +7567,10 @@ async function syncLocalAgent(context: LocalAgentContext): Promise<boolean> {
 
       reportedInstanceId = report?.instance_id;
       log.debug(`${tag} report OK`);
+
+      // get-config answers 401 until this report registers the agent, and a 401
+      // must not arm the failure backoff: schedule the worker only after it lands.
+      if (context.event?.type === 'session_start') await maybeReconcilePlugins(context);
     } else if (!skipReport && deferInventoryReport) {
       log.debug(`${tag} inventory report deferred; sync still runs`);
     }
@@ -7495,6 +7796,8 @@ export async function reportDeferredInventory(file: string): Promise<void> {
       body: JSON.stringify(body),
     }, { tool: context.tool ?? 'workbuddy' });
     log.debug(`${tag} inventory report OK`);
+
+    if (context.event?.type === 'session_start') await maybeReconcilePlugins(context);
   } catch (error) {
     log.error(`${tag} inventory report FAILED: ${messageOf(error)}`);
   } finally {

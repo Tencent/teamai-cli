@@ -37,6 +37,14 @@ describe('extractKeywords', () => {
     expect(keywords.has('能')).toBe(true);
   });
 
+  it('提取 CJK 扩展 A 区单字', () => {
+    const keywords = extractKeywords('㐀䶿测试');
+    expect(keywords.has('㐀')).toBe(true);
+    expect(keywords.has('䶿')).toBe(true);
+    expect(keywords.has('测')).toBe(true);
+    expect(keywords.has('试')).toBe(true);
+  });
+
   it('过滤长度 < 2 的英文词（单字母）', () => {
     const keywords = extractKeywords('a b c do run');
     expect(keywords.has('a')).toBe(false);
