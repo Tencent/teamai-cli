@@ -2,8 +2,39 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HOST_PROCESSES } from '@teamai/shared/exec';
+import { encodeCwdGeneric } from '@teamai/tool-core/sessions/fs';
 import { expect, it, vi } from 'vitest';
 import { CursorAdapter } from './session-adapter.js';
+
+it('lists only the requested Cursor workspace when two paths share a transcript directory', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-workspaces-'));
+
+  try {
+    const flat = path.join(root, 'app-ui');
+    const nested = path.join(root, 'app', 'ui');
+    fs.mkdirSync(flat);
+    fs.mkdirSync(nested, { recursive: true });
+    const store = path.join(root, 'projects');
+    const adapter = new CursorAdapter('cursor', store, HOST_PROCESSES);
+    const encoded = encodeCwdGeneric(flat);
+    expect(encodeCwdGeneric(nested)).toBe(encoded);
+
+    for (const [id, cwd] of [['flat', flat], ['nested', nested], ['legacy', undefined]] as const) {
+      const dir = path.join(store, encoded, 'agent-transcripts', id);
+      fs.mkdirSync(dir, { recursive: true });
+      const record = { role: 'user', cwd, message: { content: [{ type: 'text', text: id }] } };
+      fs.writeFileSync(path.join(dir, `${id}.jsonl`), JSON.stringify(record) + '\n');
+    }
+
+    const ids = async (cwd: string) => (await adapter.listConversations(cwd)).map((s) => s.sessionId).sort();
+    expect(await ids(`${flat}${path.sep}.`)).toEqual(['flat', 'legacy']);
+    expect(await ids(nested)).toEqual(['legacy', 'nested']);
+    const all = await adapter.listConversations();
+    expect(Object.fromEntries(all.map((s) => [s.sessionId, s.cwd]))).toEqual({ flat, nested, legacy: encoded });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it('pairs calls missing IDs across Cursor messages without reusing a later recorded ID', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-calls-'));
