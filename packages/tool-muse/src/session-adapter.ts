@@ -29,8 +29,8 @@ const Envelope = z.object({
       payload: z.object({ prompt: z.string().optional() }).passthrough().nullable().optional().catch(undefined),
       body: z.string().optional().catch(undefined),
       session_metadata: z.object({ workspace_root: z.string().optional() }).passthrough().optional().catch(undefined),
-      tool_calls: z.array(z.object({ call_id: z.string(), name: z.string(), args: JsonValueSchema.optional() }).catch(undefined)).optional(),
-      results: z.array(z.object({ tool_call_id: z.string(), text: z.string() }).catch(undefined)).optional(),
+      tool_calls: z.array(z.object({ call_id: z.string(), name: z.string(), args: JsonValueSchema.optional() }).optional().catch(undefined)).optional(),
+      results: z.array(z.object({ tool_call_id: z.string(), text: z.string() }).optional().catch(undefined)).optional(),
     }).passthrough().optional(),
   }).passthrough().optional(),
 });
