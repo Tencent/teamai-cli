@@ -15,7 +15,7 @@ export function parseTGitRepoInput(input: string): RepoInfo {
 
   // HTTPS URL — owner path may contain multiple segments
   const httpsMatch = trimmed.match(
-    /^https?:\/\/git\.woa\.com\/(.+)\/([^/]+?)(?:\.git)?\/?$/,
+    /^https?:\/\/git\.woa\.com\/([^?#]+)\/([^/?#]+?)(?:\.git)?\/?$/,
   );
 
   if (httpsMatch) {
@@ -24,7 +24,7 @@ export function parseTGitRepoInput(input: string): RepoInfo {
 
   // SSH URL — owner path may contain multiple segments
   const sshMatch = trimmed.match(
-    /^git@git\.woa\.com:(.+)\/([^/]+?)(?:\.git)?\/?$/,
+    /^git@git\.woa\.com:([^?#]+)\/([^/?#]+?)(?:\.git)?\/?$/,
   );
 
   if (sshMatch) {
@@ -33,7 +33,7 @@ export function parseTGitRepoInput(input: string): RepoInfo {
 
   // Drop the SSH port: buildRepoInfo constructs the HTTPS clone URL, where an SSH daemon port does not belong.
   const sshUriMatch = trimmed.match(
-    /^ssh:\/\/(?:[^@/:\s]+@)?git\.woa\.com(?::\d+)?\/([^/]+(?:\/[^/]+)*)\/([^/]+?)(?:\.git)?\/?$/i,
+    /^ssh:\/\/(?:[^@/:?#\s]+@)?git\.woa\.com(?::\d+)?\/([^/?#]+(?:\/[^/?#]+)*)\/([^/?#]+?)(?:\.git)?\/?$/i,
   );
 
   if (sshUriMatch) {

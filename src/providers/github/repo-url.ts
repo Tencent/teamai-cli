@@ -16,7 +16,7 @@ export function parseGitHubRepoInput(input: string): RepoInfo {
   const trimmed = input.trim();
 
   const httpsMatch = trimmed.match(
-    /^https?:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/,
+    /^https?:\/\/github\.com\/([^/?#]+)\/([^/?#]+?)(?:\.git)?\/?$/,
   );
 
   if (httpsMatch) {
@@ -24,7 +24,7 @@ export function parseGitHubRepoInput(input: string): RepoInfo {
   }
 
   const sshMatch = trimmed.match(
-    /^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?\/?$/,
+    /^git@github\.com:([^/?#]+)\/([^/?#]+?)(?:\.git)?\/?$/,
   );
 
   if (sshMatch) {
@@ -33,7 +33,7 @@ export function parseGitHubRepoInput(input: string): RepoInfo {
 
   // Drop the SSH port: buildRepoInfo constructs the HTTPS clone URL, where an SSH daemon port does not belong.
   const sshUriMatch = trimmed.match(
-    /^ssh:\/\/(?:[^@/:\s]+@)?github\.com(?::\d+)?\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/i,
+    /^ssh:\/\/(?:[^@/:?#\s]+@)?github\.com(?::\d+)?\/([^/?#]+)\/([^/?#]+?)(?:\.git)?\/?$/i,
   );
 
   if (sshUriMatch) {

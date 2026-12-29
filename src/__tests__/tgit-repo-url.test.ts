@@ -66,4 +66,15 @@ describe('parseTGitRepoInput', () => {
       /Unrecognized repo format/,
     );
   });
+
+  it.each([
+    'ssh://git@git.woa.com/group/sub/repo.git?ref=main',
+    'ssh://git@git.woa.com:36000/group/sub/repo#readme',
+    'ssh://git@git.woa.com/team/repo/#readme',
+    'ssh://evil.com?@git.woa.com/team/repo.git',
+    'https://git.woa.com/team/repo/#readme',
+    'git@git.woa.com:team/repo#readme',
+  ])('rejects a query or fragment: %s', (input) => {
+    expect(() => parseTGitRepoInput(input)).toThrow(/Unrecognized repo format/);
+  });
 });

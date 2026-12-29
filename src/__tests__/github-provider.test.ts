@@ -127,6 +127,16 @@ describe('parseGitHubRepoInput', () => {
       /Unrecognized GitHub repo format/,
     );
   });
+
+  it.each([
+    'ssh://git@github.com/org/repo.git?ref=main',
+    'ssh://git@github.com:22/org/repo#readme',
+    'ssh://evil.com?@github.com/org/repo.git',
+    'https://github.com/org/repo?tab=readme',
+    'git@github.com:org/repo#readme',
+  ])('rejects a query or fragment: %s', (input) => {
+    expect(() => parseGitHubRepoInput(input)).toThrow(/Unrecognized GitHub repo format/);
+  });
 });
 
 // ─── provider detection ─────────────────────────────────
