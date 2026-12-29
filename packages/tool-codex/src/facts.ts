@@ -7,7 +7,7 @@ const platformFacts = {
   'codex': {
     store: { in: 'tool-home', home: 'codex', dir: 'sessions' },
     resume: (id) => `codex resume ${id}`,
-    thinking: true, images: true,
+    thinking: true, images: 'inline-user',
     nativeTools: new Set(['bash', 'edit_file', 'read_file', 'write_file']),
     legacyIdWithoutWorkspace: false,
     sqliteRegistrationOnWindows: false,
@@ -17,7 +17,7 @@ const platformFacts = {
   'codex-internal': {
     store: { in: 'tool-home', home: 'codex-internal', dir: 'sessions' },
     resume: (id) => `codex-internal --resume ${id}`,
-    thinking: true, images: true,
+    thinking: true, images: 'inline-user',
     nativeTools: new Set(['bash', 'edit_file', 'read_file', 'write_file']),
     legacyIdWithoutWorkspace: false,
     sqliteRegistrationOnWindows: false,
@@ -27,7 +27,7 @@ const platformFacts = {
   'tcodex': {
     store: { in: 'tool-home', home: 'tcodex', dir: 'sessions' },
     resume: (id) => `tcodex --resume ${id}`,
-    thinking: true, images: true,
+    thinking: true, images: 'inline-user',
     nativeTools: new Set(['bash', 'edit_file', 'read_file', 'write_file']),
     legacyIdWithoutWorkspace: false,
     sqliteRegistrationOnWindows: false,

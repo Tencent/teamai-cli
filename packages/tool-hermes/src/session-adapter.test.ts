@@ -87,6 +87,23 @@ function fixture(): { adapter: HermesAdapter; home: string; cwd: string; id: str
 }
 
 describe('HermesAdapter', () => {
+  it('keeps valid calls on both sides of an incomplete parallel call', async () => {
+    const { adapter, cwd, id } = fixture();
+    Object.assign(mocks.messages[1]!, { tool_calls: JSON.stringify([
+      { id: 'call-1', function: { name: 'read_file', arguments: '{"path":"a.ts"}' } },
+      { id: 'partial', function: { arguments: '{}' } },
+      { call_id: 'call-3', name: 'list', args: { path: 'src' } },
+    ]) });
+
+    const session = await adapter.readSession({ sessionId: id, projectPath: cwd });
+    expect(session.messages[1]!.content).toEqual([
+      { type: 'thinking', text: 'Need the source' },
+      { type: 'tool_call', callId: 'call-1', toolName: 'read_file', arguments: { path: 'a.ts' } },
+      { type: 'tool_call', callId: 'call-3', toolName: 'list', arguments: { path: 'src' } },
+    ]);
+    expect(session.messages[2]!.content).toMatchObject([{ type: 'tool_result', callId: 'call-1' }]);
+  });
+
   it('lists only coding surfaces and reads ordered chat-completions messages', async () => {
     const { adapter, home, cwd, id } = fixture();
     const listed = await adapter.listConversations(cwd);

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamaiConfigSchema, type LocalConfig } from '../types.js';
 import { log } from '@teamai/shared/log';
 import { resetWarnOnce } from '../utils/warn-once.js';
-import { legacyProjectSlug, projectDataHome, projectsRootDir } from '../utils/partition.js';
+import { legacyProjectSlug, projectDataHome, projectsRootDir, writeWorkspaceRoot } from '../utils/partition.js';
 import { LayeredEntries } from '../resources/layered-entries.js';
 import { resolveResourceNamespaces } from '../resource-namespaces.js';
 import { TEAM_MCP_ENTRIES } from '../resources/mcp.js';
@@ -178,6 +178,33 @@ describe('readWorkspaceChildren', () => {
     const read = await readWorkspaceChildren({ ...workspace, projectRoot: worktree, dataHome });
 
     expect(read.children?.roots).toEqual([path.join(meta, 'svc-a'), path.join(worktree, 'svc-a')]);
+  });
+
+  it('keeps the workspace hooks out of a nested checkout of its own repo registered on its own (#15)', async () => {
+    // The workspace is a git repo; a worktree under it has no config of its own and the same anchor.
+    const meta = path.join(base, 'meta');
+    repoChild(meta, { projects: ['platform'] });
+    git(meta, 'commit', '--allow-empty', '-q', '-m', 'init');
+    fs.writeFileSync(path.join(meta, '.gitignore'), 'worktree/\n');
+    git(meta, 'add', '.gitignore');
+    git(meta, 'commit', '-q', '-m', 'ignore worktrees');
+    fs.mkdirSync(path.join(meta, 'worktree'), { recursive: true });
+    const nested = path.join(meta, 'worktree', 'demo');
+    git(meta, 'worktree', 'add', '-q', nested, '-b', 'demo');
+    const worktree = path.join(base, 'meta-feature');
+    git(meta, 'worktree', 'add', '-q', worktree, '-b', 'feature');
+    const dataHome = projectDataHome(fs.realpathSync(meta));
+    await writeWorkspaceRoot(dataHome, nested);
+    // A checkout elsewhere reads into the same partition but is no scope of this workspace.
+    await writeWorkspaceRoot(dataHome, path.join(base, 'elsewhere'));
+    const config: LocalConfig = { ...workspace, projectRoot: meta, dataHome };
+
+    const read = await readWorkspaceChildren(config);
+
+    expect(read.children?.children).toEqual([]);
+    expect(read.children?.roots).toEqual([nested]);
+    // Read from a linked worktree, the nesting is read from the main checkout: neither is a folder of the other.
+    expect((await readWorkspaceChildren({ ...config, projectRoot: worktree })).children).toBeUndefined();
   });
 
   it('reads a child whose partition still has its legacy name, without renaming it', async () => {

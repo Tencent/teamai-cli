@@ -118,17 +118,9 @@ function isCachedWorkflow(value: unknown, name: string): value is CachedWorkflow
 }
 
 async function readCache(config: LocalConfig, name: string): Promise<CachedWorkflow | null> {
-  const raw = await readRegularFile(cachePath(config, name), 'utf8').catch(() => null);
+  const entry = await readCacheEntry(config, name);
 
-  if (raw === null) return null;
-
-  try {
-    const value: unknown = JSON.parse(raw);
-
-    return isCachedWorkflow(value, name) ? value : null;
-  } catch {
-    return null;
-  }
+  return entry.kind === 'cached' ? entry.cached : null;
 }
 
 /**
@@ -153,6 +145,40 @@ async function readConflict(config: LocalConfig, name: string): Promise<Namespac
 }
 
 /**
+ * Why `name`'s cache file cannot serve a start: `missing` when no readable file holds a workflow of that name — a
+ * namespace conflict marker included, which `readConflict` reads its own way — `unreadable` when a file holds one
+ * and cannot be parsed, such as a write another process cut short. `readCache` keeps its null for both, so nothing
+ * that lists or re-checks the cache changes; only the resolution of a start needs to know a team version exists
+ * unreadable, to refuse the name rather than stand teamai's default in for it.
+ */
+type CacheEntry = { kind: 'missing' } | { kind: 'cached'; cached: CachedWorkflow } | { kind: 'unreadable' };
+
+async function readCacheEntry(config: LocalConfig, name: string): Promise<CacheEntry> {
+  const file = cachePath(config, name);
+  let raw: string;
+
+  try {
+    raw = await readRegularFile(file, 'utf8');
+  } catch {
+    return (await pathExists(file)) ? { kind: 'unreadable' } : { kind: 'missing' };
+  }
+
+  let value: unknown;
+
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+
+  if (isCachedWorkflow(value, name)) return { kind: 'cached', cached: value };
+
+  if (NamespaceConflictSchema.safeParse(value).success) return { kind: 'missing' };
+
+  return { kind: 'unreadable' };
+}
+
+/**
  * Why `name` has no runnable version when the last sync found it in two namespaces the member receives, or twice in one
  * place, for a refusal with code `workflow_namespace_conflict`.
  */
@@ -168,13 +194,22 @@ export async function namespaceConflictOf(config: LocalConfig, name: string): Pr
 
 /**
  * The last validated team definition for `name`, by name then by alias, else teamai's default of that name; null when
- * neither runs, and when two namespaces the member receives both define it.
+ * neither runs, when two namespaces the member receives both define it, and when a cache file holds a team version
+ * unreadable, which a default never stands in for.
  */
 export async function loadCachedWorkflow(config: LocalConfig, name: string): Promise<ResolvedWorkflow | null> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return null;
-  const direct = await readCache(config, name);
+  const direct = await readCacheEntry(config, name);
 
-  if (direct) return { ...direct, source: 'team' };
+  if (direct.kind === 'cached') return { ...direct.cached, source: 'team' };
+
+  if (direct.kind === 'unreadable') {
+    log.warn(`[workflows] The cached ${name} at ${cachePath(config, name)} cannot be read, so ${name} has no runnable version; `
+      + `teamai's default of that name does not stand in for it. Run teamai pull to rebuild the cache.`);
+
+    return null;
+  }
+
   const team = await listTeamWorkflows(config);
   const aliases = team.filter((entry) => entry.definition.alias === name);
 
@@ -192,12 +227,18 @@ export async function startingAlias(config: LocalConfig, { name, alias }: { name
 /**
  * Where a start of workflow `name` from `config`'s directory runs, and what it runs: a team version in `config`'s scope,
  * else, from a project, one in the user scope, whose generated skills show in every directory, else teamai's default in
- * `config`'s scope. `workflow` is null when none of them runs.
+ * `config`'s scope. `workflow` is null when none of them runs, and when a cache file of `config`'s own scope holds the
+ * name unreadable, which the user scope's version of the name never stands in for.
  */
 export async function resolveStart(config: LocalConfig, name: string): Promise<{ config: LocalConfig; workflow: ResolvedWorkflow | null }> {
   const here = await loadCachedWorkflow(config, name);
 
   if (here?.source === 'team' || config.scope !== 'project') return { config, workflow: here };
+
+  // The user scope's version of a name stands in for one a project lacks, never for one of its own the project cannot
+  // read; `loadCachedWorkflow` warned about that file already, so the refusal stays in the project's scope.
+  if (here === null && (await readCacheEntry(config, name)).kind === 'unreadable') return { config, workflow: null };
+
   const user = await loadLocalConfigForScope('user', undefined, { dryRun: true });
   const there = user ? await loadCachedWorkflow(user, name) : null;
 
@@ -213,12 +254,12 @@ export async function resolveStart(config: LocalConfig, name: string): Promise<{
 
 /**
  * Every runnable workflow in stable name order, without resolving aliases recursively: the cached team files, and each
- * default no team file or alias takes the name of.
+ * default no team file or alias takes the name of, and no unreadable cache file holds the name of.
  */
 export async function listCachedWorkflows(config: LocalConfig): Promise<ResolvedWorkflow[]> {
   const team = await listTeamWorkflows(config);
   const shipped = [...(await shippedWorkflows()).values()];
-  const taken = new Set(team.flatMap(({ definition }) => [definition.name, ...(definition.alias ? [definition.alias] : [])]));
+  const taken = new Set([...team.flatMap(({ definition }) => [definition.name, ...(definition.alias ? [definition.alias] : [])]), ...await unreadableCachedNames(config)]);
   const conflicted = new Set((await Promise.all(shipped.map(async ({ definition }) => (await readConflict(config, definition.name) === undefined ? [] : [definition.name])))).flat());
 
   return [
@@ -256,6 +297,21 @@ async function listTeamWorkflows(config: LocalConfig): Promise<CachedWorkflow[]>
   const entries = await Promise.all(files.filter((file) => file.endsWith('.json')).sort().map((file) => readCache(config, file.slice(0, -5))));
 
   return entries.filter((entry): entry is CachedWorkflow => entry !== null);
+}
+
+/** The names whose cache file exists but cannot be read, whose default therefore does not list in their place. */
+async function unreadableCachedNames(config: LocalConfig): Promise<Set<string>> {
+  let files: string[];
+
+  try { files = await fs.readdir(cacheDir(config)); } catch { return new Set(); }
+
+  const names = await Promise.all(files.filter((file) => file.endsWith('.json')).map(async (file) => {
+    const stem = file.slice(0, -'.json'.length);
+
+    return (await readCacheEntry(config, stem)).kind === 'unreadable' ? stem : null;
+  }));
+
+  return new Set(names.filter((name): name is string => name !== null));
 }
 
 /** Removes every cached workflow this sync did not settle to a version, missing files included. */

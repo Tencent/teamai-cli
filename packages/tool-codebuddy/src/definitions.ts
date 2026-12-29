@@ -52,7 +52,7 @@ export const tools = {
       },
     },
     // CodeBuddy Code 2.179.1 (`-p`) runs the hooks of the project's settings.json and settings.local.json, merged.
-    hooks: { user: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'home', path: '.codebuddy/settings.json', evidence: 'source' }] }, self: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'project', path: '.codebuddy/settings.json', when: 'cwdOnly', evidence: 'source' }, { base: 'project', path: '.codebuddy/settings.local.json', when: 'cwdOnly', evidence: 'verified' }] }, subagentStop: true, stopReply: false, shell: 'bundled', teamHooks: 'home', needsBundle: false },
+    hooks: { user: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'home', path: '.codebuddy/settings.json', evidence: 'source' }] }, self: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'project', path: '.codebuddy/settings.json', when: 'cwdOnly', evidence: 'source' }, { base: 'project', path: '.codebuddy/settings.local.json', when: 'cwdOnly', evidence: 'verified' }] }, subagentStop: true, stopReply: false, sendsOwnCwd: true, shell: 'bundled', teamHooks: 'home', needsBundle: false },
     sessions: ['codebuddy'],
     launch: 'codebuddy',
     autoCompact: 'buddy',
@@ -183,6 +183,7 @@ export const tools = {
         localScope: { file: { in: 'codebuddy-config-dir', path: '.codebuddy.json' }, key: 'realpath' },
         reads: [{ base: 'project', firstOf: ['.mcp.json', 'mcp.json'], when: 'cwdOnly', evidence: 'source' }],
       },
+      retired: { project: ['.workbuddypro/mcp.json'] },
     },
     // `settings.json` took teamai's hook entries on the live install (verified).
     // SubagentStop stays at WorkBuddy's conservative `false` until Pro's engine

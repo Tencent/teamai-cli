@@ -87,10 +87,11 @@ export interface ParsedZCode {
 
 function imageBlock(block: z.infer<typeof StoredBlock>): ContentBlock | undefined {
   if (block.type !== 'image' || !block.dataUrl) return undefined;
-  const data = /^data:[^;,]+;base64,(.*)$/s.exec(block.dataUrl)?.[1];
+  const inline = /^data:([^;,]+);base64,(.*)$/s.exec(block.dataUrl);
+  const imageType = inline?.[1]?.startsWith('image/') ? inline[1] : undefined;
   const labelSource = block.source?.placeholder ?? block.source?.path;
 
-  return { type: 'image', mimeType: block.mediaType ?? 'image/png', data,
+  return { type: 'image', mimeType: block.mediaType ?? imageType ?? 'image/png', data: inline?.[2],
     filePath: block.source?.path, label: labelSource?.split(/[\\/]/).at(-1) };
 }
 

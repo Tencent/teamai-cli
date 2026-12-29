@@ -19,12 +19,15 @@ npm install
 npm run build          # Build with tsup → dist/
 npx tsc --noEmit       # Type check
 npm run lint           # oxlint; CI fails on any warning
-npx vitest run         # Run unit tests
+npm test              # Run the full unit suite on Linux or macOS
+npm run test:windows  # Run the Windows CI unit-test subset on Windows
 npx vitest run --coverage
 npm run test:e2e       # Build and run E2E tests; remote cases require credentials
 ```
 
 `npm run lint` needs Node ^20.19 or >=22.12 (oxlint's requirement); the CLI itself still supports Node 20.
+
+On Windows, use Node.js 22 to match the Windows CI job (22.12 or newer when running lint), and install Git for Windows for tests that need Git Bash. Start with `npm run test:windows`. It uses `vitest.windows.config.ts`, the same configuration as the Windows CI unit step, and does not replace the full unit suite on Linux or macOS. Windows E2E cases run separately; use `npm run test:e2e -- <test-file>` for the case you need, and see the [Windows CI job](workflows/ci.yml) for its selection.
 
 ### Running your local build
 
@@ -82,6 +85,7 @@ packages/            # private npm workspace packages, bundled into teamai-cli b
   <name>/
     package.json     # "name": "@teamai/<name>", "private": true, "exports": { ".": "./src/index.ts" }
     src/             # source, with each test beside its file (index.ts, index.test.ts)
+  provider-*/        # one source-control provider each, over @teamai/provider-core (see docs/dev/adding-a-provider.md)
 ```
 
 `src/` imports a package by its name (`import { ... } from '@teamai/<name>'`), never by a relative path, and never imports a `runtime-*` package except `@teamai/runtime-protocol`, which holds the protocol both sides speak, and `@teamai/runtime-tools`, which runs in teamai's process (its tests may also import `@teamai/runtime-testing`); a package never imports `src/`. `teamai/package-boundaries` checks this. A package is not listed in the root `dependencies`: npm links it through `workspaces`, and tsup bundles it.
@@ -96,7 +100,7 @@ Before you change `src/workflow/`, read [docs/dev/workflow-engine.md](../docs/de
 
 1. Update from `upstream/main`, then create a feature branch. Prefer a git worktree for code changes when practical.
 2. Write tests for your change (we target 80%+ coverage).
-3. Run the test files that cover what you changed (`npx vitest run <test files>`), `npx tsc --noEmit` and `npm run lint` — all must pass. CI runs the full unit suite on every push to a PR. Run the full suite yourself (`npx vitest run`) when the change touches shared test setup (`src/__tests__/helpers/`), a `vitest*.config.ts`, `package.json` or `package-lock.json`.
+3. Run the test files that cover what you changed, `npx tsc --noEmit` and `npm run lint` — all must pass. Use the platform-specific test entry points above. CI runs the full unit suite on every push to a PR. Run the full suite on Linux or macOS (`npm test`) when the change touches shared test setup (`src/__tests__/helpers/`), a `vitest*.config.ts`, `package.json` or `package-lock.json`; if you only have Windows, report the subset you ran and leave the full suite to CI.
 4. Use conventional commits where possible: `feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`.
 5. Push the branch to your fork and open a PR against `Tencent/teamai-cli:main`. Describe the problem, the fix, and anything reviewers should pay attention to.
 

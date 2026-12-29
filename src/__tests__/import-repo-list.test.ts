@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs-extra';
+import { shellQuoteValue } from '../utils/shell-profile.js';
 import { stringify as yamlStringify } from 'yaml';
 
 // ─── Mocks ──────────────────────────────────────────────
@@ -129,7 +130,8 @@ describe('importFromRepoList', () => {
     });
 
     it('exits 1 and names the retry command for each repo whose deep enrich did not finish', async () => {
-        const wikiRoot = path.join(tmpDir, 'wiki', 'teamwiki');
+        const destination = path.join(tmpDir, 'my wiki');
+        const wikiRoot = path.join(destination, 'teamwiki');
         const finishItem = async (url: string, slug: string, deep: string) => ImportFromRepo.finishItem({
             item: JSON.stringify(repoItem(url)), settings: settings(), wikiRoot, mode: 'list', slug, head: '', deep, deepFailure: '',
         });
@@ -140,7 +142,7 @@ describe('importFromRepoList', () => {
         });
 
         expect(output).toContain(
-            `Deep enrich incomplete: github__org__repo-2. Run \`teamai codebase --deep-enrich --project github__org__repo-2 --output ${path.join(tmpDir, 'wiki')}\` to retry.`,
+            `Deep enrich incomplete: github__org__repo-2. Run \`teamai codebase --deep-enrich --project github__org__repo-2 --output ${shellQuoteValue(destination)}\` to retry.`,
         );
         expect(output).not.toContain('Deep enrich incomplete: github__org__repo-1');
 
