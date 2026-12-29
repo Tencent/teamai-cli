@@ -249,10 +249,11 @@ function messageOf(entry: PiRecord): Message | undefined {
   return undefined;
 }
 
-function titleOf(parsed: ParsedFile, entries: PiRecord[], messages: Message[]): string {
+function titleOf(platform: 'pi' | 'omp', parsed: ParsedFile, branch: PiRecord[], messages: Message[]): string {
   let title = parsed.title;
 
-  for (const entry of entries) {
+  // Pi's SessionManager.getSessionName reads the latest session_info across the whole file, including clears.
+  for (const entry of platform === 'pi' ? parsed.entries : branch) {
     if (entry.type === 'title_change' && entry.title !== undefined) title = entry.title;
     else if (entry.type === 'session_info' && entry.name !== undefined) title = entry.title ?? entry.name;
   }
@@ -355,7 +356,7 @@ export class PiAdapter extends AgentAdapter {
       const updatedAt = branch.toReversed().map((entry) => entry.timestamp).find(Boolean) ?? stat.mtime.toISOString();
 
       return {
-        sessionId: parsed.header.id!, title: titleOf(parsed, branch, messages), cwd: parsed.header.cwd ?? '',
+        sessionId: parsed.header.id!, title: titleOf(this.id, parsed, branch, messages), cwd: parsed.header.cwd ?? '',
         platform: this.id, createdAt, updatedAt, messageCount: messages.length,
         filePath: parsed.filePath, sizeBytes: stat.size,
       };
@@ -388,7 +389,7 @@ export class PiAdapter extends AgentAdapter {
     const model = modelOf(branch);
 
     const session: Session = {
-      sessionId: parsed.header.id!, title: titleOf(parsed, branch, messages), cwd: parsed.header.cwd ?? '',
+      sessionId: parsed.header.id!, title: titleOf(this.id, parsed, branch, messages), cwd: parsed.header.cwd ?? '',
       platform: this.id, createdAt, updatedAt, messages,
     };
 

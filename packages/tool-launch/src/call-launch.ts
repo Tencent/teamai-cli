@@ -32,10 +32,13 @@ export type HeadlessStarter = (launch: { stdin: string; onOutput: (text: string,
  * for `idleTimeoutMs`, or when `signal` aborts. A limit longer than a timer can wait (about 24.8 days) is none.
  */
 export async function runHeadless({ start, stdin, timeoutMs, idleTimeoutMs, signal }: { start: HeadlessStarter; stdin: string; timeoutMs: number; idleTimeoutMs?: number | undefined; signal?: AbortSignal | undefined }): Promise<HeadlessRun> {
+  if (signal?.aborted) return { stdout: '', stderr: 'The call was cancelled before the tool started.', code: 1 };
+
   const stdout: string[] = [];
   const stderr: string[] = [];
   let stopped: HeadlessRun['stopped'];
   let idleTimer: NodeJS.Timeout | undefined;
+  let stopping: Promise<void> | undefined;
   let stop = async (): Promise<void> => {};
 
   // Each chunk the tool prints restarts the idle limit, so a tool that streams lives and a silent one is stopped.
@@ -49,7 +52,15 @@ export async function runHeadless({ start, stdin, timeoutMs, idleTimeoutMs, sign
   const started = start({ stdin, onOutput: (text, stream) => { (stream === 'stdout' ? stdout : stderr).push(text); active(); } });
 
   if ('notStarted' in started) return { stdout: '', stderr: started.notStarted, code: 1 };
-  stop = () => started.stop();
+
+  stop = () => {
+    stopping ??= started.stop();
+    // The timer cannot await cleanup. Its rejection is observed again in finally.
+    void stopping.catch(() => {});
+
+    return stopping;
+  };
+
   const timer = timeoutMs > MAX_TIMER_MS ? undefined : setTimeout(() => { stopped ??= 'timeout'; void stop(); }, timeoutMs);
 
   active();
@@ -70,6 +81,7 @@ export async function runHeadless({ start, stdin, timeoutMs, idleTimeoutMs, sign
     clearTimeout(timer);
     clearTimeout(idleTimer);
     signal?.removeEventListener('abort', onAbort);
+    await stopping;
   }
 }
 
