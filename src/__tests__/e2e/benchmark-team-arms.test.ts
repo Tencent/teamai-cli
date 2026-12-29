@@ -4,9 +4,9 @@
  * knowledge its trials' clones get.
  */
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { scorerSourceHash } from '../../scorers/cache.js';
 import { benchmarkFixture, envelope, PRODUCT_URL, said, type BenchmarkFixture } from '../helpers/benchmark-fixture.js';
 
 const TEAM_SKILLS = new Set(['fixer', 'helper', 'newer']);
@@ -126,7 +126,7 @@ describe('benchmark arm team', () => {
     const runId = await endedRun(fixture);
 
     const record = z.object({ scorers: z.array(z.object({ name: z.string(), rubric: z.object({ sourceHash: z.string() }) })) }).passthrough().parse(fixture.benchmarkRecord(runId));
-    const pulledRubric = createHash('sha256').update(quality('Judge how tidy the change is.')).digest('hex');
+    const pulledRubric = scorerSourceHash(quality('Judge how tidy the change is.'));
     expect(record.scorers).toEqual([{ name: 'quality', rubric: { sourceHash: pulledRubric } }, { name: 'teamai:correctness:fix', rubric: { sourceHash: expect.any(String) } }]);
     const { steps } = z.object({
       steps: z.array(z.object({ id: z.string(), agent: z.object({ tool: z.object({ name: z.string() }), model: z.object({ requested: z.string() }).partial().optional(), team: z.object({ revision: z.string() }).passthrough().optional() }).passthrough().optional() }).passthrough()),
