@@ -306,6 +306,12 @@ export type HooksChannels = {
    * lowercase `--tool` literal, not its `normalizeAgentType`.
    */
   readonly stopReply: boolean;
+  /**
+   * Whether the hook payload's `cwd` names the host's own directory instead of
+   * the workspace the session works in. Such a host resolves its scope from
+   * the workspace the session recorded (#1516, #2542).
+   */
+  readonly sendsOwnCwd?: true;
   /** The shell hook commands run through: the tool's own bundled one (`src/bundled-runtime.ts`), or the system's `/bin/sh`. */
   readonly shell: 'bundled' | 'system';
   /**

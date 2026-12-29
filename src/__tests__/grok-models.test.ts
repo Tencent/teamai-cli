@@ -22,6 +22,17 @@ describe('grok model delivery', () => {
     expect(grokBackend('openai')).toBe('chat_completions');
   });
 
+  it('honors the explicit catalog protocol ahead of provider heuristics and model ids', () => {
+    expect(grokBackend('自定义模型', { model_id: 'custom/claude', model_type: 'anthropic-messages' })).toBe('messages');
+    expect(grokBackend('openai', { model_id: 'gpt-4o', model_type: 'openai-responses' })).toBe('responses');
+    expect(grokBackend('自定义模型', { model_id: 'custom/gpt-6.1-sol', model_type: 'openai-completions' })).toBe('chat_completions');
+    expect(grokBackend('openai-responses', { model_id: 'o3-mini', model_type: 'openai-completions' })).toBe('chat_completions');
+    expect(grokBackend('openai', { model_id: 'gpt-5', model_type: 'openai-completions' })).toBe('chat_completions');
+    expect(grokBackend('openai', { model_id: 'gpt-4o', model_type: 'openai-completions' })).toBe('chat_completions');
+    expect(grokBackend('openai', { model_id: 'custom/gpt-6.1-sol' })).toBe('chat_completions');
+    expect(grokBackend('openai', { model_id: 'o3-mini' })).toBe('chat_completions');
+  });
+
   it('writes a model table into config.toml and reads the same fields back', () => {
     const written = setGrokDefault(spliceGrokModel('# kept\n[session]\nauto_compact = true\n', 'team/default', team), 'team/default');
 

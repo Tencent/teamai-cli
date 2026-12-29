@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
@@ -642,7 +643,7 @@ describe('local-agent: apply_model_config', () => {
     });
 
     const { reportAndSyncLocalAgent } = await import('../local-agent.js');
-    // Run outside the workspace: a session inside an unenrolled one does not sync at all.
+    // The session is outside that directory. apply_model_config still runs, and the writer rejects a path that is not a registered binding.
     await reportAndSyncLocalAgent({ tool: 'workbuddy', status: 'running' });
 
     expect(acks[0]).toMatchObject({
@@ -1082,17 +1083,71 @@ describe('local-agent: native candidate delivery', () => {
     ]));
   });
 
-  it.each(['codex-internal', 'tcodex'])('does not apply Codex delivery to unsupported variant %s', async (tool) => {
+  it.each(['codex-internal', 'tcodex'])('applies Codex delivery for variant %s into its own Codex home', async (tool) => {
     const acks = stubSync({ id: 78, type: 'apply_model_config', cmd: JSON.stringify(deliveredModel) });
 
     await localAgent.reportAndSyncLocalAgent({ tool, status: 'running' });
 
-    expect(acks).toContainEqual(expect.objectContaining({
-      id: 78,
-      status: 'failed',
-      error: expect.stringContaining(`unsupported agent "${tool}"`),
-    }));
+    expect(acks).toContainEqual(expect.objectContaining({ id: 78, status: 'success' }));
+    const variantRoot = tool === 'tcodex' ? '.tcodex' : '.codex-internal';
+    expect(await fse.readFile(path.join(home, variantRoot, 'config.toml'), 'utf8')).toContain('[model_providers.teamai]');
     expect(await fse.pathExists(path.join(home, '.codex', 'config.toml'))).toBe(false);
+  });
+
+  it('keeps ordinary Codex and variant model delivery isolated', async () => {
+    const codexModel = { ...deliveredModel, model_id: 'tokenhub/codex-only', name: 'Codex Only' };
+    const variantModel = { ...deliveredModel, model_id: 'tokenhub/tcodex-only', name: 'TCodex Only' };
+
+    stubSync({ id: 76, type: 'apply_model_config', cmd: JSON.stringify({ models: [codexModel] }) });
+    await localAgent.reportAndSyncLocalAgent({ tool: 'codex', status: 'running' });
+    stubSync({ id: 77, type: 'apply_model_config', cmd: JSON.stringify({ models: [variantModel] }) });
+    await localAgent.reportAndSyncLocalAgent({ tool: 'tcodex', status: 'running' });
+
+    const codexConfig = await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8');
+    const variantConfig = await fse.readFile(path.join(home, '.tcodex', 'config.toml'), 'utf8');
+    expect(codexConfig).toContain('tokenhub/codex-only');
+    expect(codexConfig).not.toContain('tokenhub/tcodex-only');
+    expect(variantConfig).toContain('tokenhub/tcodex-only');
+    expect(variantConfig).not.toContain('tokenhub/codex-only');
+
+    const config = await localAgent.loadLocalAgentConfig();
+    if (!config) throw new Error('missing HTTP source');
+    const codexPayload = await localAgent.buildReportPayload(config, { tool: 'codex' });
+    const tcodexPayload = await localAgent.buildReportPayload(config, { tool: 'tcodex' });
+    expect(codexPayload.user_level?.models).toEqual([expect.objectContaining({ model_id: 'tokenhub/codex-only' })]);
+    expect(tcodexPayload.user_level?.models).toEqual([expect.objectContaining({ model_id: 'tokenhub/tcodex-only' })]);
+  });
+
+  it.each(['codex-internal', 'tcodex'] as const)('still delivers models to variant %s when ordinary Codex uses an explicit profile', async (tool) => {
+    const { ModelProfileSchema, resolveProfile } = await import('../models/profile.js');
+    const { switchModelProfile } = await import('../models/switch.js');
+    await fse.ensureDir(path.join(home, '.codex'));
+    const profile = resolveProfile({ source: 'local', profile: ModelProfileSchema.parse({
+      id: 'personal', name: 'Personal', base_url: 'https://personal.example.test', api_key: '${API_KEY}',
+      model_groups: [{ protocols: ['openai-responses'], models: ['personal-codex-model'] }],
+    }) }, { 'local:personal': { API_KEY: { value: 'personal-token' } } });
+    expect((await switchModelProfile(profile, ['codex']))[0].status).toBe('switched');
+
+    const codexConfigBefore = await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8');
+    const codexAcks = stubSync({ id: 74, type: 'apply_model_config', cmd: JSON.stringify({ ...deliveredModel, model_id: 'tokenhub/blocked-for-codex' }) });
+    await localAgent.reportAndSyncLocalAgent({ tool: 'codex', status: 'running' });
+    expect(codexAcks).toContainEqual(expect.objectContaining({ id: 74, status: 'success' }));
+    expect(await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8')).toBe(codexConfigBefore);
+
+    const variantModel = { ...deliveredModel, model_id: `tokenhub/${tool}-model`, name: `${tool} Model` };
+    const variantAcks = stubSync({ id: 75, type: 'apply_model_config', cmd: JSON.stringify({ models: [variantModel] }) });
+    await localAgent.reportAndSyncLocalAgent({ tool, status: 'running' });
+    expect(variantAcks).toContainEqual(expect.objectContaining({ id: 75, status: 'success' }));
+
+    const variantRoot = tool === 'tcodex' ? '.tcodex' : '.codex-internal';
+    const variantConfig = await fse.readFile(path.join(home, variantRoot, 'config.toml'), 'utf8');
+    expect(variantConfig).toContain(`tokenhub/${tool}-model`);
+    expect(await fse.readFile(path.join(home, '.codex', 'config.toml'), 'utf8')).toBe(codexConfigBefore);
+
+    const config = await localAgent.loadLocalAgentConfig();
+    if (!config) throw new Error('missing HTTP source');
+    const payload = await localAgent.buildReportPayload(config, { tool });
+    expect(payload.user_level?.models).toEqual([expect.objectContaining({ model_id: `tokenhub/${tool}-model` })]);
   });
 
   it.each(['openclaw', 'hermes'] as const)('accumulates and reports %s candidates without changing the current model', async (tool) => {
@@ -1999,6 +2054,65 @@ describe('Grok delivered models', () => {
 
     expect(read().defaultModel).toBe('member');
     expect([...read().models.keys()]).toEqual(['c']);
+  });
+
+  it('keeps chat_completions for GPT-5+ and o-series models on a Chat-Completions-only gateway when catalog delivers openai-completions', async () => {
+    const paths: string[] = [];
+    const server = http.createServer((req, res) => {
+      paths.push(req.url ?? '');
+
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'chatcmpl-1', choices: [] }));
+        return;
+      }
+
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 'responses endpoint unsupported' }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('unexpected server address');
+      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+
+      await grok([
+        model('custom/gpt-6.1-sol', { provider: '自定义模型', base_url: baseUrl, model_type: 'openai-completions' }),
+        model('custom/o3-mini', { provider: '自定义模型', base_url: baseUrl, model_type: 'openai-completions' }),
+      ], true);
+
+      const delivered = read();
+      expect(delivered.models.get('custom/gpt-6.1-sol')).toMatchObject({ api_backend: 'chat_completions', base_url: baseUrl });
+      expect(delivered.models.get('custom/o3-mini')).toMatchObject({ api_backend: 'chat_completions', base_url: baseUrl });
+
+      const postGateway = (url: string): Promise<number> => new Promise((resolve, reject) => {
+        const req = http.request(url, { method: 'POST' }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+        req.end();
+      });
+
+      for (const id of ['custom/gpt-6.1-sol', 'custom/o3-mini']) {
+        const entry = delivered.models.get(id);
+        const route = entry?.api_backend === 'responses' ? '/responses' : '/chat/completions';
+        expect(await postGateway(`${String(entry?.base_url)}${route}`)).toBe(200);
+      }
+
+      expect(await postGateway(`${baseUrl}/responses`)).toBe(404);
+      expect(paths).toEqual(['/v1/chat/completions', '/v1/chat/completions', '/v1/responses']);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('writes responses when the catalog explicitly declares openai-responses', async () => {
+    await grok([model('custom/gpt-6.1-sol', { provider: '自定义模型', model_type: 'openai-responses' })], true);
+
+    expect(read().models.get('custom/gpt-6.1-sol')).toMatchObject({ api_backend: 'responses' });
   });
 
   it.skipIf(process.platform === 'win32')('keeps a workspace config out of git before a key goes in', async () => {

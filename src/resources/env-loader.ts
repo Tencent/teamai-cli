@@ -289,8 +289,8 @@ export class EnvScopesUnreadableError extends Error {
  * `injectShellProfile`. Opted out when either cannot be read, so its env.sh
  * stays out of shells until it is pulled. Null when there is no user scope.
  */
-async function userScopeLine(): Promise<string | null> {
-  if (!await hasUserScopeInstall()) return null;
+async function missingUserScopeLine(lines: readonly string[]): Promise<string | null> {
+  if (lines.some((line) => line.startsWith(USER_LINE)) || !await hasUserScopeInstall()) return null;
   const user = await loadLocalConfig({ dryRun: true, suppressMigrationNotice: true });
   const team = user ? await loadTeamConfig(user.repo.localPath, user) : null;
 
@@ -357,15 +357,16 @@ export async function isLastEnvScope(localConfig: LocalConfig): Promise<boolean>
   return localConfig.scope === 'user' || Boolean(others.some((line) => line.startsWith(USER_LINE))) || !hasUserConfig;
 }
 
-/** Whether any registered scope still asks shells to load an env file. */
+/** Whether another scope will use the loader after this pull fills any missing user line. */
 export async function hasEnvLoadingScope(except?: LocalConfig): Promise<boolean> {
   const registry = await readEnvScopes();
 
   if (registry.kind === 'unreadable') return true;
   const found = except ? await scopeEntry(except) : null;
   const excluded = found === 'repository-unreadable' ? null : found;
+  const userLine = except?.scope === 'project' ? await missingUserScopeLine(registry.lines) : null;
 
-  return registry.lines.some((line) => {
+  return (userLine ? [userLine, ...registry.lines] : registry.lines).some((line) => {
     if (!validScopeLine(line) || (excluded && line.startsWith(excluded.id))) return false;
     const envSh = line.split('\t')[2];
 
@@ -500,7 +501,7 @@ async function updateEnvScopes(
 
     if (registry.kind === 'unreadable') return registry;
     const before = registry.lines.filter((line) => line !== '' && !line.startsWith(STAMP));
-    const userLine = fillUserLine && !before.some((line) => line.startsWith(USER_LINE)) ? await userScopeLine() : null;
+    const userLine = fillUserLine ? await missingUserScopeLine(before) : null;
     const after = change(userLine ? [userLine, ...before] : before);
 
     if (changed || after.join('\n') !== before.join('\n')) {

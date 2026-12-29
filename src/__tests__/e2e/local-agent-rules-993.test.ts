@@ -305,7 +305,7 @@ describe('local-agent rules (#993)', () => {
         const nextEndpoint = `${endpoint}/replacement`;
         const nextToken = 'sk-a2a-fixture-replacement';
         const replace = change === 'primary' ? init(nextEndpoint, nextToken)
-          : ['source', 'add-http', nextEndpoint, '--agent', 'hermes', '--token', nextToken];
+          : ['source', 'add-http', nextEndpoint, '--agent', 'hermes', '--token', nextToken, '--force'];
         const originalConfig = fs.readFileSync(configPath, 'utf8');
         const mainConfigPath = path.join(home, '.teamai', 'config.yaml');
         const apiKeyPath = path.join(home, '.teamai', 'apikey');

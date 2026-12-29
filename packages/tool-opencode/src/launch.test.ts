@@ -24,6 +24,15 @@ function scratch(): string {
   return root;
 }
 
+it('rejects a partial answer when OpenCode 1.x reports a provider error after the text', () => {
+  const stdout = [
+    JSON.stringify({ type: 'text', part: { text: 'Let me read the file.' } }),
+    JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'Model unavailable' } } }),
+  ].join('\n');
+
+  expect(call.read({ stdout, lastMessage: undefined })).toEqual({ ok: false, message: 'Model unavailable' });
+});
+
 describe('fake opencode', () => {
   it('answers in the recorded events, which the OpenCode call profile reads as the answer it was given', async () => {
     const root = scratch();
