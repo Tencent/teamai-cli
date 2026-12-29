@@ -31,7 +31,8 @@ Summarize what this AI coding session taught you and push it to the team knowled
   `nested_workflow`), tell the person why and follow How It Works to the end.
 - **Anything else in When to Use**: follow How It Works to the end.
 
-**Write the document in Simplified Chinese**, as earlier releases required. Commands, flags,
+**Write the document in {SHARE_LANGUAGE}**. For a raw copy of this file, use the
+language in the team configuration (Simplified Chinese by default). Commands, flags,
 URLs, paths and code identifiers stay as they are.
 
 ## When to Use

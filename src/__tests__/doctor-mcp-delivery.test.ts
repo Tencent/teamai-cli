@@ -844,7 +844,6 @@ describe('doctor — MCP servers delivered on disk', () => {
       teamConfig.toolPaths = { ...teamConfig.toolPaths, codebuddy: { skills: '.codebuddy/skills', mcp: '.codebuddy/mcp.json', mcpProject: '.mcp.json' } };
       // teamai owns nothing there. With no managed-mcp.json at all, any server would hold it.
       await fse.outputJson(managedMcpManifestPath(getDataHome(localConfig), projectRoot), { [managedMcpManifestKey('claude', true)]: [] });
-
       expect(await excludeCheck()).toBeUndefined();
     });
 

@@ -9,6 +9,21 @@ import type { RepoInfo } from '../types.js';
 export const GITCODE_HOST = 'gitcode.com';
 
 /**
+ * The host an explicit URL form names (https, ssh:// or scp-style), or null for
+ * the bare path form. Mirrors codeup's host check so a URL that names another
+ * host's repo is refused rather than silently retargeted.
+ */
+function urlHost(input: string): string | null {
+  const url = /^(?:ssh|https?):\/\/(?:[^@/\s]+@)?([^:/\s]+)/i.exec(input);
+
+  if (url) return url[1].toLowerCase();
+
+  const scp = /^[^@\s]+@([^:\s]+):/i.exec(input);
+
+  return scp ? scp[1].toLowerCase() : null;
+}
+
+/**
  * Parse user input into a standardized RepoInfo structure for GitCode.
  *
  * Supports:
@@ -25,20 +40,35 @@ export const GITCODE_HOST = 'gitcode.com';
  * Accepted forms: `owner/repo`, `https://gitcode.com/owner/repo(.git)`,
  * scp-style `git@gitcode.com:owner/repo(.git)`, and `ssh://` URLs including the
  * port-qualified form GitCode's UI hands out (`ssh://git@gitcode.com:2222/owner/repo.git`).
+ * A URL naming another host is refused, never reinterpreted on gitcode.com.
  */
 export function parseGitCodeRepoInput(input: string): RepoInfo {
   const trimmed = input.trim();
+
+  // A URL that names another host's repo must not be read as a GitCode path:
+  // `init --provider gitcode <foreign URL>` would silently retarget it to
+  // gitcode.com, and a same-named repo there is a different real repo. GitHub
+  // and TGit refuse such URLs through their anchored patterns, and Codeup
+  // refuses them explicitly; only the bare `owner/repo` form, which names no
+  // host, falls through.
+  const host = urlHost(trimmed);
+
+  if (host !== null && host !== GITCODE_HOST) {
+    throw new Error(
+      `Refusing to parse a repo URL on "${host}" as GitCode: only ${GITCODE_HOST} is supported.`,
+    );
+  }
 
   // Strip a leading scheme+host prefix, then split into path segments. The first
   // two segments are owner/repo; the rest are web-route noise.
   //   - `ssh://[user@]host[:port]/…`  → drop through the first slash after host
   //     (handled before the scp rule; the `[:port]` never contains a `/`)
   //   - `https?://host/…`             → drop scheme+host
-  //   - scp-style `git@host:…`        → drop `git@host:`
+  //   - scp-style `user@host:…`       → drop `user@host:`
   const withoutPrefix = trimmed
     .replace(/^ssh:\/\/[^/]+\//i, '')
     .replace(/^https?:\/\/[^/]+\//i, '')
-    .replace(/^git@[^:]+:/i, '')
+    .replace(/^[^@\s]+@[^:\s]+:/i, '')
     .replace(/^\/+/, '');
 
   const segs = withoutPrefix.split('/').filter(Boolean);

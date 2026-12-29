@@ -9,7 +9,7 @@ import type { Dirent } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 import { z } from 'zod';
 
 import type { GraphIndex } from './wiki-engine/core/graph-index.schema.js';
@@ -565,7 +565,7 @@ async function loadPagesRecursive(
         let sources: string[] | undefined;
 
         try {
-          const data = PageFrontmatterSchema.parse(matter(content).data);
+          const data = PageFrontmatterSchema.parse(parseMatter(content).data);
           title = data.title?.trim() || entry.name.replace('.md', '');
           const raw = data.source;
 

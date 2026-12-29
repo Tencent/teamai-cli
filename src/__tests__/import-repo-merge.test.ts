@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs-extra';
+import { shellQuoteValue } from '../utils/shell-profile.js';
 
 // ─── Mocks ──────────────────────────────────────────────
 
@@ -122,7 +123,7 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
             await fs.ensureDir(stagedEvidence);
             await fs.ensureDir(indicesDir);
             await fs.writeFile(path.join(stagedEvidence, 'overview.md'), DETERMINISTIC_OVERVIEW, 'utf8');
-            const manifest = JSON.stringify({ project: opts.project, headSha: CLONE_SHA, files: [] });
+            const manifest = JSON.stringify({ project: opts.project, headSha: CLONE_SHA, cleanCheckout: true, files: [] });
             await fs.writeFile(path.join(stagedEvidence, 'source-manifest.json'), manifest, 'utf8');
             await fs.writeFile(path.join(wikiRoot, 'source-manifest.json'), manifest, 'utf8');
             await fs.writeFile(path.join(indicesDir, 'graph-index.json'), JSON.stringify({ nodes: [], edges: [] }), 'utf8');
@@ -156,22 +157,23 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
     });
 
     it('import --from-repo exits 1 and names the retry command when deep enrich leaves AI docs missing', async () => {
+        const destination = path.join(workdir, 'my wiki');
         writesManifest = true;
         deep = () => 'incomplete';
         const lines: string[] = [];
         const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(' ')); });
         try {
             const { importCmd } = await import('../import.js');
-            await importCmd({ fromRepo: TEST_URL, output });
+            await importCmd({ fromRepo: TEST_URL, output: destination });
         } finally {
             spy.mockRestore();
         }
 
         expect(process.exitCode).toBe(1);
         expect(lines.join('\n')).toContain(
-            `Deep enrich incomplete: ${SLUG}. Run \`teamai codebase --deep-enrich --project ${SLUG} --output ${output}\` to retry.`,
+            `Deep enrich incomplete: ${SLUG}. Run \`teamai codebase --deep-enrich --project ${SLUG} --output ${shellQuoteValue(destination)}\` to retry.`,
         );
-        expect(await fs.pathExists(path.join(evidenceDir, 'overview.md'))).toBe(true);
+        expect(await fs.pathExists(path.join(destination, 'teamwiki', 'evidence', 'code', SLUG, 'overview.md'))).toBe(true);
     });
 
     it('says a failed deep-enrich run in the exit code, with no retry hint for a command that publishes the import itself', async () => {
@@ -244,8 +246,8 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
         vi.mocked(extractCodebase).mockRejectedValueOnce(new Error('write failed'));
         vi.mocked(shallowFetch).mockResolvedValue({ sha: CLONE_SHA });
         const options = { incremental: true, skipEnrich: true };
-        const lastSyncPath = path.join(workdir, 'cache', 'github', 'owner', 'mergetest', 'LAST_SYNC');
-        await fs.ensureDir(path.join(path.dirname(lastSyncPath), '.git'));
+        const lastSyncPath = path.join(workdir, 'cache', 'github', 'owner', 'mergetest', '.git', 'LAST_SYNC');
+        await fs.ensureDir(path.dirname(lastSyncPath));
         await fs.writeFile(lastSyncPath, 'previous-sha\n2024-01-01T00:00:00.000Z\n');
 
         expect((await importFromRepo(options)).outputs).toMatchObject({ exit_code: 1, imported: [{ failed: true }] });
@@ -261,7 +263,7 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
         vi.mocked(shallowFetch).mockResolvedValue({ sha: CLONE_SHA });
         const cacheDir = path.join(workdir, 'cache', 'github', 'owner', 'mergetest');
         await fs.ensureDir(path.join(cacheDir, '.git'));
-        await fs.writeFile(path.join(cacheDir, 'LAST_SYNC'), `${CLONE_SHA}\n2024-01-01T00:00:00.000Z\n`);
+        await fs.writeFile(path.join(cacheDir, '.git', 'LAST_SYNC'), `${CLONE_SHA}\n2024-01-01T00:00:00.000Z\n`);
 
         // Another --output (or team repo) imported this commit; this one has nothing yet.
         await importFromRepo({ incremental: true, skipEnrich: true });
@@ -271,6 +273,11 @@ describe('import --from-repo — AI narrative appended to overview.md', () => {
         // Now it holds the commit, so the next run skips it.
         await importFromRepo({ incremental: true, skipEnrich: true });
         expect(extractCodebase).toHaveBeenCalledTimes(1);
+
+        // An older manifest records HEAD even when the imported files differed.
+        await fs.writeJson(path.join(evidenceDir, 'source-manifest.json'), { project: SLUG, headSha: CLONE_SHA, files: [] });
+        await importFromRepo({ incremental: true, skipEnrich: true });
+        expect(extractCodebase).toHaveBeenCalledTimes(2);
     });
 
     it('seeds the codebase\'s own baseline, so an incremental run extracts incrementally', async () => {

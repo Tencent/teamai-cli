@@ -27,7 +27,7 @@ import type { ContentBlock, Message, Session } from '@teamai/tool-core/sessions/
 import { typedText } from '@teamai/tool-core/sessions/title';
 import { type PromptForm, type SkillLoad } from '@teamai/tool-core/definition';
 import { baseDescriptorOf } from './tool-registry.js';
-import { SKILL_NAME_CHARS, type LocalConfig } from './types.js';
+import { getSessionStateDir, SKILL_NAME_CHARS, type LocalConfig } from './types.js';
 import { withFileLock } from './update.js';
 import {
   appendUsageEvent,
@@ -199,6 +199,9 @@ function promptCandidates(prompt: string, tool: string): SkillCandidate[] {
         // conversation is not a skill use.
         pattern = new RegExp(`^@command://(${NAME})(?=\\s|$)`, 'g');
         break;
+      case 'markdown-mention':
+        pattern = new RegExp(`\\[@(${NAME})\\]\\(skill://\\1\\)`, 'g');
+        break;
       case '/name':
         // A whole token at the start, so a prompt beginning with an absolute path is not a skill use.
         pattern = new RegExp(`^/(${NAME})(?=\\s|$)`, 'g');
@@ -218,7 +221,7 @@ function promptCandidates(prompt: string, tool: string): SkillCandidate[] {
 
 /** What the member typed in a block of a session message, or '' when the block holds none. */
 export function typedIn(message: Message, block: ContentBlock): string {
-  return block.type === 'text' && message.role === 'user' && !message.metadata?.isMeta ? typedText(block.text) : '';
+  return block.type === 'text' && message.role === 'user' && !message.metadata?.isMeta && !message.metadata?.synthetic ? typedText(block.text) : '';
 }
 
 /** A string literal in a Codex code-mode script. */
@@ -530,7 +533,7 @@ type SkillClaims = z.infer<typeof SkillClaimsSchema>;
 
 function claimsPath(sessionId: string): string {
   // Ends in `.json`, so cleanupStaleSessions sweeps it with the session's other files.
-  return path.join(getUserHome(), '.teamai', 'sessions', `${sanitizeSessionId(sessionId)}-skills.json`);
+  return path.join(getSessionStateDir(), `${sanitizeSessionId(sessionId)}-skills.json`);
 }
 
 /** A prompt-submit and the detached post-tool-use hooks of its turn can claim at once. */

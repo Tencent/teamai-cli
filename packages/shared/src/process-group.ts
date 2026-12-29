@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { readRegularFile } from '@teamai/shared/regular-file';
+import { log } from '@teamai/shared/log';
 
 /** How long a ps read may take before it reads as telling nothing: a loaded machine answers in well under a second. */
 const PS_TIMEOUT_MS = 5_000;
@@ -60,9 +61,19 @@ async function readProcesses<T>({ args, fromPs, fromProc, signal }: {
   tellProcessRead({ ps: args, spawned: true });
 
   return new Promise((resolve) => {
-    execFile('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: PS_TIMEOUT_MS, ...(signal !== undefined && { signal }) }, (error, stdout) => {
+    const read = (error: Error | null, stdout: string): void => {
       resolve(error ? undefined : fromPs(stdout));
-    });
+    };
+
+    try {
+      execFile('ps', args, { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: PS_TIMEOUT_MS, ...(signal !== undefined && { signal }) }, read);
+    } catch (error) {
+      // A host policy can deny the launch synchronously (EPERM on macOS) rather than through the callback. This probe
+      // is optional, so an unstartable ps reads as "unknown" instead of rejecting the caller and aborting the command;
+      // the error code is kept in debug.log, where a host-policy denial can be told from a missing ps.
+      log.debug(`ps probe could not start: ${error instanceof Error ? error.message : String(error)}`);
+      resolve(undefined);
+    }
   });
 }
 

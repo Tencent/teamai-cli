@@ -10,7 +10,7 @@
 
 ### 搭建团队
 
-1. 在 GitHub、GitLab、GitCode、CNB、工蜂或私有 Git 上建一个空仓库。名字用 `<团队名>-teamai` 比较好认。给同事分支写权限，主干保持保护。还没有仓库？到 [teamai-hub](https://github.com/teamai-hub) Fork 一个。
+1. 在 GitHub、GitLab、GitCode、Codeup、CNB、工蜂或私有 Git 上建一个空仓库。名字用 `<团队名>-teamai` 比较好认。给同事分支写权限，主干保持保护。还没有仓库？到 [teamai-hub](https://github.com/teamai-hub) Fork 一个。
 2. 在你使用 AI 工具的项目里初始化。
 
    在 AI 工具里：
@@ -22,7 +22,7 @@
    cd /path/to/my-workspace
    teamai init https://github.com/your-org/your-repo
    ```
-   `init` 会识别 Git 平台、需要时让你登录、把你登记为成员、给找到的 AI 工具装上会话启动钩子，最后做一次 pull。
+   `init` 会识别 Git 平台、需要时让你登录、把你登记为成员、给找到的 AI 工具装上会话启动钩子。它不会复制团队资源：工具开始一次会话，或执行 `teamai pull` 后，资源才会到达。
 3. 检查一下。
    ```bash
    teamai doctor      # 每一行都应通过
