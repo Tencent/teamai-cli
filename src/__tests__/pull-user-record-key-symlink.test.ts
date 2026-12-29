@@ -18,6 +18,7 @@ describe.runIf(process.platform !== 'win32')('user-scope record paths through a 
     const home = path.join(root, 'home');
     const link = path.join(root, 'home-link');
     const deliveredFile = path.join(home, '.claude', 'skills', 'owned', 'SKILL.md');
+    const command = path.join('.claude', 'commands', 'check.md');
     const config: LocalConfig = {
       repo: { localPath: path.join(home, '.teamai', 'team-repo'), remote: 'local', kind: 'git' },
       username: 'tester',
@@ -32,11 +33,16 @@ describe.runIf(process.platform !== 'win32')('user-scope record paths through a 
     const key = await checkoutRecordKey(config);
     const state = StateSchema.parse({
       lastPullByWorkspace: {
-        [key!]: { rev: 'one', targets: [], delivered: { [path.join(link, path.relative(home, deliveredFile))]: 'hash' } },
+        [key!]: {
+          rev: 'one', targets: [],
+          delivered: { [path.join(link, path.relative(home, deliveredFile))]: 'hash' },
+          commandHashes: { [path.join(link, command)]: 'command' },
+        },
       },
     });
 
     vi.stubEnv('HOME', home);
     expect(await deliveredHashes(config, state)).toEqual({ [deliveredFile]: 'hash' });
+    expect(state.lastPullByWorkspace?.[key!].commandHashes).toEqual({ [path.join(home, command)]: 'command' });
   });
 });

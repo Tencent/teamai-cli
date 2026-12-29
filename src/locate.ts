@@ -566,6 +566,7 @@ type PathField = 'skills' | 'rules' | 'agents' | 'claudemd' | 'mcp' | 'mcpProjec
  */
 type Roots = {
   readonly base: string;
+  readonly commandRoot?: string;
   readonly home: { readonly root: string; readonly dir: string } | undefined;
   readonly paths: ToolPaths | undefined;
   readonly configured: (field: PathField) => string | null;
@@ -614,20 +615,23 @@ export function agentsDirAt(tool: string, place: DeliveryPlace, host: Host = rea
 /** Native slash commands use the tool's own paths even if a team redirects its skills. */
 export function commandLocation(tool: string, install: Install, host: Host = realHost()) {
   const baseTool = toolOf(tool)?.base;
+  const descriptor = baseDescriptorOf(tool);
 
-  if (!baseTool) return null;
-  const commands = baseDescriptorOf(tool)?.commands;
-  const relative = commands?.[install.scope];
+  if (!baseTool || !descriptor?.commands) return null;
+  const { commands } = descriptor;
+  const relative = commands[install.scope];
 
-  if (!commands || !relative) return null;
+  if (!relative) return null;
   const roots = rootsOf(tool, install, host);
 
   const dir = install.scope === 'project'
     ? roots.declared('project', relative)
     : roots.declared('home', `${homeRoot(baseTool)}/${relative}`);
 
-  const base = install.scope === 'user' && !isAtOrUnder(host.path, dir, roots.base) ? host.path.dirname(dir) : roots.base;
-  const enabled = async () => (await gatesOf(tool, install, host, roots)).every((gate) => gate.met);
+  const parent = host.path.dirname(dir);
+  const commandRoot = install.scope === 'user' && parent === defaultToolHome(baseTool, host) ? roots.join(host.home, descriptor.home.dir) : parent;
+  const base = install.scope === 'user' && !isAtOrUnder(host.path, dir, roots.base) ? parent : roots.base;
+  const enabled = async () => (await gatesOf(tool, install, host, { ...roots, commandRoot })).every((gate) => gate.met);
 
   return { dir, base, enabled, suffix: commands.suffix ?? '.md' };
 }
@@ -832,6 +836,8 @@ async function installedGateOf(tool: string, install: Install, host: Host, roots
 
   // Every user path of an instance with a home is in that home or one the tool reads from any home (~/.agents/skills).
   if (install.scope === 'user' && home && toolOf(tool)?.instance?.home !== undefined) return probe(home.dir);
+
+  if (roots.commandRoot !== undefined) return probe(roots.commandRoot);
   const { paths } = roots;
   // A bare `claudemd` such as `AGENTS.md` is shared by several tools and says nothing about any one of them.
   const nestedClaudemd = paths?.claudemd?.includes('/') ? paths.claudemd : undefined;

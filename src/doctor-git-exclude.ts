@@ -84,7 +84,7 @@ async function inspectOnce(ctx: DoctorContext): Promise<Inspection | null> {
     union,
     reports: await reportDeliveredGitExclude(localConfig, union.paths, ctx.gitContext),
     notices: await readGitExcludeNotices(localConfig),
-    keptTracked: own?.gitExcludePaths ? await keptTrackedCopies(projectRoot, own.delivered ?? {}, Object.values(own.gitExcludePaths).flat()) : [],
+    keptTracked: own?.gitExcludePaths ? await keptTrackedCopies(projectRoot, { ...own.commandHashes, ...own.delivered }, Object.values(own.gitExcludePaths).flat()) : [],
   };
 }
 
