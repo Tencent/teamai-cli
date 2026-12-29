@@ -102,6 +102,21 @@ describe('resolveHookConfig for a host that sends its own directory (#1516)', ()
     expect(config && getDataHome(config)).toBe(path.join(project, '.teamai'));
   });
 
+  it('recovers the project scope when Cursor sends the user hook directory', async () => {
+    const project = path.join(tmp, 'project');
+    fs.mkdirSync(project);
+    fs.mkdirSync(path.join(home, '.cursor'), { recursive: true });
+    git(project, 'init', '-q');
+    git(project, '-c', 'user.name=T', '-c', 'user.email=t@e.invalid', 'commit', '-q', '--allow-empty', '-m', 'init');
+    writeConfig(path.join(home, '.teamai'), {});
+    writeConfig(path.join(project, '.teamai'), { scope: 'project', projectRoot: project });
+    record([{ sessionId: 's-cursor', tool: 'cursor', cwd: project, dataHomeKey: await dataHomeKey(path.join(project, '.teamai')), repoAnchor: project }]);
+
+    const config = await resolveHookConfig({ session_id: 's-cursor', cwd: path.join(home, '.cursor') }, 'cursor');
+
+    expect(config && getDataHome(config)).toBe(path.join(project, '.teamai'));
+  });
+
   it('does not report another repository\'s work to the team the session started in', async () => {
     const team = path.join(tmp, 'team');
     const other = path.join(tmp, 'other');

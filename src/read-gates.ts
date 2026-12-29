@@ -48,6 +48,8 @@ export function readGateCheckName(gate: ReadGate, noun: string): string {
       return `Muse Code trusts this project, so it loads its team ${noun}`;
     case 'copilot-folder-trust':
       return `Copilot CLI trusts this folder, so it loads its team ${noun}`;
+    case 'grok-folder-trust':
+      return `Grok trusts this folder, so it loads its team ${noun}`;
     case 'qoder-folder-trust':
       return `Qoder CLI trusts this folder, so it loads its team ${noun}`;
     case 'qoder-mcp-approval':
@@ -92,6 +94,8 @@ export async function readGateVerdict(gate: ReadGate, held: Held): Promise<ReadG
       return museWorkspaceTrust(gate, `${held.summary}, but Muse Code loads a project's ${held.noun} only in a trusted workspace`);
     case 'copilot-folder-trust':
       return copilotFolderTrust(gate, `${held.summary}, but Copilot CLI loads a repository's ${held.noun} only in a trusted folder`);
+    case 'grok-folder-trust':
+      return grokFolderTrust(gate, `${held.summary}, but Grok loads a project's ${held.noun} only in a trusted folder`);
     case 'qoder-folder-trust':
       return qoderFolderTrust(gate, `${held.summary}, but an interactive Qoder CLI session loads a project's ${held.noun} only in a trusted folder`);
     case 'qoder-mcp-approval':
@@ -245,6 +249,63 @@ async function copilotFolderTrust(gate: Extract<ReadGate, { kind: 'copilot-folde
       + `"Yes, and remember this folder for future sessions", or add ${JSON.stringify(main)} to "trustedFolders" in ${gate.config}. `
       + 'Trusting the main checkout covers every worktree of it. Until then `copilot -p` skips them unless it runs with `--trust-folder`.',
   };
+}
+
+/**
+ * Grok loads project skills, rules, hooks and MCP only from a folder named in
+ * trusted_folders.toml. `GROK_FOLDER_TRUST=0` and `[folder_trust] enabled = false` turn the check off.
+ */
+async function grokFolderTrust(gate: Extract<ReadGate, { kind: 'grok-folder-trust' }>, cause: string): Promise<ReadGateVerdict> {
+  if (process.env.GROK_FOLDER_TRUST === '0') return MET;
+  const configFile = path.join(path.dirname(gate.trust), 'config.toml');
+  const config = await readFileIfExists(configFile);
+
+  if (config && /enabled\s*=\s*false/.test(sectionOf(config, 'folder_trust'))) return MET;
+
+  const { resolveAnchors } = await import('./utils/git.js');
+  const root = await realFilePath(gate.checkout);
+  const main = (await resolveAnchors(gate.checkout))?.mainCheckout ?? root;
+  const trust = await readFileIfExists(gate.trust);
+  const trusted = trust ? trustedGrokFolders(trust) : [];
+
+  for (const folder of trusted) {
+    const real = await realFilePath(folder);
+
+    if ([root, main].some((dir) => isAtOrUnder(dir, real))) return MET;
+  }
+
+  return {
+    kind: 'unanswered',
+    fix: `${cause}. Start \`grok\` in ${main} and trust the folder, or add [folders.${JSON.stringify(main)}] trusted = true to ${gate.trust}.`,
+  };
+}
+
+function sectionOf(source: string, name: string): string {
+  const match = new RegExp(String.raw`\[${name}\][\s\S]*?(?=\n\[|\s*$)`).exec(source);
+
+  return match?.[0] ?? '';
+}
+
+function trustedGrokFolders(source: string): string[] {
+  const folders: string[] = [];
+  const header = /^\[folders\.(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')\]\s*$/;
+  const lines = source.split(/\r?\n/);
+  let current: string | undefined;
+
+  for (const line of lines) {
+    const found = header.exec(line.trim());
+
+    if (found) {
+      current = (found[1] ?? found[2] ?? '').replace(/\\(["'\\])/g, '$1');
+      continue;
+    }
+
+    if (current !== undefined && /^\s*trusted\s*=\s*true\s*$/.test(line)) folders.push(current);
+
+    if (/^\s*\[/.test(line) && !found) current = undefined;
+  }
+
+  return folders;
 }
 
 function isAtOrUnder(dir: string, root: string): boolean {

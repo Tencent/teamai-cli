@@ -43,9 +43,12 @@ describe('teamai skill get / path CLI (e2e)', () => {
       const got = run('skill', 'get', skill.name);
       expect(got.status, skill.name).toBe(0);
       expect(got.stderr, skill.name).toBe('');
-      // Byte-identical to the packaged file, bar the resolved placeholder.
+      // Packaged text with placeholders resolved for a fresh install.
       const raw = fs.readFileSync(path.join(skill.path, 'SKILL.md'), 'utf8');
-      expect(got.stdout, skill.name).toBe(raw.split('{SKILL_DIR}').join(skill.path));
+      const expected = raw.split('{SKILL_DIR}').join(skill.path);
+      expect(got.stdout, skill.name).toBe(
+        skill.name === 'share' ? expected.replace('{SHARE_LANGUAGE}', 'Simplified Chinese') : expected,
+      );
       expect(got.stdout, skill.name).not.toContain('{SKILL_DIR}');
     }
   });
@@ -236,7 +239,13 @@ describe('teamai skill recall gate CLI (e2e)', () => {
     const enable = run('recall', 'enable');
     expect(enable.status, enable.stderr).toBe(0);
 
-    expect(run('skill', 'get', 'share').stdout).toContain('name: share');
+    expect(run('skill', 'get', 'share').stdout).toContain('Write the document in Simplified Chinese');
+    const teamConfig = path.join(home, '.teamai', 'team-repo', 'teamai.yaml');
+    const originalConfig = fs.readFileSync(teamConfig, 'utf8');
+    fs.writeFileSync(teamConfig, originalConfig + '\nlanguage: en\n');
+    expect(run('skill', 'get', 'share').stdout).toContain('Write the document in English');
+    fs.writeFileSync(teamConfig, originalConfig + '\nlanguage: zh\n');
+    expect(run('skill', 'get', 'share').stdout).toContain('Write the document in Simplified Chinese');
     expect(run('skill', 'get', '--all').stdout.match(/^name: /gm)).toHaveLength(6);
     const servedDir = run('skill', 'path', 'share').stdout.trim();
     expect(fs.existsSync(path.join(servedDir, 'SKILL.md'))).toBe(true);

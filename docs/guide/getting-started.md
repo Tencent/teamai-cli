@@ -10,7 +10,7 @@
 
 ### Set up a team
 
-1. Create an empty repository on GitHub, GitLab, GitCode, CNB, TGit, or a private Git host. `<team-name>-teamai` is a clear name. Give teammates permission to push branches, and leave the default branch protected. No repo yet? Fork one from [teamai-hub](https://github.com/teamai-hub).
+1. Create an empty repository on GitHub, GitLab, GitCode, Codeup, CNB, TGit, or a private Git host. `<team-name>-teamai` is a clear name. Give teammates permission to push branches, and leave the default branch protected. No repo yet? Fork one from [teamai-hub](https://github.com/teamai-hub).
 2. Initialize in the project where you use your AI tool.
 
    In your AI tool:
@@ -22,7 +22,7 @@
    cd /path/to/my-workspace
    teamai init https://github.com/your-org/your-repo
    ```
-   `init` detects the Git host, signs you in if needed, registers you as a member, installs a session-start hook in the AI tools it finds, and pulls.
+   `init` detects the Git host, signs you in if needed, registers you as a member, and installs a session-start hook in the AI tools it finds. It does not copy the team's resources: they arrive when a tool starts a session, or when you run `teamai pull`.
 3. Check it.
    ```bash
    teamai doctor      # every line should pass

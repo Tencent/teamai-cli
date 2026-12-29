@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { entriesUnder } from '@teamai/shared/entries-under';
 import { readRegularFileSync } from '@teamai/shared/regular-file';
-import matter from 'gray-matter';
+import { parseMatter } from './utils/frontmatter.js';
 import { z } from 'zod';
 import { requireInit, detectProjectConfig, describeUnreadableConfig, loadLocalConfigForScope } from './config.js';
 import { loadIndex, buildIndex, indexInMemory, search, isLegacyIndex } from './utils/search-index.js';
@@ -381,7 +382,7 @@ function pageSourcePaths(pageAbsPath: string | undefined): string[] {
   if (!pageAbsPath || !existsSync(pageAbsPath)) return [];
 
   try {
-    const sources = PageSourcesSchema.parse(matter(readRegularFileSync(pageAbsPath, 'utf-8')).data['source']);
+    const sources = PageSourcesSchema.parse(parseMatter(readRegularFileSync(pageAbsPath, 'utf-8')).data['source']);
 
     return sources.flatMap((source) => (source !== null && source.trim() !== '' ? [source.trim()] : []));
   } catch {
@@ -409,7 +410,7 @@ export function collectCodePages(
   let rels: string[];
 
   try {
-    rels = readdirSync(codeRoot, { recursive: true, encoding: 'utf8' });
+    rels = entriesUnder(codeRoot).filter(({ entry }) => entry.isFile()).map(({ relative }) => relative).sort();
   } catch {
     return pages; // no code pages in this wiki
   }
@@ -1138,6 +1139,7 @@ export async function recall(
   if (noQuery && !options.check) {
     log.error('Usage: teamai recall <query>');
     log.info('Example: teamai recall "api timeout"');
+    process.exitCode = 1;
 
     return;
   }
