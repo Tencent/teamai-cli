@@ -52,6 +52,13 @@ describe('summarizeTokenCosts', () => {
     ]);
   });
 
+  it('assigns offset timestamps to their UTC days', () => {
+    const record = priced('2026-10-24T20:15:00-04:00', 'claude-opus-5-5', { costMicros: 2_000 });
+    const offset = summarizeTokenCosts([record], { days: 7, now: NOW });
+    expect(offset.totals.requests).toBe(1);
+    expect(offset.daily[0]).toMatchObject({ date: '2026-10-25', requests: 1, costMicros: 2_000 });
+  });
+
   it('ranks tools and models by cost, and keeps models no price list knows as tokens only', () => {
     expect(summary.byTool.map(({ tool, costMicros, requests }) => [tool, costMicros, requests])).toEqual([
       ['pi', 61_699, 1], ['claude', 22_000, 2], ['codex', 4_500, 1], ['opencode', 0, 1],

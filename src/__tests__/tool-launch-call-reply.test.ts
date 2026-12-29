@@ -84,11 +84,29 @@ describe('a call that must reply with a value', () => {
   });
 
   it('keeps the last answer when asking again fails', async () => {
-    const { root, caller } = only(claudeFake, { answer: 'no JSON here', before: "if (prompt.includes('Retries remaining')) { process.stderr.write('rate limited'); process.exit(2); }" });
+    const { root, caller } = only(claudeFake, { answer: 'no JSON here', before: "if (prompt.includes('Retries remaining')) { process.stderr.write('read error'); process.exit(2); }" });
 
     const called = await caller.callForReply('Name one color.', Color, { launchedBy: 'answer', cwd: root, retries: 2 });
 
     expect({ reply: called.reply, text: called.text, asked: called.asked }).toEqual({ reply: undefined, text: 'no JSON here', asked: 2 });
+  });
+
+  it('reports a usage limit hit while asking again for a valid reply', async () => {
+    const limit = 'API Error: Request rejected (429)';
+    const { root, caller } = only(claudeFake, {
+      answer: 'no JSON here',
+      before: `if (args.includes('--resume')) {
+        await say(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: ${JSON.stringify(limit)} }));
+        process.exit(1);
+      }`,
+    });
+
+    await expect(caller.callForReply('Name one color.', Color, { launchedBy: 'answer', cwd: root, retries: 2 })).rejects.toMatchObject({
+      kind: 'usage_limited',
+      tool: 'claude',
+      message: `claude hit its usage limit: ${limit}`,
+      tokens: { input: 12, output: 3, cachedInput: 5 },
+    });
   });
 
   it('asks again only within the time the call was given', async () => {

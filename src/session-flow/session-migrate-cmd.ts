@@ -25,6 +25,7 @@ import {
   confirmUnredactedArchive,
   deriveArchiveIdentity,
   listedCounts,
+  sessionPreview,
   printEnvelope,
   pushToRemote,
   resolveRepoRoot,
@@ -52,7 +53,7 @@ async function promptSelect(question: string, options: string[]): Promise<string
   const ans = await ask('Select (number or name): ');
 
   if (!ans) throw new Error('Selection cancelled');
-  const num = parseInt(ans, 10);
+  const num = /^[0-9]+$/.test(ans.trim()) ? Number(ans) : NaN;
 
   if (!Number.isNaN(num) && num >= 1 && num <= options.length) {
     return options[num - 1];
@@ -142,6 +143,13 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
       }
     }
 
+    const limitText = opts.all ? opts.limit?.trim() : undefined;
+    const limit = limitText === undefined ? undefined : Number(limitText);
+
+    if (limitText !== undefined && (limit === undefined || !/^\+?\d+$/.test(limitText) || !Number.isSafeInteger(limit) || limit <= 0)) {
+      return { error: { code: 'invalid_limit', message: '--limit must be a positive safe integer.' } };
+    }
+
     let source = opts.source;
     let target = opts.target;
 
@@ -225,10 +233,8 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
       // --all means what it says: migrate every session, no longer silently truncated to 5.
       // Previously slice(0, 5) with no notice, so users thought everything had been migrated.
       // Use --limit when a cap is needed (same semantics as session push).
-      const limitRaw = parseInt(opts.limit ?? '', 10);
-      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 0;
       const sorted = metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-      targets = limit > 0 ? sorted.slice(0, limit) : sorted;
+      targets = limit === undefined ? sorted : sorted.slice(0, limit);
 
       // Large-batch confirmation: --all now migrates everything (no longer truncated to 5).
       // When there are many sessions, list them and require confirmation; -y skips it.
@@ -237,8 +243,7 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
         console.log(`\nAbout to migrate ${targets.length} session(s) from ${source}:`);
 
         for (const m of targets) {
-          const title = safeText(m.title);
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${title.length > 50 ? title.slice(0, 50) + '...' : title}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50)}${listedCounts(m)}`);
         }
 
         // Nobody can answer in a non-interactive run. Cancelling with exit 0
@@ -282,7 +287,7 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
         console.error(`Ambiguous session id "${sessionId}": matches ${matches.length} sessions.`);
 
         for (const m of matches.slice(0, 10)) {
-          console.error(`  ${m.sessionId}  ${safeText(m.title).slice(0, 60)}`);
+          console.error(`  ${m.sessionId}  ${sessionPreview(m.title, 60, '')}`);
         }
 
         console.error('Pass more characters of the id, or use --all / no argument to pick from a list.');
@@ -307,8 +312,7 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
 
         for (let i = 0; i < slice.length; i++) {
           const m = slice[i];
-          const title = safeText(m.title);
-          const titleShown = title.length > 50 ? title.slice(0, 50) + '...' : title;
+          const titleShown = sessionPreview(m.title, 50);
           console.log(
             `  [${start + i + 1}] ${m.sessionId.slice(0, 8)}  ${titleShown}${listedCounts(m, { includeSize: true })}`,
           );

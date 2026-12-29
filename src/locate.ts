@@ -184,6 +184,8 @@ export type ReadGate =
   | { readonly kind: 'muse-workspace-trust'; readonly config: string; readonly checkout: string }
   /** `config`: Copilot's config.json, whose `trustedFolders` covers the checkout or its main checkout. */
   | { readonly kind: 'copilot-folder-trust'; readonly config: string; readonly checkout: string }
+  /** `trust`: Grok's trusted_folders.toml. A project file loads only when this checkout, or its main checkout, is trusted. */
+  | { readonly kind: 'grok-folder-trust'; readonly trust: string; readonly checkout: string }
   /** `config`: Qoder's user settings.json, whose `permissions.trustDirectories` covers the checkout. */
   | { readonly kind: 'qoder-folder-trust'; readonly config: string; readonly checkout: string }
   /** `config`: Qoder's user settings.json, where its approval dialog records `mcp.*ProjectMcpServers`; the project's own settings add theirs. */
@@ -924,6 +926,8 @@ async function readGatesOf(kinds: readonly ReadGateKind[] | undefined, install: 
         return [{ kind, config: rootsOf('muse', user, host).declared('home', '.config/muse/trust.json'), checkout: install.projectRoot }];
       case 'copilot-folder-trust':
         return [{ kind, config: rootsOf('copilot', user, host).declared('home', '.copilot/config.json'), checkout: install.projectRoot }];
+      case 'grok-folder-trust':
+        return [{ kind, trust: rootsOf('grok', user, host).declared('home', '.grok/trusted_folders.toml'), checkout: install.projectRoot }];
       case 'claude-mcp-approval': {
         // The user MCP file is ~/.claude.json, which a recorded CLAUDE_CONFIG_DIR moves with the rest.
         const roots = rootsOf('claude', user, host);
