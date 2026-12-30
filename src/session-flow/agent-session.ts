@@ -12,6 +12,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { z } from 'zod';
+import { readRegularFileSync } from '@teamai/shared/regular-file';
 import { resolveMemberToolRoots } from '../config.js';
 import { getTeamaiHomeDir, type LocalConfig } from '../types.js';
 import { acquireLock, releaseLock } from '../update.js';
@@ -449,6 +451,19 @@ async function list({ platforms, cwd, updatedSince, archived = false }: AgentSes
   return { sessions, failures: listed.flatMap((one) => one.failures) };
 }
 
+/** The part of `<workspace>/.pi/settings.json` that moves the workspace's sessions. */
+const PiSessionDirSettingsSchema = z.object({ sessionDir: z.string() });
+
+export function hasPiSessionDir(root: string): boolean {
+  try {
+    const settings = PiSessionDirSettingsSchema.safeParse(JSON.parse(readRegularFileSync(path.join(root, '.pi', 'settings.json'), 'utf8')));
+
+    return settings.success && settings.data.sessionDir.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Read one session. Redacted unless `scrub` is false: a new caller, such as a scorer, gets
  * redacted text without having to remember to ask for it.
@@ -460,7 +475,16 @@ async function find(
   const source = adapterFor(ref.platform, 'read', await toolRootsFor(ref.cwd), ref.storeDir);
 
   if ('code' in source) return { status: 'failed', failure: source };
-  const session = await readSource(source, ref);
+  let session = await readSource(source, ref);
+
+  // A Pi workspace can keep its sessions outside the global store.
+  if ('code' in session && session.code === 'not_found' && ref.platform === 'pi'
+    && ref.cwd === undefined && ref.filePath === undefined && ref.storeDir === undefined
+    && hasPiSessionDir(process.cwd())) {
+    const local = await readSource(source, { ...ref, cwd: process.cwd() });
+
+    if (!('code' in local) || local.code !== 'not_found') session = local;
+  }
 
   if ('code' in session) return { status: 'failed', failure: session };
   const agents = subagents ? { subagents: await readSubagents(source, session, ref) } : {};
