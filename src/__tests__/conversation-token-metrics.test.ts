@@ -275,6 +275,25 @@ describe('scanTranscriptStop — prompt counting', () => {
     expect((await scanTranscriptStop(p)).prompts).toBe(2);
   });
 
+  it('counts typed Codex prompts once across legacy and completed events, including repeats', async () => {
+    const event = (payload: object) => JSON.stringify({ type: 'event_msg', payload });
+    const legacy = (message: string) => event({ type: 'user_message', message });
+    const completed = (text: string) => event({ type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text }] } });
+    const p = writeTranscript([
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Injected context' }] } }),
+      event({ type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'image' }] } }),
+      event({ type: 'user_message', message: '   ' }),
+      legacy('Go on.'),
+      completed('Go on.'),
+      completed('Go on.'),
+      legacy('Fix the parser.'),
+      completed('Run the tests.'),
+      event({ type: 'item_completed', item: { type: 'AgentMessage', content: [{ type: 'text', text: 'Done.' }] } }),
+    ]);
+
+    expect((await scanTranscriptStop(p)).prompts).toBe(4);
+  });
+
   const userText = (text: string) => JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text }] } });
   const userString = (text: string) => JSON.stringify({ type: 'user', message: { content: text } });
   const toolResult = () => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } });
