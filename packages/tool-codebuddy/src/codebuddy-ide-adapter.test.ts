@@ -150,6 +150,18 @@ describe('CodeBuddyIdeAdapter', () => {
     expect(session.metadata?.model).toBe('test-model');
   });
 
+  it.each(['', ';charset=utf-8'])('preserves inline SVG bytes with data URI parameters %s', async (parameters) => {
+    const sessionId = '33333333333333333333333333333333';
+    const data = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64');
+    buildWorkspace(instanceHistory(tmpHome), fs.realpathSync(tmpHome), [{
+      id: sessionId,
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'image', image: `data:image/svg+xml${parameters};base64,${data}` }] }],
+    }]);
+
+    const session = await new CodeBuddyIdeAdapter().readSession({ sessionId, projectPath: tmpHome });
+    expect(session.messages[0].content[0]).toMatchObject({ type: 'image', mimeType: 'image/svg+xml', data });
+  });
+
   it('writes a new conversation id and leaves the source session in place', async () => {
     seed();
     const adapter = new CodeBuddyIdeAdapter();
