@@ -62,17 +62,20 @@ describe('injectClaudeMdSection', () => {
         expect(result).toContain(START);
     });
 
-    it('should append when only one marker is present (corrupted)', async () => {
-        const filePath = path.join(tmpDir, 'CLAUDE.md');
-        await fse.writeFile(filePath, `# Doc\n\n${START}\ncorrupted`);
+    it.each([
+        ['missing end', START],
+        ['missing start', END],
+        ['reversed', `${END}\nMember notes\n${START}`],
+        ['two starts', `${START}\nMember notes\n${makeBlock('old')}`],
+        ['two ends', `${makeBlock('old')}\nMember notes\n${END}`],
+        ['two pairs', `${makeBlock('old')}\nMember notes\n${makeBlock('other')}`],
+    ])('leaves the file unchanged when markers are ambiguous (%s)', async (_, markers) => {
+        const filePath = path.join(tmpDir, 'AGENTS.md');
+        const original = `# Doc\n\n${markers}\nMember footer\n`;
+        await fse.writeFile(filePath, original);
 
-        const block = makeBlock('fixed');
-        await injectClaudeMdSection(filePath, START, END, block);
-
-        const result = await fse.readFile(filePath, 'utf-8');
-        // Should contain both the corrupted original and the new appended block
-        expect(result).toContain('fixed');
-        expect(result).toContain(END);
+        await expect(injectClaudeMdSection(filePath, START, END, makeBlock('new'))).rejects.toThrow('markers');
+        expect(await fse.readFile(filePath, 'utf8')).toBe(original);
     });
 });
 
@@ -85,6 +88,15 @@ describe('removeClaudeMdSection', () => {
 
     afterEach(async () => {
         await fse.remove(tmpDir);
+    });
+
+    it('does not delete member text between duplicate start markers', async () => {
+        const filePath = path.join(tmpDir, 'AGENTS.md');
+        const original = `${START}\nMember notes\n${makeBlock('old')}\n`;
+        await fse.writeFile(filePath, original);
+
+        await expect(removeClaudeMdSection(filePath, START, END, { deleteIfEmpty: true })).rejects.toThrow('markers');
+        expect(await fse.readFile(filePath, 'utf8')).toBe(original);
     });
 
     it('with deleteIfEmpty, deletes a file injectClaudeMdSection created for the section', async () => {

@@ -1,15 +1,23 @@
 import fse from 'fs-extra';
 import { readFileSafe, remove, writeFile } from './fs.js';
 
+function sectionBounds(text: string, startMarker: string, endMarker: string) {
+    const startIdx = text.indexOf(startMarker);
+    const endIdx = text.indexOf(endMarker);
+
+    if (startIdx === -1 && endIdx === -1) return null;
+
+    if (startIdx === -1 || endIdx < startIdx + startMarker.length
+        || startIdx !== text.lastIndexOf(startMarker) || endIdx !== text.lastIndexOf(endMarker)) {
+        throw new Error(`Ambiguous section markers. Restore one ${startMarker} followed by one ${endMarker}, or remove the broken block by hand`);
+    }
+
+    return { startIdx, endIdx };
+}
+
 /**
- * Inject or replace a marker-delimited section in a CLAUDE.md file.
- *
- * Behavior:
- *   - Both markers present → replace content between them (inclusive).
- *   - Neither marker present → append the block to the end of the file.
- *   - Only one marker present (corrupted) → append the block (safe fallback).
- *   - File does not exist → create it with just the block, which is how
- *     `removeClaudeMdSection` tells a file teamai created from a member's.
+ * Replace one complete section or append it when neither marker exists.
+ * Ambiguous markers leave the file untouched and the caller reports the error.
  *
  * @param filePath  Absolute path to the CLAUDE.md file.
  * @param startMarker  Opening marker comment, e.g. `<!-- [teamai:culture:start] -->`.
@@ -30,18 +38,11 @@ export async function injectClaudeMdSection(
         return;
     }
 
-    const startIdx = existing.indexOf(startMarker);
-    const endIdx = existing.indexOf(endMarker);
+    const bounds = sectionBounds(existing, startMarker, endMarker);
 
-    let updated: string;
-
-    if (startIdx !== -1 && endIdx !== -1) {
-        // Both markers found → replace
-        updated = existing.substring(0, startIdx) + block + existing.substring(endIdx + endMarker.length);
-    } else {
-        // Neither or only one marker → append
-        updated = existing.trimEnd() + '\n\n' + block + '\n';
-    }
+    const updated = bounds
+        ? existing.substring(0, bounds.startIdx) + block + existing.substring(bounds.endIdx + endMarker.length)
+        : existing.trimEnd() + '\n\n' + block + '\n';
 
     await writeFile(filePath, updated);
 }
@@ -64,10 +65,10 @@ export async function removeClaudeMdSection(
 
     if (!existing) return false;
 
-    const startIdx = existing.indexOf(startMarker);
-    const endIdx = existing.indexOf(endMarker);
+    const bounds = sectionBounds(existing, startMarker, endMarker);
 
-    if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) return false;
+    if (!bounds) return false;
+    const { startIdx, endIdx } = bounds;
 
     const before = existing.substring(0, startIdx).replace(/\n+$/, '\n');
     // A file that opened with this section opens with whatever follows it, so
