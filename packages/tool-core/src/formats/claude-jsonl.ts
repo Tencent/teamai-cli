@@ -8,7 +8,7 @@ import { addTokenUsage, emptyTokenUsage, forEachJsonLine, type TokenReading, typ
 /** Claude Code writes this model for local placeholders that never reached the API. */
 const SYNTHETIC_MODEL = '<synthetic>';
 
-const Count = z.number().finite().nonnegative().catch(0).default(0);
+const Count = z.number().finite().nonnegative().optional().catch(undefined);
 
 const Usage = z.object({
   input_tokens: Count,
@@ -36,10 +36,10 @@ const AssistantLine = z.object({
 
 function tokensOf(usage: z.infer<typeof Usage>): TokenUsage {
   return {
-    input: usage.input_tokens,
-    output: usage.output_tokens,
-    cacheRead: usage.cache_read_input_tokens,
-    cacheCreation: usage.cache_creation_input_tokens,
+    input: usage.input_tokens ?? 0,
+    output: usage.output_tokens ?? 0,
+    cacheRead: usage.cache_read_input_tokens ?? 0,
+    cacheCreation: usage.cache_creation_input_tokens ?? 0,
   };
 }
 
@@ -75,16 +75,20 @@ export async function readClaudeJsonl(source: TokenSource): Promise<TokenReading
     const key = message.id ?? requestId;
 
     if (!key || counted.has(key)) return;
+    const { usage } = message;
+    const counts = [usage.input_tokens, usage.output_tokens, usage.cache_read_input_tokens, usage.cache_creation_input_tokens];
+
+    if (counts.every((count) => count === undefined) && costUSD === undefined && !usage.iterations.length) return;
     counted.add(key);
-    const speed = message.usage.speed === 'fast' ? 'fast' : 'standard';
-    const hour = message.usage.cache_creation?.ephemeral_1h_input_tokens;
-    const request: UsageRequest = { key, timestamp, model: message.model, tokens: tokensOf(message.usage), speed };
+    const speed = usage.speed === 'fast' ? 'fast' : 'standard';
+    const hour = usage.cache_creation?.ephemeral_1h_input_tokens;
+    const request: UsageRequest = { key, timestamp, model: message.model, tokens: tokensOf(usage), speed };
 
     if (hour) request.cacheCreation1h = hour;
 
     if (costUSD !== undefined) request.reportedCostMicros = Math.round(costUSD * 1_000_000);
     add(request);
-    message.usage.iterations.forEach((iteration, index) => {
+    usage.iterations.forEach((iteration, index) => {
       const advisor = Advisor.safeParse(iteration);
 
       if (advisor.success) add({ key: `${key}:advisor:${index}`, timestamp, model: advisor.data.model, tokens: tokensOf(advisor.data), speed });
