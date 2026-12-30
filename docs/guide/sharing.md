@@ -34,6 +34,26 @@ A skill that is only its instructions can be one file in the team repo: `skills/
 - Push sends an edit back to the file. A file holds nothing else, so a file you add beside `SKILL.md` stays out, and push names it. To share it, turn the file into the folder `skills/<name>/` in the team repo.
 - Have every member upgrade before you commit one. An older teamai skips the file and delivers nothing for it.
 
+## Slash commands
+
+**TeamAI currently supports one Markdown file per command.** It treats subdirectories of `commands/` as namespaces and cannot deliver a whole folder as one command.
+
+Save a prompt such as “Review the current diff and list any regressions with file and line numbers” in `review-diff.md`. Propose the file with an explicit destination in the team repo.
+
+```bash
+teamai push --file review-diff.md --path commands/review-diff.md
+```
+
+You can also commit the file directly in `commands/` in the team repo (`.teamai/commands/` in self mode). Once it lands, members run `teamai pull` and type `/review-diff` in a [supported tool](tool-support.md#native-slash-commands).
+
+- Use 1–64 ASCII letters, digits, dots, underscores or hyphens before `.md`. Pull skips hidden files, `README.md`, `*.draft.md` and reserved Windows names such as `CON.md`.
+- [Roles and projects](distribution.md#roles-and-projects) select slash commands with `resources.commands` and workflow prompts with `resources.prompts`. For example, setting `commands: [frontend]` under `resources` lets `commands/frontend/review-diff.md` override the shared command. Without role or project filters, all command namespaces are active.
+- If two active namespaces define the same command, pull names both files, leaves any installed copy of that command in place and syncs the rest.
+- Pull copies Markdown unchanged, so use plain text for portability. It skips unsupported tools and scopes without creating skills. HTTP delivery skips commands too. A plain `teamai push` does not scan local commands.
+- Delete the team file to withdraw a command on the next pull. Pull and uninstall preserve personal files and local edits.
+
+If a command needs scripts, templates or other files, we recommend converting it to a [skill](#skills) manually. For example, put the prompt in `skills/review-diff/SKILL.md`, keep the supporting files under `skills/review-diff/` and update relative paths in the prompt.
+
 ## Rules
 
 ```bash
@@ -377,11 +397,11 @@ Pull copies the folder and puts its path, with forward slashes, in place of `${T
 | Workspace with a team repo | `~/.teamai/projects/<slug>/hooks/block-secrets.e246f037/`, one for every worktree, as every worktree runs the same hook entries |
 | Self mode | `.teamai/delivered/hooks/block-secrets.e246f037/` in each worktree, which git ignores |
 
-In self mode, Claude Code's command reads `"$CLAUDE_PROJECT_DIR/.teamai/delivered/hooks/block-secrets.e246f037/scan.sh"`, so `.claude/settings.json` is the same in every worktree. Editing only a script gives the folder a new version too, so pull rewrites that path in `.claude/settings.json`: a team that commits the file commits that change with it. Other tools get the worktree's absolute path, so their project file differs from one worktree to the next. Cursor's `.cursor/hooks.json`, for example:
+In self mode, Claude Code's command reads `"$CLAUDE_PROJECT_DIR/.teamai/delivered/hooks/block-secrets.e246f037/scan.sh"`, so `.claude/settings.json` is the same in every worktree. Editing only a script gives the folder a new version too, so pull rewrites that path in `.claude/settings.json`: a team that commits the file commits that change with it. Other tools get the worktree's absolute path, so a native project file differs from one worktree to the next. CodeBuddy's `.codebuddy/settings.json`, for example:
 
 ```text
-~/work/shop/.cursor/hooks.json         bash "/Users/ana/work/shop/.teamai/delivered/hooks/block-secrets.e246f037/scan.sh"
-~/work/shop-hotfix/.cursor/hooks.json  bash "/Users/ana/work/shop-hotfix/.teamai/delivered/hooks/block-secrets.e246f037/scan.sh"
+~/work/shop/.codebuddy/settings.json         bash "/Users/ana/work/shop/.teamai/delivered/hooks/block-secrets.e246f037/scan.sh"
+~/work/shop-hotfix/.codebuddy/settings.json  bash "/Users/ana/work/shop-hotfix/.teamai/delivered/hooks/block-secrets.e246f037/scan.sh"
 ```
 
 Once a worktree is removed, the next pull of another worktree, or `teamai doctor --fix`, removes the entries it left in HOME. `HOOK.yaml` takes the keys of a `hooks.yaml` entry except `id`, `roles` and `projects`. A hook for one namespace goes in `hooks/<ns>/<id>/`.
@@ -404,7 +424,7 @@ builtin:
     Hook dispatch stop: { timeout: 30 }
 ```
 
-Every tool call runs one `PostToolUse` entry, `Hook dispatch post-tool-use wildcard`, and the `TodoWrite` reminder runs in it. On macOS and Linux, with Claude Code 2.1.119 or later, `~/.claude/settings.json` holds that key as two entries: one Claude Code does not wait for, for every tool but `TodoWrite`, and one for `TodoWrite`, so its reminder reaches the agent in the same turn. Below 2.1.119, or when the version cannot be read, the single entry starts teamai through `~/.teamai/bin/teamai`, and the login shell, which loads your profile and the team env, runs only in the background process; without that file it runs as before. The `UserPromptSubmit` entry in `~/.claude/settings.json` starts teamai the same way, at any version, and a prompt is still answered in the login shell until teamai has seen from there that this session's directory does not sync over HTTP. A `.claude/settings.json` in the repository keeps the single entry. `~/.codex/hooks.json` keeps the single entry: when every Codex build teamai finds, `codex` on PATH and the desktop app's, is 0.148.0 or later, Codex does not wait for it; otherwise it starts teamai through `~/.teamai/bin/teamai` as above, and the `UserPromptSubmit` entry there does so at any version. The hook files of `claude-internal` and `tclaude`, and of `codex-internal` and `tcodex`, take the form their original's takes below those versions, at any version. On Windows these files keep the single waited entry. After you upgrade or downgrade either tool across these versions, the next session start or `teamai pull` rewrites the entry. Disabling the key or setting its timeout applies to both. Listing `Hook dispatch post-tool-use TodoWrite` under `disabled` still turns the reminder off. A timeout for that key does nothing, and `teamai doctor` says so.
+Every tool call runs one `PostToolUse` entry, `Hook dispatch post-tool-use wildcard`, and the `TodoWrite` reminder runs in it. On macOS and Linux, with Claude Code 2.1.119 or later, `~/.claude/settings.json` holds that key as two entries: one Claude Code does not wait for, for every tool but `TodoWrite`, and one for `TodoWrite`, so its reminder reaches the agent in the same turn. Below 2.1.119, or when the version cannot be read, the single entry starts teamai through `~/.teamai/bin/teamai`, and the login shell, which loads your profile and the team env, runs only in the background process; without that file it runs as before. The `UserPromptSubmit` entry in `~/.claude/settings.json` starts teamai the same way, at any version, and a prompt is still answered in the login shell until teamai has seen from there that this session's directory does not sync over HTTP. A `.claude/settings.json` in the repository keeps the single entry. `~/.codex/hooks.json` keeps the single entry: when every Codex build teamai finds, `codex` on PATH and the desktop app's, is 0.148.0 or later, Codex does not wait for it; otherwise it starts teamai through `~/.teamai/bin/teamai` as above, and the `UserPromptSubmit` entry there does so at any version. The hook files of `claude-internal` and `tclaude`, and of `codex-internal` and `tcodex`, take the form their original's takes below those versions, at any version. Windows uses the same Codex version check for `PostToolUse`. All other entries stay synchronous on Windows, and no login shell is deferred. After you upgrade or downgrade either tool across these versions, the next session start or `teamai pull` rewrites the entry. Disabling the key or setting its timeout applies to both. Listing `Hook dispatch post-tool-use TodoWrite` under `disabled` still turns the reminder off. A timeout for that key does nothing, and `teamai doctor` says so.
 
 A hook for one project goes in `hooks/<ns>/hooks.yaml`.
 
@@ -458,11 +478,10 @@ What a hook can do depends on its event. Every tool that runs the event does thi
 
 ```text
   [no-force-push] PreToolUse [Bash]  →  jq -r '.tool_input.command' | grep -Eq 'git push.* (-f|--force)( |$)' && { echo 'Use git push --force-with-lease' >&2; exit 2; } || true  (tools: all)  from root
-      runs in: claude, omp, opencode
-      not in: cursor (no PreToolUse hook there)
+      runs in: claude, cursor, omp, opencode
 ```
 
-OpenCode, Oh My Pi, Pi, OpenClaw, Kiro, Hermes, and Antigravity have no Claude Code hook file. Their hooks run through teamai, with Claude Code's payload and tool names (`matcher: Bash` matches OpenCode's `bash` and Hermes's `terminal`). There:
+Cursor team hooks run through teamai's bridge too: `~/.cursor/hooks.json` gets one dispatcher entry per event, and teamai maps Cursor's `Shell`, `StrReplace`, and `ApplyPatch` names to the Claude matchers. A `UserPromptSubmit` hook that blocks is returned as Cursor's `continue: false` response, so the prompt stays rejected. OpenCode, Oh My Pi, Pi, OpenClaw, Kiro, Hermes, and Antigravity have no Claude Code hook file. Their hooks also run through teamai, with Claude Code's payload and tool names (`matcher: Bash` matches OpenCode's `bash` and Hermes's `terminal`). For those tools:
 
 - Only `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop` run. Pull warns about a team hook on any other event.
 - `UserPromptSubmit` adds context but cannot block the prompt.

@@ -225,14 +225,14 @@ describe('teamai push --file --path', () => {
     expect(git(member.origin, ['ls-tree', `${branch}`, '--', 'skills/deploy/scripts/rollback.sh']).split(/\s+/)[0]).toBe('100755');
   });
 
-  it('pushes a scorer to the exact path given', async () => {
+  it.each(['scorers/review.md', 'commands/frontend/review.md'])('pushes a file to the exact path %s', async (destination) => {
     const member = teamMember();
     const file = localFile(member, 'review.md', '---\nlabels: [pass, fail]\n---\nDid the review name a risk?\n');
 
-    const pushed = teamai(member, ['push', '--file', file, '--path', 'scorers/review.md']);
+    const pushed = teamai(member, ['push', '--file', file, '--path', destination]);
 
     expect(pushed.code, pushed.output).toBe(0);
-    expect(Object.values(proposed(member))).toEqual([['scorers/review.md']]);
+    expect(Object.values(proposed(member))).toEqual([[destination]]);
   });
 
   it('pushes to the branch --branch names', async () => {
@@ -315,6 +315,7 @@ describe('teamai push --file --path', () => {
     [['--file', '{file}', '--path', 'benchmarks/frontend/pod-startup.yaml'], 'benchmarks/frontend/pod-startup.yaml is not a benchmark task path. A task goes in benchmarks/<suite>/tasks/<task>.yaml or benchmarks/<namespace>/<suite>/tasks/<task>.yaml.'],
     [['--file', '{file}', '--path', 'benchmarks/missing/tasks/pod-startup.yaml'], 'benchmarks/missing/suite.yaml does not exist, so benchmarks/missing/tasks/pod-startup.yaml belongs to no suite. Pick a suite the team repo has under benchmarks/.'],
     [['--file', '{file}', '--path', 'skills/../../escape.md'], 'skills/../../escape.md is not a path inside the team repo. Give a relative path with "/" between its parts, such as benchmarks/frontend/tasks/pod-startup.yaml.'],
+    [['--file', '{file}', '--path', 'commands/web/nested/check.md'], 'Use commands/<name>.md or commands/<namespace>/<name>.md.'],
     [['--file', '{file}', '--path', 'notes/pod-startup.yaml'], 'notes/pod-startup.yaml is not under a team resource directory. Give a path under skills/, rules/, scorers/, benchmarks/ or another directory teamai pulls.'],
     [['--file', '{file}', '--path', 'skills/deploy/SKILL.md/notes.md'], 'skills/deploy/SKILL.md/notes.md goes through the file skills/deploy/SKILL.md in the team repo, so it is not pushed. Give a path whose directories are real directories.'],
     [['--file', '{file}', '--path', 'skills/linked/SKILL.md'], 'skills/linked/SKILL.md goes through the symlink skills/linked in the team repo, so it is not pushed. Give a path whose directories are real directories.'],

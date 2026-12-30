@@ -306,6 +306,12 @@ export type HooksChannels = {
    * lowercase `--tool` literal, not its `normalizeAgentType`.
    */
   readonly stopReply: boolean;
+  /**
+   * Whether the hook payload's `cwd` names the host's own directory instead of
+   * the workspace the session works in. Such a host resolves its scope from
+   * the workspace the session recorded (#1516, #2542).
+   */
+  readonly sendsOwnCwd?: true;
   /** The shell hook commands run through: the tool's own bundled one (`src/bundled-runtime.ts`), or the system's `/bin/sh`. */
   readonly shell: 'bundled' | 'system';
   /**
@@ -417,6 +423,8 @@ export type ToolDescriptor<TIds extends DescriptorIds = DescriptorIds> = {
   readonly home: Home;
   readonly skillLoad: SkillLoad;
   readonly skills: SkillReads;
+  /** Native slash command directories relative to the tool home and the project root. Files default to `.md`. */
+  readonly commands?: { readonly user?: string; readonly project?: string; readonly suffix?: '.prompt.md'; readonly evidence: Evidence };
   readonly installedBy?: InstallGate;
   /** HTTP delivery adds models to this tool's own model settings; it reads them like any member entry. */
   readonly receivesDeliveredModels?: true;

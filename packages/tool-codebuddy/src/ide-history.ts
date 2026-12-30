@@ -363,14 +363,8 @@ function irToIdeMessages(session: Session) {
   const model = pickModel(session);
   const timestamps = resolveTimestamps(session);
 
-  // callId → toolName map (tool-result needs toolName filled back in)
+  // Resolve results as we write: a later turn can reuse an earlier call ID.
   const toolNameByCallId = new Map<string, string>();
-
-  for (const msg of session.messages) {
-    for (const b of msg.content) {
-      if (b.type === 'tool_call' && b.callId) toolNameByCallId.set(b.callId, b.toolName);
-    }
-  }
 
   // IR image block → assets/<name> + codebuddy-asset:// ref (matches native storage)
   const assetRef = (b: Extract<ContentBlock, { type: 'image' }>): string | null => {
@@ -430,6 +424,7 @@ function irToIdeMessages(session: Session) {
           content.push({ type: 'text', text: imagePlaceholderText(b) });
         }
       } else if (b.type === 'tool_call') {
+        if (b.callId) toolNameByCallId.set(b.callId, b.toolName);
         content.push({
           type: 'tool-call',
           toolCallId:
@@ -497,6 +492,17 @@ function irToIdeMessages(session: Session) {
       });
     }
   });
+
+  // Message IDs also serve as filenames on case-insensitive filesystems.
+  const usedIds = new Set<string>();
+
+  for (const [index, message] of out.entries()) {
+    for (let attempt = 1; usedIds.has(message.id.toLowerCase()); attempt++) {
+      message.id = stableId([session.sessionId, String(index), 'message', String(attempt)]);
+    }
+
+    usedIds.add(message.id.toLowerCase());
+  }
 
   return { messages: out, assets };
 }

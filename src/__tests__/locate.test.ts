@@ -2,7 +2,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nextToolHomes } from '../tool-home-record.js';
-import { cleanupOf, installOf, locate, locatingOnce, ownOf, unreadWrites, writable, writesOf, type EntryPlace, type FilePlace, type FilesChannel, type Install, type Read } from '../locate.js';
+import { cleanupOf, commandLocation, installOf, locate, locatingOnce, ownOf, unreadWrites, writable, writesOf, type EntryPlace, type FilePlace, type FilesChannel, type Install, type Read } from '../locate.js';
 import { envToolHome, movedToolHome, toolHome, toolHomeOf, type Host } from '../tool-home.js';
 import { TOOLS } from '../tools.js';
 import { isToolId, useToolInstances } from '../tool-registry.js';
@@ -340,6 +340,20 @@ describe('installOf', () => {
     expect(installOf(team, { scope: 'project', projectRoot: '/repo', repo: { kind: 'git' }, children: { children: [child], leftOut: [], roots: [], fingerprint: 'f' } }))
       .toMatchObject({ gitExclude: true, repo: 'team', workspaceChildren: true });
   });
+});
+
+it.each([
+  ['project', 'claude', '.claude'],
+  ['user', 'claude', '.claude'],
+  ['user', 'pi', '.pi'],
+  ['user', 'omp', '.omp'],
+] as const)('checks the native %s command root for %s even when skills are redirected', async (scope, tool, probe) => {
+  const install = installOf({ toolPaths: { [tool]: { skills: 'custom/skills' } } }, { scope, projectRoot: '/repo', repo: {} });
+  const root = scope === 'project' ? '/repo' : '/home/m';
+  const enabled = (dir: string) => commandLocation(tool, install, linuxHost({}, [`${root}/${dir}`]))?.enabled();
+
+  expect(await enabled(probe)).toBe(true);
+  expect(await enabled('custom')).toBe(false);
 });
 
 describe('locatingOnce', () => {

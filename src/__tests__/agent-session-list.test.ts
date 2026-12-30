@@ -179,7 +179,8 @@ describe('AgentSession.list', () => {
     expect(recent.sessions.map((s) => s.sessionId)).toEqual([newBeta, newAlpha]);
   });
 
-  it('lists Pi from a project-only store outside the process cwd', async () => {
+  it('lists a project-only Pi store from outside and finds a session by id from inside', async () => {
+    vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', '');
     const cwd = workspace('pi-project-only');
     const store = path.join(mocks.home, 'pi-project-sessions');
     const sessionId = '123e4567-e89b-12d3-a456-426614174000';
@@ -196,6 +197,15 @@ describe('AgentSession.list', () => {
 
     expect(listed.failures).toEqual([]);
     expect(listed.sessions).toEqual([expect.objectContaining({ platform: 'pi', sessionId, cwd })]);
+
+    vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+    const ref = { platform: 'pi', sessionId };
+    const found = await AgentSession.find(ref);
+
+    expect(found).toMatchObject({ status: 'done', session: { sessionId, cwd } });
+    for (const target of [{ storeDir: workspace('attempt') }, { cwd: workspace('other') }, { filePath: path.join(cwd, 'missing.jsonl') }]) {
+      expect(await AgentSession.find({ ...ref, ...target })).toMatchObject({ status: 'failed', failure: { code: 'not_found' } });
+    }
   });
 
   it('lists one id in two workspaces as two sessions, each of which find reads exactly', async () => {

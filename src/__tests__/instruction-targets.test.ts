@@ -107,11 +107,26 @@ describe('instruction file planning (#945)', () => {
     const own = target('teamai-context.mdc', { header, owned: true });
     const fresh = await planInstructionFiles([own], { culture: culture('c') });
     const expected = fresh.changes[0].content;
-    for (const lost of [`${culture('c')}\n`, `---\nalwaysApply: false\n---\n\n${culture('c')}\n`]) {
+    for (const lost of [
+      `${culture('c')}\n`,
+      `---\nalwaysApply: false\n---\n\n${culture('c')}\n`,
+      `---\r\nalwaysApply: false\r\n---\r\n\r\n${culture('c')}\n`,
+    ]) {
       fs.writeFileSync(own.path, lost);
       const plan = await planInstructionFiles([own], { culture: culture('c') });
       expect(plan.changes.map((c) => c.content)).toEqual([expected]);
     }
+  });
+
+  it('keeps member text before a Markdown divider when repairing empty frontmatter', async () => {
+    const header = '---\nalwaysApply: true\n---\n';
+    const own = target('teamai-context.mdc', { header, owned: true });
+    const body = `Member instructions\n\n---\n\nMore notes\n\n${culture('c')}\n`;
+    fs.writeFileSync(own.path, `---\n---\n\n${body}`);
+
+    const plan = await planInstructionFiles([own], { culture: culture('c') });
+
+    expect(plan.changes.map((c) => c.content)).toEqual([`${header}\n${body}`]);
   });
 
   it('creates a missing target with the blocks only', async () => {

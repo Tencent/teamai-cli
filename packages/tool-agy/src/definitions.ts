@@ -8,6 +8,7 @@ export const tools = {
     installedBy: 'home',
     // A skill loads as a read of its SKILL.md (`view_file` or `read_file`).
     skillLoad: { calls: [] },
+    commands: { user: 'global_workflows', project: '.agents/workflows', evidence: 'docs' },
     skills: {
       user: [{ base: 'home', path: '.gemini/config/skills', evidence: 'verified' }, { base: 'home', path: '.agents/skills', evidence: 'verified' }],
       project: [{ base: 'project', path: '.agents/skills', when: 'workspaceUnder', evidence: 'verified' }],

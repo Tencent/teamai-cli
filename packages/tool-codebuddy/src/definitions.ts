@@ -16,6 +16,7 @@ export const tools = {
       // the generic `/name` counts too, for a build that sends that.
       promptForm: ['/name', 'command-uri'],
     },
+    commands: { user: 'commands', project: '.codebuddy/commands', evidence: 'docs' },
     skills: { user: [{ base: 'home', path: '.codebuddy/skills', evidence: 'verified' }], project: 'unknown' },
     rules: {
       user: { channel: 'dir', format: 'codebuddy', reads: [{ base: 'home', path: '.codebuddy/rules', evidence: 'verified' }] },
@@ -52,7 +53,7 @@ export const tools = {
       },
     },
     // CodeBuddy Code 2.179.1 (`-p`) runs the hooks of the project's settings.json and settings.local.json, merged.
-    hooks: { user: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'home', path: '.codebuddy/settings.json', evidence: 'source' }] }, self: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'project', path: '.codebuddy/settings.json', when: 'cwdOnly', evidence: 'source' }, { base: 'project', path: '.codebuddy/settings.local.json', when: 'cwdOnly', evidence: 'verified' }] }, subagentStop: true, stopReply: false, shell: 'bundled', teamHooks: 'home', needsBundle: false },
+    hooks: { user: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'home', path: '.codebuddy/settings.json', evidence: 'source' }] }, self: { channel: 'settings', format: 'claude', syntax: 'jsonc', reads: [{ base: 'project', path: '.codebuddy/settings.json', when: 'cwdOnly', evidence: 'source' }, { base: 'project', path: '.codebuddy/settings.local.json', when: 'cwdOnly', evidence: 'verified' }] }, subagentStop: true, stopReply: false, sendsOwnCwd: true, shell: 'bundled', teamHooks: 'home', needsBundle: false },
     sessions: ['codebuddy'],
     launch: 'codebuddy',
     autoCompact: 'buddy',
@@ -82,6 +83,7 @@ export const tools = {
     home: { dir: '.workbuddy' },
     installedBy: 'own-root',
     skillLoad: { calls: [{ name: 'Skill', evidence: 'source' }, { name: 'skill', evidence: 'assumed' }] },
+    commands: { project: '.codebuddy/commands', evidence: 'docs' },
     skills: UNKNOWN_READS,
     // The engine resolves user rules as `<configDir>/rules` (`loadProjectRules`
     // passes no explicit dir, so it falls to the app's config dir) and only

@@ -5,9 +5,10 @@ import { readRegularFile } from '@teamai/shared/regular-file';
 import { gitTracks, gitUntracked } from '../git-exclude.js';
 import type { DeliveryRecorder } from '../git-exclude-delivered.js';
 import type { AgentModelRecords, CopyOrigin, DeliveryTarget, ResourceItem } from '../types.js';
-import { fileHash, isDraft, listFilesRecursive, remove } from '../utils/fs.js';
+import { ensureDir, fileHash, isDraft, listFilesRecursive, remove } from '../utils/fs.js';
 import { log } from '@teamai/shared/log';
 import { resolveReal } from '../utils/path-safety.js';
+import { isWithin } from '../utils/agent-path.js';
 import { historicalVersions, matchesHistory, readBlob, readRenderedBlob } from '../utils/team-history.js';
 import { isUneditedGeneratedSkill } from '../workflow/discovery/generated-marker.js';
 import { TeamSkillSource } from './team-skill-source.js';
@@ -68,6 +69,8 @@ export interface DeliveryLedger {
   readonly previous: DeliveredHashes | undefined;
   /** What the pull leaves on record: `previous` with its writes and removals applied. */
   readonly hashes: DeliveredHashes;
+  /** Command directories can also receive rules. Only these hashes prove command ownership. */
+  readonly commandHashes: DeliveredHashes;
   readonly kept: { dest: string; teamRelPath: string; teamChanged: boolean }[];
   /** Files with no record that pull left as the member's, and the team resource each holds back (#993). */
   readonly members: { dest: string; teamRelPath: string; link?: true }[];
@@ -90,6 +93,8 @@ export interface DeliveryLedger {
    * `everyTool` when no tool the agent targets received it.
    */
   readonly held: { name: string; reason: string; tools?: string[]; everyTool: boolean }[];
+  /** The directories pull made to deliver a rule into (`createdRuleDirs` on the checkout record): the record it started from, and those it made. */
+  readonly createdRuleDirs: Set<string>;
   /** Copies that failed with an error, already reported: the pull is not synced, and the next one is full. */
   readonly failed: { name: string; tool: string }[];
   /** Tools that did not receive every skill this pull delivers: a copy there was kept, skipped or failed. */
@@ -108,13 +113,16 @@ export interface DeliveryLedger {
 
 export function openLedger(
   previous: DeliveredHashes | undefined, agentModels?: AgentModelRecords, otherRecords: DeliveredHashes = {},
+  createdRuleDirs: Iterable<string> = [], commandHashes?: DeliveredHashes,
 ): DeliveryLedger {
   return {
     previous,
     hashes: { ...previous },
+    commandHashes: { ...commandHashes },
     kept: [],
     members: [],
     otherRecords,
+    createdRuleDirs: new Set(createdRuleDirs),
     held: [],
     failed: [],
     toolsMissingSkills: new Set(),
@@ -829,6 +837,29 @@ export async function removeDelivered(ledger: DeliveryLedger | undefined, dest: 
   await remove(dest);
 
   if (ledger) forgetDelivered(ledger.hashes, dest);
+}
+
+/** Make `dir` to deliver a rule into, recording the topmost directory that was missing as one pull made (#2447). */
+export async function ensureRuleDir(ledger: DeliveryLedger | undefined, dir: string): Promise<void> {
+  let made: string | undefined;
+
+  for (let at = path.resolve(dir); !await fse.pathExists(at) && path.dirname(at) !== at; at = path.dirname(at)) made = at;
+
+  await ensureDir(dir);
+
+  if (made !== undefined) ledger?.createdRuleDirs.add(made);
+}
+
+/** Whether pull made `dir`: it is a directory on record as made, or under one. */
+export function madeRuleDir(ledger: DeliveryLedger, dir: string): boolean {
+  return [...ledger.createdRuleDirs].some((made) => isWithin(dir, made));
+}
+
+/** Take `dir` and the made directories under it off the record, once it is gone. */
+export function forgetRuleDir(ledger: DeliveryLedger, dir: string): void {
+  for (const made of ledger.createdRuleDirs) {
+    if (isWithin(made, dir)) ledger.createdRuleDirs.delete(made);
+  }
 }
 
 /**

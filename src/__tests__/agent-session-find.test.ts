@@ -331,6 +331,21 @@ describe('AgentSession.find on OpenCode', () => {
     ]);
   });
 
+  it('uses the OpenCode message id only once when text follows a tool call in the same reply', async () => {
+    const session = opencodeExportFixture();
+    const reply = session.messages[1];
+    reply.content = [
+      { type: 'tool', id: 'call_1', name: 'read', state: { status: 'completed' } },
+      { type: 'text', text: 'Found the answer.' },
+    ];
+    plantOpencodeSession(dataHome, session);
+
+    const { messages } = await getAdapter('opencode').readSession({ sessionId: session.info.id });
+    expect(messages[1].messageId).toBe(reply.id);
+    expect(messages[3]).toMatchObject({ role: 'assistant', content: [{ type: 'text', text: 'Found the answer.' }] });
+    expect(messages[3].messageId).not.toBe(reply.id);
+  });
+
   it('returns the session redacted by default, and raw when scrub is false', async () => {
     const cwd = workspace('ws');
     const sessionId = plantOpencode(cwd, `token ${SECRET}`);
@@ -341,6 +356,26 @@ describe('AgentSession.find on OpenCode', () => {
     expect(redacted).toMatchObject({ status: 'done', redactedCount: 1 });
     expect(redacted.status === 'done' && firstText(redacted.session)).not.toContain(SECRET);
     expect(raw.status === 'done' && firstText(raw.session)).toBe(`token ${SECRET}`);
+  });
+
+  it('keeps OpenCode sessions readable when one timestamp is outside the Date range', async () => {
+    const cwd = workspace('ws');
+    const other = plantOpencode(cwd);
+    const session = opencodeExportFixture();
+    session.info.id = 'ses_ec4a5b73fffeBBBBBBBBBBBBBB';
+    session.info.location.directory = cwd;
+    session.info.time.updated = 1e18;
+    session.messages[0].time = { created: 1e18 };
+    plantOpencodeSession(dataHome, session);
+
+    const adapter = getAdapter('opencode');
+    const listed = await adapter.listConversations(cwd);
+    expect(listed.map((row) => row.sessionId).sort()).toEqual([other, session.info.id].sort());
+    const read = await adapter.readSession({ sessionId: session.info.id });
+    expect(listed.find((row) => row.sessionId === session.info.id)?.updatedAt).toBe(read.createdAt);
+    expect(read.updatedAt).toBe(read.createdAt);
+    expect(read.messages[0].timestamp).toBeUndefined();
+    expect(read.createdAt).toBe(new Date(session.info.time.created).toISOString());
   });
 
   it('reads each session the workspace lists', async () => {

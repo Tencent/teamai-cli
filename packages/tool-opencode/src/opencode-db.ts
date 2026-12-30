@@ -95,7 +95,7 @@ export async function readOpencodeDb(source: TokenSource, processes: Processes):
     const model = message.data.model?.id ?? message.data.modelID ?? '';
     requests.push({
       key: row.data.id,
-      timestamp: time ? new Date(time.created).toISOString() : '',
+      timestamp: time ? new Date(time.created).toJSON() ?? '' : '',
       model,
       tokens: usage,
       speed: 'standard',

@@ -489,6 +489,24 @@ describe('team env by directory (#1018)', () => {
       }
     });
 
+    it.skipIf(!hasShell('bash'))('Windows bash starts without awk when the selected scope has no env file', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      vi.stubEnv('SHELL', '/bin/bash');
+      const a = await project('a');
+      const start = () => runs('bash', ['-xc', 'printf "%s" "${MARKER-unset}"'], a.projectRoot ?? '');
+
+      await handler.writeResolvedEnv([], teamConfig, a);
+      const empty = start();
+      expect(empty.status, empty.stderr).toBe(0);
+      expect(empty.stdout).toBe('unset');
+      expect(empty.stderr).not.toContain('command -p awk');
+
+      await handler.writeResolvedEnv([{ key: 'MARKER', value: 'from-a' }], teamConfig, a);
+      const populated = start();
+      expect(populated.stdout).toBe('from-a');
+      expect(populated.stderr).toContain('command -p awk');
+    });
+
     // A row the CLI takes for malformed (registry rows name absolute paths) routes no shell either.
     it.each([
       { field: 'env.sh', index: 2 },
@@ -1235,6 +1253,30 @@ describe('team env by directory (#1018)', () => {
       await handler.writeResolvedEnv([{ key: 'MARKER', value: 'from-a' }], optedOut, a);
 
       expect(await fse.readFile(bashrc, 'utf-8')).toBe(after(bBlock));
+    });
+
+    it.each([
+      { profile: 'member settings', initial: 'export EDITOR=vim\n', linked: false },
+      { profile: 'only the loader', initial: '', linked: false },
+      { profile: 'only the loader and a link to it', initial: '', linked: true },
+    ])('removes the loader when the last scope opts out of a profile with $profile', async ({ initial, linked }) => {
+      vi.stubEnv('SHELL', '/bin/zsh');
+      const user = { ...await project('a'), scope: 'user', projectRoot: undefined, dataHome: undefined } as LocalConfig;
+      const other = await project('b');
+      const profile = path.join(homeDir, '.zshenv');
+      const optedOut = { ...teamConfig, sharing: { ...teamConfig.sharing, env: { injectShellProfile: false } } } as TeamaiConfig;
+      if (initial) await fse.writeFile(profile, initial);
+      if (linked) await fse.symlink('.zshenv', path.join(homeDir, '.zshrc'));
+      await handler.writeResolvedEnv([], teamConfig, user);
+      await handler.writeResolvedEnv([], teamConfig, other);
+
+      await handler.writeResolvedEnv([], optedOut, other);
+      expect(await blocksIn(profile)).toBe(1);
+      await handler.writeResolvedEnv([], optedOut, user);
+      if (initial || linked) expect(await fse.readFile(profile, 'utf-8')).toBe(initial);
+      else expect(await fse.pathExists(profile)).toBe(false);
+      await handler.writeResolvedEnv([], teamConfig, user);
+      expect(await blocksIn(profile)).toBe(1);
     });
 
     // Opting out takes away every way this scope's env reached a shell. An
@@ -2005,6 +2047,13 @@ describe('team env by directory (#1018)', () => {
         expect(shellSees('zsh', a.projectRoot ?? '', 'MARKER')).toBe('from-a');
         const { log } = await import('@teamai/shared/log');
         expect(vi.mocked(log.warn).mock.calls.some(([message]) => String(message).includes('user scope'))).toBe(warns);
+
+        if (loads) {
+          await fse.remove(path.join(homeDir, '.teamai', 'env-scopes'));
+          const optedOut = { ...teamConfig, sharing: { ...teamConfig.sharing, env: { injectShellProfile: false } } } as TeamaiConfig;
+          await handler.writeResolvedEnv([], optedOut, a);
+          expect(shellSees('zsh', elsewhere, 'USER_ONLY')).toBe(loads);
+        }
       });
     });
   });

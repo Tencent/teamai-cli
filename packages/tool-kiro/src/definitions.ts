@@ -5,6 +5,7 @@ export const tools = {
   kiro: {
     home: { dir: '.kiro' },
     skillLoad: 'unknown',
+    commands: { user: 'prompts', project: '.kiro/prompts', evidence: 'docs' },
     skills: UNKNOWN_READS,
     rules: {
       user: { channel: 'dir', format: 'kiro-steering', reads: [{ base: 'home', path: '.kiro/steering', evidence: 'docs' }] },

@@ -73,4 +73,31 @@ describe('the start and the end of a stream', () => {
   it('keeps the start and the end of a longer one, a newline where the middle was', () => {
     expect(endsOf(['abc', 'defgh', 'ijk', 'lm'])).toBe('abcd\nklm');
   });
+
+  it('keeps a whole surrogate pair that straddles the head and tail', () => {
+    expect(endsOf(['abc', '😀xy'])).toBe('abc😀xy');
+  });
+
+  it('does not leave a dangling high surrogate when truncating the head', () => {
+    expect(endsOf(['abc😀xy', 'z'])).toBe('abc\nxyz');
+  });
+
+  it('never refills a shortened head from a later chunk', () => {
+    expect(endsOf(['abc😀', '😀x', '😀z'])).toBe('abc\n😀z');
+    expect(endsOf(['abc😀xy\n', '{}\n'])).toBe('abc\n{}\n');
+  });
+
+  it.each([
+    ['abc😀xy', 'abc😀xy'],
+    ['abc😀xy\n{}\n', 'abc\n{}\n'],
+    ['a😀bc😀de😀fg', 'a😀b\nfg'],
+  ])('keeps the same output for every split of %j', (source, expected) => {
+    for (let first = 1; first < source.length; first += 1) {
+      for (let second = first + 1; second < source.length; second += 1) {
+        const chunks = [source.slice(0, first), source.slice(first, second), source.slice(second)];
+
+        expect(endsOf(chunks)).toBe(expected);
+      }
+    }
+  });
 });

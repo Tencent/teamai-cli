@@ -157,6 +157,7 @@ Git을 기반으로 세 층의 역량을 구축합니다:
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill
 - [Usage Guide](docs/usage-guide.md) — setup, onboarding, daily workflows, and commands
+- [슬래시 명령](docs/guide/sharing.md#slash-commands) — 단일 Markdown 파일로 작성한 명령을 지원 도구에만 동기화하며 skill로 자동 변환하지 않습니다
 - [Product Overview](docs/product-overview.md) — architecture, distribution controls, and capability details
 - [Git Providers](docs/guide/providers.md) — supported repository providers
 - [Windows Setup](docs/guide/windows.md) — hooks and shell configuration

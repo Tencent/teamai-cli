@@ -19,13 +19,12 @@
  */
 
 import type { Command } from 'commander';
-import { z } from 'zod';
-import { readRegularFileSync } from '@teamai/shared/regular-file';
 import path from 'node:path';
 import { listAvailablePlatforms, listInstalledPlatforms } from './adapters/index.js';
 import { resumeCommand } from './adapters/platform-facts.js';
 import {
   AgentSession,
+  hasPiSessionDir,
   noAdapter,
   recordedToolRoots,
   toolRootsLookup,
@@ -57,6 +56,7 @@ import {
   confirmUnredactedArchive,
   deriveArchiveIdentity,
   listedCounts,
+  sessionPreview,
   listSource,
   pullArchive,
   pushToRemote,
@@ -97,9 +97,6 @@ function archivedSessions(
   return found;
 }
 
-/** The part of `<workspace>/.pi/settings.json` that moves the workspace's sessions. */
-const PiSessionDirSettingsSchema = z.object({ sessionDir: z.string() });
-
 /**
  * Pi can move a workspace's sessions with `<workspace>/.pi/settings.json`.
  * Its native global scan cannot discover those arbitrary directories, so --all
@@ -113,15 +110,7 @@ async function listPushSource(platform: string, cwd: string, all: boolean) {
   const workspaces = await dashboardWorkspaces([]);
 
   const roots = [...new Set([cwd, ...workspaces.filter((workspace) => workspace.scope === 'project').flatMap((workspace) => workspace.roots)])]
-    .filter((root) => {
-      try {
-        const settings = PiSessionDirSettingsSchema.safeParse(JSON.parse(readRegularFileSync(path.join(root, '.pi', 'settings.json'), 'utf8')));
-
-        return settings.success && settings.data.sessionDir.trim().length > 0;
-      } catch {
-        return false;
-      }
-    });
+    .filter(hasPiSessionDir);
 
   const scoped = await Promise.all(roots.map(async (root) => {
     const listed = await AgentSession.list({ platforms: [platform], cwd: root });
@@ -467,7 +456,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         console.log(`\nDry-run: would archive ${selected.length} session(s) from ${source}:`);
 
         for (const m of selected) {
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${safeText(m.title).slice(0, 50)}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50, '')}${listedCounts(m)}`);
         }
 
         console.log(`  Repo root: ${repoRoot}`);
@@ -488,8 +477,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
         console.log(`\nAbout to push ${selected.length} session(s) from ${source}:`);
 
         for (const m of selected) {
-          const title = safeText(m.title);
-          console.log(`  ${m.sessionId.slice(0, 8)}  ${title.length > 50 ? title.slice(0, 50) + '...' : title}${listedCounts(m)}`);
+          console.log(`  ${m.sessionId.slice(0, 8)}  ${sessionPreview(m.title, 50)}${listedCounts(m)}`);
         }
 
         const ans = await ask('\nPush all of the above? (y/N): ');
@@ -1036,8 +1024,7 @@ export function registerSessionFlowCommands(sessionCmd: Command): void {
       for (let i = 0; i < results.length; i++) {
         const hit = results[i];
         const date = hit.createdAt ? hit.createdAt.slice(0, 10) : 'unknown';
-        const snippet = safeText(hit.snippet);
-        const snippetShown = snippet.length > 150 ? snippet.slice(0, 150) + '...' : snippet;
+        const snippetShown = sessionPreview(hit.snippet, 150);
         console.log(`  [${i + 1}] ${safeText(hit.sessionName)} (${safeText(hit.author)}, ${date})`);
         // Two significant digits: a match only in tool output scores well under 0.1, and one decimal printed 0.0.
         console.log(`      Score: ${Number(hit.score.toPrecision(2))}`);

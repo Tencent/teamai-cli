@@ -157,6 +157,7 @@ Git を基盤に、3 層の能力を構築します：
 
 - [Getting Started](docs/guide/getting-started.md) — set up a team, join one, or share a skill
 - [Usage Guide](docs/usage-guide.md) — setup, onboarding, daily workflows, and commands
+- [スラッシュコマンド](docs/guide/sharing.md#slash-commands) — Markdown 1 ファイルのコマンドを対応ツールにのみ同期し、skill には自動変換しません
 - [Product Overview](docs/product-overview.md) — architecture, distribution controls, and capability details
 - [Git Providers](docs/guide/providers.md) — supported repository providers
 - [Windows Setup](docs/guide/windows.md) — hooks and shell configuration

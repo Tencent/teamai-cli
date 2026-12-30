@@ -6,12 +6,13 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { readMarkdown } from './read-markdown.js';
 
 const root = process.cwd();
+const markdownExtension = /\.md$/i;
 
 function markdownFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const file = path.join(dir, entry.name);
 
-    return entry.isDirectory() ? markdownFiles(file) : entry.name.endsWith('.md') ? [file] : [];
+    return entry.isDirectory() ? markdownFiles(file) : markdownExtension.test(entry.name) ? [file] : [];
   });
 }
 
@@ -65,14 +66,20 @@ function readDocument(file: string) {
       for (let suffix = 1; headings.has(id); suffix += 1) id = `${base}-${suffix}`;
       headings.add(id);
     } else if (node.type === 'html') {
-      const html = node.value.replace(/<!--[\s\S]*?-->/g, '');
+      const html = node.value.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ' '));
 
-      for (const tag of html.matchAll(/<a\b(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
+      for (const tag of html.matchAll(/<a(?=\s)(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi)) {
         for (const match of tag[0].matchAll(/\s+([^\s"'=<>`]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
-          if (!/^(?:id|name)$/i.test(match[1] ?? '')) continue;
-          const id = match[2] ?? match[3] ?? match[4];
+          const attribute = match[1]?.toLowerCase();
+          const value = match[2] ?? match[3] ?? match[4];
 
-          if (id) explicitAnchors.add(decodeEntities(id));
+          if (!value) continue;
+
+          if (attribute === 'id' || attribute === 'name') explicitAnchors.add(decodeEntities(value));
+          else if (attribute === 'href' && node.position) {
+            const line = node.position.start.line + html.slice(0, tag.index).split('\n').length - 1;
+            links.push({ line, url: decodeEntities(value) });
+          }
         }
       }
     } else if (node.type === 'definition') {
@@ -127,7 +134,13 @@ for (const file of files) {
 
     const target = path.resolve(path.dirname(file), relative || path.basename(file));
 
-    if (!target.endsWith('.md') || !fs.existsSync(target)) continue;
+    if (path.isAbsolute(relative) || !markdownExtension.test(target)) continue;
+
+    if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile()) {
+      console.error(`${path.relative(root, file).split(path.sep).join('/')}:${line} links ${link}, which has no target page.`);
+      process.exitCode = 1;
+      continue;
+    }
 
     const fragment = link.slice(hash + 1);
     let anchor = fragment;

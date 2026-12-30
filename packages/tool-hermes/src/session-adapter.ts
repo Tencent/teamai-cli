@@ -76,11 +76,15 @@ function toolCallsOf(stored: string | null): ContentBlock[] {
 
   try { parsed = JSON.parse(stored); } catch { return []; }
 
-  const calls = z.array(StoredToolCall).safeParse(parsed);
+  const calls = z.array(z.unknown()).safeParse(parsed);
 
   if (!calls.success) return [];
 
-  return calls.data.flatMap((call) => {
+  return calls.data.flatMap((value) => {
+    const result = StoredToolCall.safeParse(value);
+
+    if (!result.success) return [];
+    const call = result.data;
     const name = call.function?.name ?? call.name;
     const callId = call.id ?? call.call_id;
 
@@ -174,13 +178,22 @@ export class HermesAdapter extends AgentAdapter {
   private async sessions(sessionId?: string): Promise<SessionRow[]> {
     if (sessionId !== undefined && !isSafeSessionFileId(sessionId)) return [];
     const id = sessionId === undefined ? '' : ` AND id = '${sessionId}'`;
+    const direct = `LOWER(source) IN (${SOURCE_SQL})`;
 
-    const raw = await this.query(
+    const select = (sources: string) => this.query(
       'SELECT id, source, model, cwd, title, started_at, ended_at, last_activity_at, message_count ' +
-      `FROM sessions WHERE (LOWER(source) IN (${SOURCE_SQL}) OR ` +
-      `(LOWER(source) = 'local' AND LOWER(created_source) IN (${LOCAL_SOURCE_SQL})))${id} ` +
-      'ORDER BY COALESCE(last_activity_at, ended_at, started_at) DESC;',
+      `FROM sessions WHERE (${sources})${id} ORDER BY COALESCE(last_activity_at, ended_at, started_at) DESC;`,
     );
+
+    let raw: unknown[];
+
+    try {
+      raw = await select(`${direct} OR (LOWER(source) = 'local' AND LOWER(created_source) IN (${LOCAL_SOURCE_SQL}))`);
+    } catch (error) {
+      // Without created_source a local session cannot be distinguished from a chat session.
+      if (!(error instanceof Error) || !/no such column: created_source\b/.test(error.message)) throw error;
+      raw = await select(direct);
+    }
 
     return raw.flatMap((value) => {
       const row = SessionRow.safeParse(value);
@@ -191,20 +204,24 @@ export class HermesAdapter extends AgentAdapter {
 
   private async messages(sessionId: string): Promise<MessageRow[]> {
     const from = `FROM messages WHERE session_id = '${sessionId}' AND (active = 1 OR compacted = 1) ORDER BY id;`;
+
+    const select = (classification: string) => this.query(
+      'SELECT id, role, content, tool_call_id, tool_calls, tool_name, timestamp, finish_reason, reasoning, reasoning_content, ' +
+      `${classification} ${from}`,
+    );
+
     let raw: unknown[];
 
     try {
-      raw = await this.query(
-        'SELECT id, role, content, tool_call_id, tool_calls, tool_name, timestamp, finish_reason, reasoning, reasoning_content, display_kind, _compressed_summary ' + from,
-      );
+      raw = await select('display_kind, _compressed_summary');
     } catch (error) {
-      // Older Hermes stores predate both classification columns. Keep those
-      // sessions readable; their user rows were all ordinary prompts because
-      // the operational row kinds did not exist in that schema yet.
-      if (!(error instanceof Error) || !/no such column: (?:display_kind|_compressed_summary)/.test(error.message)) throw error;
-      raw = await this.query(
-        'SELECT id, role, content, tool_call_id, tool_calls, tool_name, timestamp, finish_reason, reasoning, reasoning_content, NULL AS display_kind, 0 AS _compressed_summary ' + from,
-      );
+      const missing = error instanceof Error && /no such column: (display_kind|_compressed_summary)\b/.exec(error.message);
+
+      if (!missing) throw error;
+
+      // Hermes added display_kind before _compressed_summary.
+      const kind = missing[1] === 'display_kind' ? 'NULL AS display_kind' : 'display_kind';
+      raw = await select(`${kind}, 0 AS _compressed_summary`);
     }
 
     return raw.flatMap((value) => {

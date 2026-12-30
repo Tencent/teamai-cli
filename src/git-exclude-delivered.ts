@@ -34,7 +34,7 @@ import { log } from '@teamai/shared/log';
 /** The writers of a pull, as `gitExcludePaths` keys them. */
 export const WRITER_IDS = [
   'skills', 'rules', 'agents', 'docs', 'builtin', 'sources', 'instructions', 'hooks', 'coauthor', 'teamai-only',
-  'workflow-skills',
+  'workflow-skills', 'commands',
 ] as const;
 
 export type WriterId = (typeof WRITER_IDS)[number];

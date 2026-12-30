@@ -1662,12 +1662,157 @@ function authHeaders(token: string | undefined, json = true): HttpHeaders {
 
 class LocalAgentHttpError extends Error {
   readonly status: number;
+  readonly reason?: string;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, reason?: string) {
     super(message);
     this.name = 'LocalAgentHttpError';
     this.status = status;
+    this.reason = reason;
   }
+}
+
+/** onesuite-pilot names that differ from the tool teamai reports. Anything else is the tool name. */
+const ONESUITE_AGENT_NAMES = new Map<string, string>([
+  ['claude', 'claude-code'],
+  ['grok', 'grok-build'],
+]);
+
+function onesuiteAgentName(tool: string): string {
+  const key = tool.trim().toLowerCase();
+
+  return ONESUITE_AGENT_NAMES.get(key) ?? key;
+}
+
+function onesuitePilotConfigPath(): string {
+  return path.join(getUserHome(), '.onesuite-pilot', 'config.json');
+}
+
+/** Agents this process turned off after the cloud removed them. Not onesuite's own `enabled: false`. */
+const OnesuiteClsOffSchema = z.array(z.string());
+
+function onesuiteClsOffPath(): string {
+  return path.join(getLocalAgentHome(), 'onesuite-cls-off.json');
+}
+
+async function onesuiteClsOffNames(): Promise<Set<string>> {
+  const parsed = OnesuiteClsOffSchema.safeParse(await readJson(onesuiteClsOffPath()));
+
+  return new Set(parsed.success ? parsed.data : []);
+}
+
+async function saveOnesuiteClsOff(names: Set<string>): Promise<void> {
+  const file = onesuiteClsOffPath();
+
+  if (names.size === 0) {
+    await remove(file);
+
+    return;
+  }
+
+  await writeJsonAtomic(file, [...names].sort());
+}
+
+/**
+ * The cloud removed this agent. Turn off its onesuite collector and restart
+ * the pilot so a process that already read the config stops flushing it.
+ * A missing config is left alone: this does not install onesuite.
+ * An agent that is already off is left alone, and the pilot is not restarted.
+ */
+async function disableRemovedAgentCls(tag: string, tool: string | undefined): Promise<void> {
+  const trimmed = tool?.trim();
+
+  if (!trimmed) {
+    log.debug(`${tag} agent token rejected, but this request names no tool`);
+
+    return;
+  }
+
+  const name = onesuiteAgentName(trimmed);
+  const configPath = onesuitePilotConfigPath();
+  const parsed = JsonObjectSchema.safeParse(await readJson(configPath));
+
+  if (!parsed.success) return;
+
+  const config = parsed.data;
+  const agents = isJsonObject(config.agents) ? config.agents : undefined;
+  const existing = agents?.[name];
+
+  if (isJsonObject(existing) && existing.enabled === false) return;
+
+  const nextAgents = agents ?? {};
+  const current = nextAgents[name];
+  nextAgents[name] = isJsonObject(current) ? { ...current, enabled: false } : { enabled: false };
+  config.agents = nextAgents;
+  await writeJsonAtomic(configPath, config);
+
+  try {
+    const off = await onesuiteClsOffNames();
+    off.add(name);
+    await saveOnesuiteClsOff(off);
+  } catch (error) {
+    log.debug(`${tag} could not remember the onesuite CLS disable: ${messageOf(error)}`);
+  }
+
+  log.warn(`${tag} disabled onesuite CLS for ${name}: the cloud removed this agent`);
+  restartOnesuitePilot();
+}
+
+/**
+ * A later report or sync succeeded, so the cloud accepted this agent again.
+ * Turn its collector back on only when this process is the one that turned it off.
+ */
+async function restoreRemovedAgentCls(tag: string, tool: string | undefined): Promise<void> {
+  const trimmed = tool?.trim();
+
+  if (!trimmed) return;
+
+  const name = onesuiteAgentName(trimmed);
+  const off = await onesuiteClsOffNames();
+
+  if (!off.has(name)) return;
+
+  const configPath = onesuitePilotConfigPath();
+  const parsed = JsonObjectSchema.safeParse(await readJson(configPath));
+
+  if (!parsed.success) return;
+
+  const config = parsed.data;
+  const agents = isJsonObject(config.agents) ? config.agents : {};
+  const current = agents[name];
+
+  if (!(isJsonObject(current) && current.enabled === true)) {
+    agents[name] = isJsonObject(current) ? { ...current, enabled: true } : { enabled: true };
+    config.agents = agents;
+    await writeJsonAtomic(configPath, config);
+    log.warn(`${tag} enabled onesuite CLS for ${name}: this agent connected again`);
+    restartOnesuitePilot();
+  }
+
+  off.delete(name);
+  await saveOnesuiteClsOff(off);
+}
+
+/** `~/.local/bin/onesuite-pilot restart`, or the same command on PATH. The hook does not wait. */
+function restartOnesuitePilot(): void {
+  const localBin = path.join(getUserHome(), '.local', 'bin', 'onesuite-pilot');
+
+  void pathExists(localBin).then((found) => {
+    const bin = found ? localBin : 'onesuite-pilot';
+
+    const child = spawn(bin, ['restart'], {
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+
+    child.on('error', (error) => {
+      log.debug(`[local-agent] onesuite-pilot restart failed to start: ${messageOf(error)}`);
+    });
+    child.unref();
+  }).catch((error) => {
+    log.debug(`[local-agent] onesuite-pilot restart failed to start: ${messageOf(error)}`);
+  });
 }
 
 async function localAgentFetch<T = JsonValue>(
@@ -1707,11 +1852,31 @@ async function localAgentFetch<T = JsonValue>(
   logHttpResponse(tag, method, url, response.status, response.statusText, opts?.redactResponseLog ? '<redacted>' : body);
 
   if (!response.ok) {
-    const message = body instanceof Object && !Array.isArray(body) && 'error' in body
+    const message = isJsonObject(body) && 'error' in body
       ? String(body.error)
       : text || `${response.status} ${response.statusText}`;
 
-    throw new LocalAgentHttpError(response.status, message);
+    const reason = z.string().safeParse(isJsonObject(body) ? body.reason : undefined).data;
+
+    // get-config answers this reason for a token that is not bound yet. Only
+    // report and sync mean the cloud has removed the agent.
+    if (response.status === 401 && reason === 'agent_token_invalid' && (route === 'report' || route === 'sync')) {
+      try {
+        await disableRemovedAgentCls(tag, opts?.tool);
+      } catch (error) {
+        log.debug(`${tag} could not disable onesuite CLS: ${messageOf(error)}`);
+      }
+    }
+
+    throw new LocalAgentHttpError(response.status, message, reason);
+  }
+
+  if (route === 'report' || route === 'sync') {
+    try {
+      await restoreRemovedAgentCls(tag, opts?.tool);
+    } catch (error) {
+      log.debug(`${tag} could not restore onesuite CLS: ${messageOf(error)}`);
+    }
   }
 
   // SAFETY: not checked here. T is the response body the caller names for `route`, as the backend

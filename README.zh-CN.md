@@ -163,6 +163,7 @@ teamai init https://github.com/your-org/your-repo --scope user
 
 - [快速开始](docs/guide/zh-CN/getting-started.md) — 搭建团队、加入团队或分享 skill
 - [使用指南](docs/usage-guide.zh-CN.md) — 安装、成员接入、日常流程与命令参考
+- [斜杠命令](docs/guide/zh-CN/sharing.md#斜杠命令) — 每条命令一个 Markdown 文件，仅同步到原生支持的工具，不自动转为 skill
 - [产品概览](docs/product-overview.zh-CN.md) — 架构、分发策略与能力详解
 - [Git Provider](docs/guide/zh-CN/providers.md) — 支持的代码托管平台
 - [Windows 配置](docs/guide/zh-CN/windows.md) — Hook 与 Shell 配置
