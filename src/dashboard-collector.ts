@@ -723,17 +723,22 @@ async function waitForCopilotRunUsage(
   transcriptPath: string,
   marker: CopilotRunMarker,
 ): Promise<CopilotUsageObservation> {
+  // Keep per-model requests while waiting for late session totals.
+  let partial: CopilotUsageObservation = { shutdownObserved: false };
+
   for (let attempt = 0; attempt < COPILOT_USAGE_MAX_ATTEMPTS; attempt++) {
     const observed = await readCopilotUsageForRun(transcriptPath, marker);
 
     if (observed.tokens) return observed;
+
+    if (observed.requests?.length) partial = observed;
 
     if (attempt < COPILOT_USAGE_MAX_ATTEMPTS - 1) {
       await new Promise((resolve) => setTimeout(resolve, COPILOT_USAGE_RETRY_MS));
     }
   }
 
-  return { shutdownObserved: false };
+  return partial;
 }
 
 /** Resolve Copilot's local event log without accepting path traversal via sessionId. */
