@@ -204,20 +204,24 @@ export class HermesAdapter extends AgentAdapter {
 
   private async messages(sessionId: string): Promise<MessageRow[]> {
     const from = `FROM messages WHERE session_id = '${sessionId}' AND (active = 1 OR compacted = 1) ORDER BY id;`;
+
+    const select = (classification: string) => this.query(
+      'SELECT id, role, content, tool_call_id, tool_calls, tool_name, timestamp, finish_reason, reasoning, reasoning_content, ' +
+      `${classification} ${from}`,
+    );
+
     let raw: unknown[];
 
     try {
-      raw = await this.query(
-        'SELECT id, role, content, tool_call_id, tool_calls, tool_name, timestamp, finish_reason, reasoning, reasoning_content, display_kind, _compressed_summary ' + from,
-      );
+      raw = await select('display_kind, _compressed_summary');
     } catch (error) {
-      // Older Hermes stores predate both classification columns. Keep those
-      // sessions readable; their user rows were all ordinary prompts because
-      // the operational row kinds did not exist in that schema yet.
-      if (!(error instanceof Error) || !/no such column: (?:display_kind|_compressed_summary)/.test(error.message)) throw error;
-      raw = await this.query(
-        'SELECT id, role, content, tool_call_id, tool_calls, tool_name, timestamp, finish_reason, reasoning, reasoning_content, NULL AS display_kind, 0 AS _compressed_summary ' + from,
-      );
+      const missing = error instanceof Error && /no such column: (display_kind|_compressed_summary)\b/.exec(error.message);
+
+      if (!missing) throw error;
+
+      // Hermes added display_kind before _compressed_summary.
+      const kind = missing[1] === 'display_kind' ? 'NULL AS display_kind' : 'display_kind';
+      raw = await select(`${kind}, 0 AS _compressed_summary`);
     }
 
     return raw.flatMap((value) => {

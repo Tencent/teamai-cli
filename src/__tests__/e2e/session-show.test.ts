@@ -76,16 +76,18 @@ describe('teamai session show', () => {
     fs.mkdirSync(path.dirname(db), { recursive: true });
     execFileSync(String(findSqlite3()), [db, [
       'CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, cwd TEXT, title TEXT, started_at REAL, ended_at REAL, last_activity_at REAL, message_count INTEGER);',
-      'CREATE TABLE messages (id INTEGER, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL, finish_reason TEXT, reasoning TEXT, reasoning_content TEXT, active INTEGER, compacted INTEGER);',
-      `INSERT INTO sessions VALUES ('${HERMES_SESSION}', 'cli', 'anthropic/claude-sonnet', '${app}', 'Fix the parser', 1793761200, 1793761260, 1793761260, 2);`,
+      'CREATE TABLE messages (id INTEGER, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL, finish_reason TEXT, reasoning TEXT, reasoning_content TEXT, active INTEGER, compacted INTEGER, display_kind TEXT);',
+      `INSERT INTO sessions VALUES ('${HERMES_SESSION}', 'cli', 'anthropic/claude-sonnet', '${app}', 'Fix the parser', 1793761200, 1793761260, 1793761260, 3);`,
       hasOrigin ? "ALTER TABLE sessions ADD COLUMN created_source TEXT; UPDATE sessions SET source = 'local', created_source = 'cli';" : '',
-      `INSERT INTO messages VALUES (1, '${HERMES_SESSION}', 'user', 'Fix the parser so it keeps comments', NULL, NULL, NULL, 1793761201, NULL, NULL, NULL, 1, 0);`,
-      `INSERT INTO messages VALUES (2, '${HERMES_SESSION}', 'assistant', 'The parser now keeps comments.', NULL, NULL, NULL, 1793761202, 'stop', NULL, NULL, 1, 0);`,
+      `INSERT INTO messages VALUES (0, '${HERMES_SESSION}', 'user', 'Switched model', NULL, NULL, NULL, 1793761200, NULL, NULL, NULL, 1, 0, 'model_switch');`,
+      `INSERT INTO messages VALUES (1, '${HERMES_SESSION}', 'user', 'Fix the parser so it keeps comments', NULL, NULL, NULL, 1793761201, NULL, NULL, NULL, 1, 0, NULL);`,
+      `INSERT INTO messages VALUES (2, '${HERMES_SESSION}', 'assistant', 'The parser now keeps comments.', NULL, NULL, NULL, 1793761202, 'stop', NULL, NULL, 1, 0, NULL);`,
     ].join(' ')]);
 
     const shown = teamai('session', 'show', HERMES_SESSION, '--source', 'hermes');
 
     expect(shown.code, shown.stderr).toBe(0);
+    expect(shown.stdout).not.toContain('Switched model');
     expect(shown.stdout).toContain('Fix the parser so it keeps comments');
     expect(shown.stdout).toContain('The parser now keeps comments.');
 
