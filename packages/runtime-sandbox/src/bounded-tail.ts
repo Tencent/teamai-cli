@@ -51,27 +51,44 @@ export function boundedTail(max = TAIL_CHARS): BoundedTail {
   };
 }
 
+/** Move the cut back one unit only if it would split a surrogate pair. */
+function cutBetweenCharacters(text: string, at: number): number {
+  const before = text.charCodeAt(at - 1);
+  const after = text.charCodeAt(at);
+
+  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff ? at - 1 : at;
+}
+
 /**
  * The start and the end of a stream: its first `head` code units, and the last `tail` once it outgrew both, a newline
  * between them so the line the cut runs through cannot join another. A reader of JSON lines then finds a tool's first
  * lines (Codex's thread) and its last (the reply), whatever it printed between.
  */
 export function boundedEnds({ head, tail }: { head: number; tail: number }): BoundedTail {
+  let whole: string | undefined = '';
   let start = '';
-  let pushed = 0;
   const end = boundedTail(tail);
 
   return {
     push(chunk) {
-      pushed += chunk.length;
-      const room = head - start.length;
+      if (whole === undefined) {
+        end.push(chunk);
 
-      if (room > 0) start += chunk.slice(0, room);
+        return;
+      }
 
-      if (chunk.length > room) end.push(chunk.slice(Math.max(room, 0)));
+      whole += chunk;
+
+      if (whole.length <= head + tail) return;
+
+      // Refilling a shortened prefix from a later chunk can steal the opening brace of a JSON result.
+      const kept = cutBetweenCharacters(whole, head);
+      start = whole.slice(0, kept);
+      end.push(whole.slice(kept));
+      whole = undefined;
     },
     text() {
-      return pushed > head + tail ? `${start}\n${end.text()}` : `${start}${end.text()}`;
+      return whole ?? `${start}\n${end.text()}`;
     },
   };
 }
