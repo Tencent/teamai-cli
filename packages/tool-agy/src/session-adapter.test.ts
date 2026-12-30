@@ -164,6 +164,33 @@ describe.skipIf(!HAS_SQLITE3)('agy session reading', () => {
     expect(results).toEqual([expect.objectContaining({ isError: true, content: expect.stringContaining('Team policy RMRF-7731') })]);
   });
 
+  it('keeps the valid calls and results beside a malformed tool call', async () => {
+    const extra = [
+      { step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-10-28T23:53:36Z', content: 'Checking both files', tool_calls: [
+        { name: 'read_file', args: { Path: '"/tmp/a.ts"' } },
+        { args: { Path: '"/tmp/broken.ts"' } },
+        { name: 'read_file', args: { Path: '"/tmp/b.ts"' } },
+      ] },
+      { step_index: 6, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-10-28T23:53:37Z', content: 'a.ts contents' },
+      { step_index: 7, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: '2026-10-28T23:53:37Z', content: 'b.ts contents' },
+    ];
+    fs.appendFileSync(transcriptOf(SKILL), extra.map((step) => JSON.stringify(step)).join('\n') + '\n');
+
+    const session = await new AgyAdapter([root], HOST_PROCESSES).readSession({ sessionId: SKILL });
+    const [call, first, second] = session.messages.slice(-3);
+    expect(call).toMatchObject({
+      role: 'assistant',
+      content: [
+        { type: 'text', text: 'Checking both files' },
+        { type: 'tool_call', toolName: 'read_file', arguments: { Path: '/tmp/a.ts' } },
+        { type: 'tool_call', toolName: 'read_file', arguments: { Path: '/tmp/b.ts' } },
+      ],
+    });
+    const callIds = call.content.flatMap((block) => block.type === 'tool_call' ? [block.callId] : []);
+    expect(first).toMatchObject({ role: 'user', content: [{ type: 'tool_result', callId: callIds[0], content: 'a.ts contents', isError: false }] });
+    expect(second).toMatchObject({ role: 'user', content: [{ type: 'tool_result', callId: callIds[1], content: 'b.ts contents', isError: false }] });
+  });
+
   it('finds a session by id, and only in its own workspace when one is given', async () => {
     const adapter = new AgyAdapter([root], HOST_PROCESSES);
     expect(await adapter.existingSessionId(NOTE)).toBe(NOTE);

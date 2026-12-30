@@ -23,7 +23,7 @@ import { AgentAdapter, ToolUnavailableError, type SessionMeta, type SessionReadR
 import type { ContentBlock, Message, Session } from '@teamai/tool-core/sessions/ir';
 import { dirExists, readJsonl, readJsonlHead, resolveRealCwd } from '@teamai/tool-core/sessions/fs';
 import type { JsonlRecord } from '@teamai/shared/json';
-import { JsonValueSchema, type JsonValue } from '@teamai/shared/json';
+import { JsonValueSchema, lenientList, type JsonValue } from '@teamai/shared/json';
 import { fallbackTitle } from '@teamai/tool-core/sessions/title';
 import { isSafeSessionFileId } from '@teamai/tool-core/sessions/ids';
 import { findSqlite3, snapshotSqlite } from '@teamai/tool-core/sessions/sqlite';
@@ -277,7 +277,7 @@ const Step = z.object({
   content: z.string().optional(),
   thinking: z.string().optional(),
   error: z.string().optional(),
-  tool_calls: z.array(z.object({ name: z.string(), args: z.record(z.string(), StoredArgument).optional() })).optional(),
+  tool_calls: lenientList(z.object({ name: z.string(), args: z.record(z.string(), StoredArgument).optional() })).optional(),
 });
 
 /** What the member typed: agy wraps it in `<USER_REQUEST>`, followed by metadata of its own. */
