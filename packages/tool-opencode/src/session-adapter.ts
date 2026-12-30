@@ -183,7 +183,19 @@ const ToolError = z.object({ message: z.string() });
 
 const TextPart = z.object({ text: z.string() });
 
-const iso = (epochMs: number): string => new Date(epochMs).toISOString();
+function iso(epochMs: number): string | undefined {
+  const date = new Date(epochMs);
+
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+function sessionTimes({ created, updated }: { created: number; updated: number }) {
+  const start = iso(created);
+  const end = iso(updated);
+  const createdAt = start ?? end ?? new Date(0).toISOString();
+
+  return { createdAt, updatedAt: end ?? createdAt };
+}
 
 function userContent(message: z.infer<typeof UserMessage>): ContentBlock[] {
   const content: ContentBlock[] = message.text ? [{ type: 'text', text: message.text }] : [];
@@ -280,8 +292,7 @@ function sessionFromExport(stdout: string): Session {
     title: info.title,
     cwd: info.location.directory,
     platform: 'opencode',
-    createdAt: iso(info.time.created),
-    updatedAt: iso(info.time.updated),
+    ...sessionTimes(info.time),
     messages,
     metadata: info.model ? { model: info.model.id } : {},
   };
@@ -520,8 +531,7 @@ export class OpencodeAdapter extends AgentAdapter {
       title: listed.title,
       cwd: listed.directory,
       platform: this.platform,
-      createdAt: iso(listed.created),
-      updatedAt: iso(listed.updated),
+      ...sessionTimes(listed),
       // The listing carries no message count or size, so neither is reported; exporting each
       // session to count is too slow.
     }));

@@ -358,6 +358,26 @@ describe('AgentSession.find on OpenCode', () => {
     expect(raw.status === 'done' && firstText(raw.session)).toBe(`token ${SECRET}`);
   });
 
+  it('keeps OpenCode sessions readable when one timestamp is outside the Date range', async () => {
+    const cwd = workspace('ws');
+    const other = plantOpencode(cwd);
+    const session = opencodeExportFixture();
+    session.info.id = 'ses_ec4a5b73fffeBBBBBBBBBBBBBB';
+    session.info.location.directory = cwd;
+    session.info.time.updated = 1e18;
+    session.messages[0].time = { created: 1e18 };
+    plantOpencodeSession(dataHome, session);
+
+    const adapter = getAdapter('opencode');
+    const listed = await adapter.listConversations(cwd);
+    expect(listed.map((row) => row.sessionId).sort()).toEqual([other, session.info.id].sort());
+    const read = await adapter.readSession({ sessionId: session.info.id });
+    expect(listed.find((row) => row.sessionId === session.info.id)?.updatedAt).toBe(read.createdAt);
+    expect(read.updatedAt).toBe(read.createdAt);
+    expect(read.messages[0].timestamp).toBeUndefined();
+    expect(read.createdAt).toBe(new Date(session.info.time.created).toISOString());
+  });
+
   it('reads each session the workspace lists', async () => {
     const cwd = workspace('ws');
     plantOpencode(cwd, 'first', 'ses_ec4a5b73fffeAAAAAAAAAAAAAA');
