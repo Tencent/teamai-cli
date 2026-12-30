@@ -168,6 +168,14 @@ describe('filterByTags', () => {
         expect(names).toContain('common/coding-style'); // untagged
         expect(names).not.toContain('python/tencent_standard');
     });
+
+    it('includes untagged items named like Object prototype members', () => {
+        const protoItems = [makeItem('constructor'), makeItem('hasOwnProperty')];
+
+        const result = filterByTags(protoItems, tagsConfig, ['hai'], 'skills');
+        expect(result.included.map((i) => i.name)).toEqual(['constructor', 'hasOwnProperty']);
+        expect(result.skipped).toHaveLength(0);
+    });
 });
 
 // ─── collectTagStats ───────────────────────────────────────

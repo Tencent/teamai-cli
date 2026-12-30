@@ -399,7 +399,7 @@ async function countUntaggedDeliveredSkills(localConfig: LocalConfig, tagsConfig
 
         if (desired.kind !== 'resolved') return null;
 
-        return desired.items.filter((item) => !tagsConfig.skills[item.name]?.length).length;
+        return desired.items.filter((item) => !(Object.hasOwn(tagsConfig.skills, item.name) && tagsConfig.skills[item.name]?.length)).length;
     } catch (e) {
         log.warn(`Could not count untagged skills: ${e instanceof Error ? e.message : String(e)}`);
 
