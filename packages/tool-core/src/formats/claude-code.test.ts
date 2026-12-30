@@ -34,3 +34,49 @@ describe.skipIf(process.platform === 'win32')('a Claude transcript a step left a
     expect(Date.now() - start).toBeLessThan(1_000);
   });
 });
+
+describe('Claude session titles in the conversation list', () => {
+  it('lists the same title it reads after migrating a long session', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-claude-title-'));
+    dirs.push(root);
+    const adapter = new ClaudeCodeAdapter('claude-code', path.join(root, 'projects'));
+    const timestamp = '2026-01-10T09:00:00.000Z';
+    const title = 'Recover a failed deployment';
+    const sessionId = await adapter.writeSession({
+      sessionId: '7f9c1a52-0000-4000-8000-000000000002',
+      platform: 'codex',
+      title,
+      cwd: root,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      messages: Array.from({ length: 210 }, (_, i) => ({
+        role: i % 2 ? 'assistant' : 'user',
+        content: [{ type: 'text', text: 'Check the logs' }],
+        timestamp,
+      })),
+    });
+
+    expect((await adapter.readSession({ sessionId })).title).toBe(title);
+    const listed = (await adapter.listConversations()).find((item) => item.sessionId === sessionId);
+
+    expect(listed?.title).toBe(title);
+    // A later event or an incomplete append should not hide the saved summary.
+    fs.appendFileSync(listed!.filePath!, '\n{"type":"last-prompt"}\n{"type":"summary","summary":');
+    expect((await adapter.listConversations())[0]?.title).toBe(title);
+  });
+
+  it('uses the latest nonempty summary for both listing and reading', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-claude-summary-'));
+    dirs.push(root);
+    const project = path.join(root, '-project');
+    fs.mkdirSync(project);
+    const sessionId = '7f9c1a52-0000-4000-8000-000000000003';
+    const records = ['First draft', 'Final plan', ''].map((summary) => JSON.stringify({ type: 'summary', summary }));
+
+    fs.writeFileSync(path.join(project, sessionId + '.jsonl'), records.join('\n'));
+    const adapter = new ClaudeCodeAdapter('claude-code', root);
+
+    expect((await adapter.readSession({ sessionId })).title).toBe('Final plan');
+    expect((await adapter.listConversations())[0]?.title).toBe('Final plan');
+  });
+});
