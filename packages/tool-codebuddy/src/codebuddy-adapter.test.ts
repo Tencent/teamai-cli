@@ -72,3 +72,44 @@ it.each(['codebuddy', 'workbuddy', 'workbuddypro'] as const)(
     }
   },
 );
+
+it.each(['workbuddy', 'workbuddypro'] as const)(
+  'keeps an undated %s transcript from outranking recent work',
+  async (platform) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-buddy-age-'));
+
+    try {
+      const store = path.join(root, 'projects');
+      const dir = path.join(store, encodeCwdCodeBuddy(root));
+      const adapter = family.platforms[platform].adapter(store, host);
+      const sessionId = '11111111-1234-4234-8234-123456789abc';
+      const filePath = path.join(dir, sessionId + '.jsonl');
+      const old = new Date('2021-01-01T00:00:00Z');
+      const recent = new Date('2026-01-01T00:00:00Z');
+      const message = { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Check logs' }] };
+
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(filePath, JSON.stringify(message));
+      await fs.utimes(filePath, old, old);
+      const [listed] = await adapter.listConversations(root);
+      const read = () => adapter.readSession({ sessionId, filePath });
+      const fallback = { createdAt: old.toISOString(), updatedAt: old.toISOString() };
+
+      expect(listed).toMatchObject(fallback);
+      expect(await read()).toMatchObject(fallback);
+
+      await fs.writeFile(filePath, JSON.stringify({ ...message, timestamp: recent.getTime() }));
+      await fs.utimes(filePath, old, old);
+      expect((await adapter.listConversations(root))[0].updatedAt).toBe(recent.toISOString());
+      expect((await read()).updatedAt).toBe(recent.toISOString());
+
+      const sidecar = new Date('2026-02-01T00:00:00Z');
+
+      await fs.writeFile(path.join(dir, sessionId + '.meta.json'), JSON.stringify({ updatedAt: sidecar.getTime() }));
+      expect((await adapter.listConversations(root))[0].updatedAt).toBe(sidecar.toISOString());
+      expect((await read()).updatedAt).toBe(sidecar.toISOString());
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);
