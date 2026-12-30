@@ -24,6 +24,7 @@ import { carriesResolvedValue, ensureExcludedFromGit } from './mcp-git-exclude.j
 import { log } from '@teamai/shared/log';
 import type { GlobalOptions } from './types.js';
 import { getUserHome } from '@teamai/shared/home';
+import { mcpProjectReadWarningOf } from './tool-registry.js';
 
 function displayPath(p: string): string {
   const home = getUserHome();
@@ -71,6 +72,13 @@ export async function mcpList(_options: GlobalOptions): Promise<void> {
   }
 
   const targets = await resolveMcpTargets(teamConfig, localConfig);
+
+  if (localConfig.scope === 'project') {
+    for (const warning of new Set(targets.map((target) => mcpProjectReadWarningOf(target.tool)).filter((value): value is string => value !== null))) {
+      log.warn(`⚠ ${warning}`);
+    }
+  }
+
   // The team env already resolved above: resolving it again repeats its warnings.
   const desiredContext = await buildDesiredMcpContext(teamConfig, localConfig, { teamEnv });
   const { vars } = desiredContext;

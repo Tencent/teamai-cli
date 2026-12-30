@@ -116,6 +116,7 @@ export const tools = {
       project: {
         judgedTeamaiOnly: true,
         format: 'buddy',
+        projectReadWarning: "WorkBuddy desktop may run with strict MCP config and ignore both project and local MCP files. TeamAI can deliver this workspace's servers, but WorkBuddy will load only its user MCP config. Use a user-scope TeamAI config (`teamai init ... --scope user`) or disable strict MCP config in WorkBuddy.",
         localScope: { file: { in: 'codebuddy-config-dir', path: '.codebuddy.json' }, key: 'realpath' },
         reads: [{ base: 'project', firstOf: ['.mcp.json', 'mcp.json'], when: 'cwdOnly', evidence: 'source' }],
       },

@@ -335,6 +335,13 @@ export function mcpFormatOf(tool: string): McpFormat | null {
   return null;
 }
 
+/** A warning shown when a desktop tool can ignore the project MCP channel. */
+export function mcpProjectReadWarningOf(tool: string): string | null {
+  const channel = channelsOf(tool).mcp.project;
+
+  return channel instanceof Object ? channel.projectReadWarning ?? null : null;
+}
+
 /** Tools whose own model settings teamai adds delivered models to (`receivesDeliveredModels`). */
 export type DeliveredModelTool = { [T in ToolId]: DescriptorOf<T> extends { readonly receivesDeliveredModels: true } ? T : never }[ToolId];
 
