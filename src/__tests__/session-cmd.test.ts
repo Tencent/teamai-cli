@@ -1826,7 +1826,7 @@ describe('adapters: native cwd recovery from JSONL records', () => {
   });
 });
 
-describe('codex sessions: images', () => {
+describe('codex sessions: images and tool results', () => {
   const PNG = 'iVBORw0KGgo=';
 
   it('reads an input_image of a user message as an image block', async () => {
@@ -1855,6 +1855,31 @@ describe('codex sessions: images', () => {
     const session = await new CodexAdapter('codex', sessionStoreDir('codex', { kind: 'recorded', toolRoots: undefined }), READ_HOST).readSession({ sessionId: SID });
     const images = session.messages.flatMap((m) => m.content).filter((b) => b.type === 'image');
     expect(images).toEqual([{ type: 'image', mimeType: 'image/png', data: PNG, label: 'image.png' }]);
+  });
+
+  it('retains failed tool status in Codex output without changing successful results', async () => {
+    const adapter = new CodexAdapter('codex', sessionStoreDir('codex', { kind: 'recorded', toolRoots: undefined }), READ_HOST);
+    const sid = await adapter.writeSession({
+      sessionId: 'src-tool', title: 'Check deployment', cwd: '/work/app', platform: 'claude-code',
+      createdAt: '2026-10-03T10:00:00.000Z', updatedAt: '2026-10-03T10:00:00.000Z',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Check deployment' }] },
+        { role: 'assistant', content: [
+          { type: 'tool_call', callId: 'a', toolName: 'bash', arguments: { command: 'check build' } },
+          { type: 'tool_call', callId: 'b', toolName: 'bash', arguments: { command: 'check deploy' } },
+        ] },
+        { role: 'user', content: [
+          { type: 'tool_result', callId: 'a', content: 'build', isError: false },
+          { type: 'tool_result', callId: 'b', content: 'deploy', isError: true },
+        ] },
+      ],
+    }, '/work/app');
+    const back = await adapter.readSession({ sessionId: sid });
+
+    expect(back.messages.flatMap((m) => m.content).filter((b) => b.type === 'tool_result')).toMatchObject([
+      { callId: 'a', content: 'build' },
+      { callId: 'b', content: '[tool_result (error)]\ndeploy' },
+    ]);
   });
 
   it('writes a user image as an input_image and reads it back', async () => {

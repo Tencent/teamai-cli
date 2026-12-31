@@ -67,6 +67,9 @@ export function fidelityFromSession(session: Session, targetPlatform: string): F
         if (targetPlatform === 'cursor') {
           degradedBlocks++;
           platformSpecificLosses.push('tool_result_degraded_to_text (cursor)');
+        } else if (block.isError && facts?.toolErrorAsText) {
+          degradedBlocks++;
+          platformSpecificLosses.push('tool_error_degraded_to_text (' + targetPlatform + ')');
         } else {
           preservedBlocks++;
         }
