@@ -375,7 +375,7 @@ Where the numbers come from:
 - A request keeps the cost it was recorded with, so a later price change does not rewrite past weeks. A subscription plan bills differently: read the cost as what the same work would cost on the API.
 - **Saved by caching** is what the cache reads would have cost as plain input.
 
-A model no price list knows shows **Tokens only**. When it is another name for a listed model, such as a company gateway, map it in `~/.teamai/config.yaml` (or a workspace's config) and the session's next stop prices the requests that had no price:
+A request shows **Tokens only** when the tool reports no cost and the bundled catalog has no price for its model. If the name is an alias for a listed model, such as a name used by a company gateway, map it in `~/.teamai/config.yaml` (or a workspace's config) and the session's next stop prices the requests that had no price:
 
 ```yaml
 modelAliases:
