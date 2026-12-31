@@ -21,6 +21,9 @@ describe('priceTokens', () => {
     expect(cost('claude-opus-5-5')).toBe(11_000);
     // Sonnet 5.5: input $0.002 + output $0.002 + cache read $0.0005 + 5m cache write $0.001
     expect(cost('claude-sonnet-5-5')).toBe(5_500);
+    // Opus 5.6 and Sonnet 5.6 are sold at the 5.5 rates.
+    expect(cost('claude-opus-5-6')).toBe(11_000);
+    expect(cost('claude-sonnet-5-6')).toBe(5_500);
     expect(cost('claude-opus-5')).toBe(15_000);
   });
 
@@ -39,6 +42,10 @@ describe('priceTokens', () => {
     expect(cost('gpt-6.1-sol', { input: 1_000, output: 200, cacheRead: 5_000, cacheCreation: 0 })).toBe(4_500);
     // 300,000 prompt tokens: input $1.20 + output $0.015
     expect(cost('gpt-6.1-sol', { input: 300_000, output: 1_000, cacheRead: 0, cacheCreation: 0 })).toBe(1_215_000);
+    // GPT-5.6 Sol, list price since its promotion ended: input $0.005 + output $0.006 + cached input $0.0025
+    expect(cost('gpt-5.6-sol', { input: 1_000, output: 200, cacheRead: 5_000, cacheCreation: 0 })).toBe(13_500);
+    // 300,000 prompt tokens: input $3.00 + output $0.045
+    expect(cost('gpt-5.6-sol', { input: 300_000, output: 1_000, cacheRead: 0, cacheCreation: 0 })).toBe(3_045_000);
   });
 
   it('prices the flex tier at its own rates', () => {
