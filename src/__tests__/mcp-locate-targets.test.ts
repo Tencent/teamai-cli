@@ -50,28 +50,26 @@ describe('pull writes MCP servers where each tool reads them (#1221)', () => {
     await fse.remove(root);
   });
 
-  describe('WorkBuddy, which reads only the first of ~/.workbuddy/.mcp.json, ~/.workbuddy/mcp.json, ~/.codebuddy.json that exists', () => {
-    it('writes the member\'s ~/.workbuddy/.mcp.json, not the ~/.workbuddy/mcp.json it hides', async () => {
-      await fse.outputJson(path.join(home, '.workbuddy', '.mcp.json'), { mcpServers: { mine: MINE } });
+  describe('WorkBuddy, whose app reads ~/.workbuddy/mcp.json', () => {
+    it('writes ~/.workbuddy/mcp.json and keeps the member\'s servers there', async () => {
+      await fse.outputJson(path.join(home, '.workbuddy', 'mcp.json'), { mcpServers: { mine: MINE } });
 
       await reconcileMcpForConfig(team(), userConfig('workbuddy'));
 
-      expect(await fse.readJson(path.join(home, '.workbuddy', '.mcp.json'))).toEqual({
+      expect(await fse.readJson(path.join(home, '.workbuddy', 'mcp.json'))).toEqual({
         mcpServers: { mine: MINE, api: renderJsonEntry('buddy', API) },
       });
-      expect(await fse.pathExists(path.join(home, '.workbuddy', 'mcp.json'))).toBe(false);
     });
 
-    it('takes the servers an earlier pull wrote out of ~/.workbuddy/mcp.json once it writes ~/.workbuddy/.mcp.json', async () => {
-      const api = renderJsonEntry('buddy', API);
+    it('does not write to ~/.workbuddy/.mcp.json, which the app does not read', async () => {
       await fse.outputJson(path.join(home, '.workbuddy', '.mcp.json'), { mcpServers: { mine: MINE } });
-      await fse.outputJson(path.join(home, '.workbuddy', 'mcp.json'), { mcpServers: { api, other: MINE } });
-      await fse.outputJson(path.join(home, '.teamai', 'managed-mcp.json'), { workbuddy: [{ name: 'api', hash: entryHash(api) }] });
 
       await reconcileMcpForConfig(team(), userConfig('workbuddy'));
 
-      expect((await fse.readJson(path.join(home, '.workbuddy', '.mcp.json'))).mcpServers).toEqual({ mine: MINE, api });
-      expect(await fse.readJson(path.join(home, '.workbuddy', 'mcp.json'))).toEqual({ mcpServers: { other: MINE } });
+      expect(await fse.readJson(path.join(home, '.workbuddy', 'mcp.json'))).toEqual({
+        mcpServers: { api: renderJsonEntry('buddy', API) },
+      });
+      expect(await fse.readJson(path.join(home, '.workbuddy', '.mcp.json'))).toEqual({ mcpServers: { mine: MINE } });
     });
   });
 
@@ -450,40 +448,38 @@ describe('pull writes MCP servers where each tool reads them (#1221)', () => {
     });
   });
 
-  it('writes WorkBuddy\'s project servers to its local scope in .codebuddy.json while sharing.gitExclude is on', async () => {
+  it('writes WorkBuddy\'s project servers to the user mcp.json its app reads, whatever sharing.gitExclude says', async () => {
     const project = path.join(root, 'project');
-    await fse.ensureDir(path.join(project, '.workbuddy'));
+    await fse.ensureDir(path.join(home, '.workbuddy'));
     execFileSync('git', ['init', '-q', project]);
     const local: LocalConfig = { ...userConfig('workbuddy'), scope: 'project', projectRoot: project, dataHome: path.join(root, 'data') };
 
-    await reconcileMcpForConfig(team({ gitExclude: { enabled: true } }), local);
+    for (const gitExclude of [false, true]) {
+      const result = await reconcileMcpForConfig(team({ gitExclude: { enabled: gitExclude } }), local);
 
-    expect((await fse.readJson(path.join(home, '.codebuddy.json'))).projects[project].mcpServers).toEqual({ api: renderJsonEntry('buddy', API) });
+      expect(await fse.readJson(path.join(home, '.workbuddy', 'mcp.json'))).toEqual({ mcpServers: { api: renderJsonEntry('buddy', API) } });
+      if (gitExclude) expect(result.wrote).toBe(false);
+    }
+    expect(await fse.pathExists(path.join(project, '.mcp.json'))).toBe(false);
     expect(await fse.pathExists(path.join(project, '.workbuddy', 'mcp.json'))).toBe(false);
+    expect(await fse.pathExists(path.join(home, '.codebuddy.json'))).toBe(false);
   });
 
-  it.each([['.mcp.json', false], ['mcp.json', false], ['.mcp.json', true]] as const)('writes WorkBuddy project servers to %s with gitExclude=%s and retires the old project file', async (name, gitExclude) => {
+  it('leaves WorkBuddy\'s earlier project files untouched and writes only the user mcp.json', async () => {
     const project = path.join(root, 'project');
     const api = renderJsonEntry('buddy', API);
     const old = path.join(project, '.workbuddy', 'mcp.json');
+    await fse.ensureDir(path.join(home, '.workbuddy'));
     await fse.outputJson(old, { mcpServers: { api, other: MINE } });
-    await fse.outputJson(path.join(project, name), { mcpServers: { mine: MINE } });
+    await fse.outputJson(path.join(project, '.mcp.json'), { mcpServers: { mine: MINE } });
     execFileSync('git', ['init', '-q', project]);
     const local: LocalConfig = { ...userConfig('workbuddy'), scope: 'project', projectRoot: project, dataHome: path.join(root, 'data') };
-    const { loadMcpManifest, saveMcpManifest } = await import('../mcp-reconcile.js');
-    const { manifestPath, manifest } = await loadMcpManifest(local, false);
-    manifest['workbuddy:project'] = [{ name: 'api', hash: entryHash(api) }];
-    await saveMcpManifest(local, manifestPath, manifest);
 
-    await reconcileMcpForConfig(team({ gitExclude: { enabled: gitExclude } }), local);
+    await reconcileMcpForConfig(team({ gitExclude: { enabled: false } }), local);
 
-    if (gitExclude) {
-      expect((await fse.readJson(path.join(home, '.codebuddy.json'))).projects[project].mcpServers).toEqual({ api });
-    } else {
-      expect((await fse.readJson(path.join(project, name))).mcpServers).toEqual({ mine: MINE, api });
-    }
-    expect(await fse.readJson(old)).toEqual({ mcpServers: { other: MINE } });
-    if (name === 'mcp.json') expect(await fse.pathExists(path.join(project, '.mcp.json'))).toBe(false);
+    expect(await fse.readJson(path.join(home, '.workbuddy', 'mcp.json'))).toEqual({ mcpServers: { api } });
+    expect(await fse.readJson(old)).toEqual({ mcpServers: { api, other: MINE } });
+    expect(await fse.readJson(path.join(project, '.mcp.json'))).toEqual({ mcpServers: { mine: MINE } });
   });
 
   it('writes Pi\'s user servers to the agent directory PI_CODING_AGENT_DIR names', async () => {

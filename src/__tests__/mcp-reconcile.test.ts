@@ -937,8 +937,10 @@ servers:
     await fse.ensureDir(path.join(projectRoot, '.codebuddy'));
     await fse.ensureDir(path.join(projectRoot, '.workbuddy'));
     await fse.ensureDir(path.join(homeDir, '.codebuddy'));
+    await fse.ensureDir(path.join(homeDir, '.workbuddy'));
     const projectFile = path.join(projectRoot, '.mcp.json');
     const userFile = path.join(homeDir, '.codebuddy', 'mcp.json');
+    const workbuddyFile = path.join(homeDir, '.workbuddy', 'mcp.json');
     const personal = { mcpServers: { personal: { command: 'my-server' } }, custom: true };
     await fse.writeJson(projectFile, personal);
     await fse.writeJson(userFile, personal);
@@ -954,9 +956,11 @@ servers:
 
     const targets = await resolveMcpTargets(defaults, projectConfig);
     expect(targets.find((target) => target.tool === 'codebuddy')?.file).toBe(projectFile);
-    expect(targets.find((target) => target.tool === 'workbuddy')?.file).toBe(projectFile);
+    // WorkBuddy reads only its user mcp.json, so a project workspace writes that file.
+    expect(targets.find((target) => target.tool === 'workbuddy')?.file).toBe(workbuddyFile);
     const userTargets = await resolveMcpTargets(defaults, localConfig);
     expect(userTargets.find((target) => target.tool === 'codebuddy')?.file).toBe(userFile);
+    expect(userTargets.find((target) => target.tool === 'workbuddy')?.file).toBe(workbuddyFile);
 
     await reconcileMcpForConfig(defaults, projectConfig);
     expect(await fse.readJson(projectFile)).toEqual({
@@ -967,12 +971,14 @@ servers:
       },
     });
     expect(await fse.pathExists(path.join(projectRoot, '.codebuddy', 'mcp.json'))).toBe(false);
+    expect(await fse.pathExists(workbuddyFile)).toBe(false);
     expect(await fse.readJson(userFile)).toEqual(personal);
     expect((await reconcileMcpForConfig(defaults, projectConfig)).wrote).toBe(false);
 
     await reconcileMcpForConfig(defaults, projectConfig, { removeAll: true });
     expect(await fse.readJson(projectFile)).toEqual(personal);
     expect(await fse.readJson(userFile)).toEqual(personal);
+    expect(await fse.pathExists(workbuddyFile)).toBe(false);
   });
 
   // #954: Codex reads <project>/.codex/config.toml once the project is trusted.

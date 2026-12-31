@@ -247,24 +247,20 @@ describe.each([
   });
 });
 
-describe('WorkBuddy project MCP while sharing.gitExclude is on', () => {
-  it('writes the servers to ~/.codebuddy.json, so the project has no .mcp.json for git to see', () => {
-    // Locate's project row writes <root>/.mcp.json when the servers stay in the
-    // tree. This fixture turns sharing.gitExclude on, and WorkBuddy then uses
-    // its local scope (~/.codebuddy.json), the same way Claude uses ~/.claude.json.
-    // <root>/.workbuddy/mcp.json is the retired project path.
+describe('WorkBuddy project MCP', () => {
+  it('writes the servers to ~/.workbuddy/mcp.json in every scope, leaving the project clean', () => {
+    // WorkBuddy 5.13.2 reads only the user mcp.json (its engine runs with
+    // --strict-mcp-config), so a project workspace writes that file too.
     const m = machine('mcp-workbuddy', {
       agents: 'workbuddy',
       homeDirs: ['.workbuddy'],
-      projectDirs: ['.workbuddy'],
       files: { 'mcp/mcp.yaml': mcpYaml(['plain-api', 'https://api.example.com/mcp']) },
     });
-    const local = readJson(path.join(m.home, '.codebuddy.json'));
-    expect(local.projects[m.dir].mcpServers['plain-api'].url).toBe('https://api.example.com/mcp');
+    const user = readJson(path.join(m.home, '.workbuddy', 'mcp.json'));
+    expect(user.mcpServers['plain-api'].url).toBe('https://api.example.com/mcp');
     expect(fs.existsSync(path.join(m.dir, '.mcp.json'))).toBe(false);
-    expect(fs.existsSync(path.join(m.dir, '.workbuddy', 'mcp.json'))).toBe(false);
+    expect(fs.existsSync(path.join(m.home, '.codebuddy.json'))).toBe(false);
     expect(m.deliveredLines()).not.toContain('/.mcp.json');
-    expect(m.deliveredLines()).not.toContain('/.workbuddy/mcp.json');
     expect(m.status().join('\n')).not.toContain('mcp.json');
   });
 });
