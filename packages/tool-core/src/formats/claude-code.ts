@@ -176,6 +176,7 @@ const CcBlockSchema = z.object({
   id: coercedText(),
   input: JsonObjectSchema.optional().catch(undefined),
   tool_use_id: coercedText(),
+  tool_name: OptionalString,
   content: JsonValueSchema.optional(),
   is_error: JsonValueSchema.optional(),
   url: OptionalString,
@@ -264,6 +265,8 @@ function parseCcContentBlocks(content: CcRecordContent, toolResultImages: ImageB
 
           if (part.data.type === 'text') {
             parts.push(part.data.text);
+          } else if (part.data.type === 'tool_reference' && part.data.tool_name?.trim()) {
+            parts.push(part.data.tool_name);
           } else if (part.data.type === 'image') {
             const image = parseCcImage(part.data);
 

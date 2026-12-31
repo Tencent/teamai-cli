@@ -34,3 +34,24 @@ describe.skipIf(process.platform === 'win32')('a Claude transcript a step left a
     expect(Date.now() - start).toBeLessThan(1_000);
   });
 });
+
+it('keeps the tool names returned by ToolSearch in result order', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-claude-search-'));
+  dirs.push(root);
+  const sessionId = '7f9c1a52-0000-4000-8000-000000000002';
+  const filePath = path.join(root, sessionId + '.jsonl');
+  const content = [
+    { type: 'tool_reference', tool_name: 'mcp__calendar__list' },
+    { type: 'tool_reference' },
+    { type: 'text', text: 'Also available:' },
+    { type: 'tool_reference', tool_name: 'mcp__calendar__create' },
+  ];
+  const result = { type: 'tool_result', tool_use_id: 'search', content };
+
+  fs.writeFileSync(filePath, JSON.stringify({ type: 'user', sessionId, uuid: 'u1', message: { role: 'user', content: [result] } }));
+  const session = await new ClaudeCodeAdapter('claude-code', root).readSession({ sessionId, filePath });
+
+  expect(session.messages[0].content[0]).toMatchObject({
+    type: 'tool_result', callId: 'search', content: 'mcp__calendar__list\nAlso available:\nmcp__calendar__create',
+  });
+});
