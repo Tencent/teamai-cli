@@ -74,7 +74,7 @@ export function cliOf({ name, env, notInstalled }: { name: string; env: NodeJS.P
   return {
     executable,
     run: (args, { env: runEnv = env, onOutput, timeoutMs, isListing = false } = {}) => new Promise((resolve) => {
-      const child = spawn(executable, args, { env: runEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(executable, args, { env: runEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
       const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
         signalChild(child, 'SIGKILL');

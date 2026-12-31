@@ -40,7 +40,7 @@ const NOT_MACOS = `seatbelt runs only on macOS 14 or later, and this machine has
 /** What `file` printed on stdout, or why it could not run. */
 function run(file: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ ok: true; stdout: string } | { ok: false; message: string }> {
   return new Promise((resolve) => {
-    execFile(file, args, { env, timeout: 10_000 }, (error, stdout, stderr) => {
+    execFile(file, args, { env, timeout: 10_000, windowsHide: true }, (error, stdout, stderr) => {
       resolve(error ? { ok: false, message: String(stderr).trim().split('\n').at(-1) || error.message } : { ok: true, stdout: String(stdout) });
     });
   });
@@ -122,7 +122,7 @@ function developerPaths(): string[] {
   }
 
   try {
-    paths.push(path.join(fs.realpathSync(execFileSync(path.join(SYSTEM_BIN, 'getconf'), ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8', timeout: 5_000 }).trim()), 'xcrun_db'));
+    paths.push(path.join(fs.realpathSync(execFileSync(path.join(SYSTEM_BIN, 'getconf'), ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8', timeout: 5_000, windowsHide: true }).trim()), 'xcrun_db'));
   } catch {
     // Not macOS, or no temp directory of the member's.
   }

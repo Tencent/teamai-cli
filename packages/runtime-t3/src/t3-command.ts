@@ -54,7 +54,7 @@ export function t3Command(env: NodeJS.ProcessEnv, t3Home: string): T3Command {
     : `found no t3 command at $T3CODE_CLI_PATH (unset), on PATH, or at ${atHome}`;
 
   const runOne = ({ command, name, args, signal }: { command: string; name: string; args: string[]; signal: AbortSignal | undefined }): Promise<{ ran: true; stdout: string } | { ran: false }> => new Promise((resolve, reject) => {
-    execFile(command, args, { encoding: 'utf8', ...(signal && { signal }) }, (error, stdout, stderr) => {
+    execFile(command, args, { encoding: 'utf8', ...(signal && { signal }), windowsHide: true }, (error, stdout, stderr) => {
       if (!error) return resolve({ ran: true, stdout });
 
       if ('code' in error && (error.code === 'ENOENT' || error.code === 'EACCES')) return resolve({ ran: false });

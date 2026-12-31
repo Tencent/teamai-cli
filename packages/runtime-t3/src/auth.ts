@@ -212,7 +212,7 @@ export async function attendedSignIn({ stateDir, resource, access, silentFailure
       }
 
       const [command, args] = opener(authorizationUrl.toString());
-      const child = spawn(command, args, { stdio: 'ignore', detached: true });
+      const child = spawn(command, args, { stdio: 'ignore', detached: true, windowsHide: true });
       child.on('error', () => {});
       child.unref();
     },

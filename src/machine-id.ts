@@ -68,6 +68,7 @@ function readDarwinMachineId(): string {
   const out = execFileSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], {
     encoding: 'utf-8',
     timeout: 3000,
+    windowsHide: true,
   });
 
   const match = out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
@@ -80,7 +81,7 @@ function readWindowsMachineId(): string {
   const out = execFileSync(
     'reg',
     ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'],
-    { encoding: 'utf-8', timeout: 3000 },
+    { encoding: 'utf-8', timeout: 3000, windowsHide: true },
   );
 
   const match = out.match(/MachineGuid\s+REG_SZ\s+([^\s]+)/i);

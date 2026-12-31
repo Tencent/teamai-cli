@@ -433,12 +433,12 @@ export class EnvHandler extends ResourceHandler {
         execFileAsync(
           'git',
           ['ls-files', '-z', '--modified', '--others', '--exclude-standard', '--', 'env'],
-          { cwd: repoPath },
+          { cwd: repoPath, windowsHide: true },
         ),
         execFileAsync(
           'git',
           ['ls-files', '-z', '--others', '--exclude-standard', '--', 'env'],
-          { cwd: repoPath },
+          { cwd: repoPath, windowsHide: true },
         ),
       ]);
 

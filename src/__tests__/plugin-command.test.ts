@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
 
@@ -11,8 +11,11 @@ vi.mock('node:child_process', async (importOriginal) => ({
 
 import { execPluginCommand } from '../local-agent.js';
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('execPluginCommand', () => {
   it('uses bash for login-shell plugin commands', async () => {
+    vi.stubGlobal('process', { ...process, platform: 'darwin' });
     const child = new EventEmitter() as EventEmitter & {
       stderr: PassThrough;
       kill: ReturnType<typeof vi.fn>;
@@ -31,7 +34,7 @@ describe('execPluginCommand', () => {
     expect(spawnMock).toHaveBeenCalledWith(
       'bash',
       ['-lc', 'printf installed'],
-      { stdio: ['ignore', 'ignore', 'pipe'] },
+      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
     );
   });
 });

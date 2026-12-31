@@ -68,6 +68,7 @@ function whereOnWindows(cmd: string): string | null {
       stdio: ['ignore', 'pipe', 'ignore'],
       shell: false,
       timeout: CLI_DETECT_TIMEOUT_MS,
+      windowsHide: true,
     });
 
     const p = pickWindowsCommand(out);
@@ -89,6 +90,7 @@ function whichOnPosix(cmd: string): string | null {
       stdio: ['ignore', 'pipe', 'ignore'],
       shell: false,
       timeout: CLI_DETECT_TIMEOUT_MS,
+      windowsHide: true,
     }).trim();
 
     if (p && existsSync(p)) return p;
@@ -103,6 +105,7 @@ function whichOnPosix(cmd: string): string | null {
         stdio: ['ignore', 'pipe', 'ignore'],
         shell: false,
         timeout: CLI_DETECT_TIMEOUT_MS,
+        windowsHide: true,
       }).trim();
 
       if (p && existsSync(p)) return p;

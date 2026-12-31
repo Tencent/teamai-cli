@@ -1208,7 +1208,7 @@ async function verifyStaging(legacyDir: string, staging: string): Promise<void> 
     try {
       const { execFile } = await import('node:child_process');
       const { promisify } = await import('node:util');
-      await promisify(execFile)('git', ['rev-parse', 'HEAD'], { cwd: stagedRepo });
+      await promisify(execFile)('git', ['rev-parse', 'HEAD'], { cwd: stagedRepo, windowsHide: true });
     } catch (e) {
       throw new Error(
         `migration verify: the staged team-repo clone is not a usable git ` +
