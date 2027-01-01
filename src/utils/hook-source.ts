@@ -49,6 +49,11 @@ export async function hookSourceMatches(actual: string | null, expected: string)
 
       return `${before}"<installed-launcher>"${between}"<installed-launcher>"`;
     });
+    body = body.replace(new RegExp(`^(\\s*exec )"\\$fallback_node" (${jsonString})( "\\$@")$`, 'gm'), (_line, before: string, entry: string) => {
+      launcher(`[${entry}]`, false);
+
+      return `${before}"$fallback_node" "<installed-launcher>" "$@"`;
+    });
     body = body.replace(new RegExp(`\\[(${jsonString}),\\s*(${jsonString}), "hook-dispatch", "instructions", "--tool", "hermes"\\]`, 'g'), (_line, node: string, entry: string) => {
       launcher(`[${node},${entry}]`);
 
