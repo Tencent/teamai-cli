@@ -4,7 +4,7 @@
  * or runs `postInit` after a non-interactive init skipped it.
  */
 
-import { detectProjectConfig, loadLocalConfig, loadTeamConfig } from './config.js';
+import { detectProjectConfig, loadLocalConfig, loadTeamConfigIfPresent } from './config.js';
 import {
   isTeamScriptEvent, runTeamScript, syncMcpAfterPostInit, TEAM_SCRIPT_EVENTS, teamScriptPrompts,
 } from './team-scripts.js';
@@ -29,7 +29,10 @@ export async function scriptRun(eventName: string): Promise<void> {
     return;
   }
 
-  const team = await loadTeamConfig(local.repo.localPath, local);
+  // A teamai.yaml that cannot be read must not read as a team that declares no
+  // scripts: `loadTeamConfig` returns null for both, `loadTeamConfigIfPresent`
+  // throws for the first.
+  const team = await loadTeamConfigIfPresent(local.repo.localPath, local);
   const declared = team?.scripts?.[eventName]?.path;
 
   if (!declared) {
