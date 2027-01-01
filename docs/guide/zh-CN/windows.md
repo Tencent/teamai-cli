@@ -6,7 +6,7 @@
 
 ## 摘要
 
-钩子写的是 Git Bash 的绝对路径，不会走到 WSL。WorkBuddy 用自带的 shell，ZCode 用 Node。找不到 shell 的工具会被跳过。`teamai doctor` 通过，钩子就会触发。
+钩子写的是 Git Bash 的绝对路径，不会走到 WSL。WorkBuddy 用自带的 shell，ZCode 用 Node。找不到 shell 的工具会被跳过。`teamai doctor` 检查钩子配置，但不能证明 Agent 实际触发了钩子。
 
 ## 验证
 
@@ -14,9 +14,11 @@
 teamai doctor                       # 每个已安装工具的钩子都应报告健康
 teamai hooks list                   # 各工具的内置钩子集合
 
-# 手动跑一个钩子；退出码 0 表示派发正常
-& "C:\Program Files\Git\bin\bash.exe" -lc "teamai hook-dispatch session-start --tool claude 2>/dev/null"; $LASTEXITCODE
+# 在测试工作区直接调用派发器，保留标准错误输出
+& "C:\Program Files\Git\bin\bash.exe" -lc "teamai hook-dispatch session-start --tool claude"; $LASTEXITCODE
 ```
+
+退出码为 0 只表示手动命令成功返回，不能确认 Agent 实际触发了钩子，也不能确认后台处理已完成。要验证实际触发，请在测试工作区启动一个新的 Claude Code 会话，观察预期的钩子效果。请使用测试工作区，因为会话启动处理可能触发拉取或上报。
 
 每个事件做什么，见[基础 Harness](sharing.md#hooks)。
 
