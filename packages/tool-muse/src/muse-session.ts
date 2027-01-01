@@ -94,7 +94,9 @@ export async function readMuseSession(source: TokenSource): Promise<TokenReading
 
       if (counted.has(key) || input + usage.output_tokens === 0) return;
       counted.add(key);
-      requests.push({ key, timestamp: new Date(Math.trunc(call.data.recorded_at / 1000)).toISOString(), model, tokens, speed: 'standard' });
+      const date = new Date(Math.trunc(call.data.recorded_at / 1000));
+      const timestamp = Number.isNaN(date.getTime()) ? '' : date.toISOString();
+      requests.push({ key, timestamp, model, tokens, speed: 'standard' });
 
       return;
     }

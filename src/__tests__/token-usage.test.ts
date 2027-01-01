@@ -315,6 +315,7 @@ describe('readTokenUsage: muse-session', () => {
     fs.mkdirSync(sessionDir, { recursive: true });
     fs.writeFileSync(path.join(sessionDir, 'session.jsonl'), [
       completed('e1', 'muse-spark-1.2', { input_tokens: 12_000, output_tokens: 600, cached_input_tokens: 10_000 }),
+      { ...completed('bad-clock', 'muse-spark-1.2', { input_tokens: 7, output_tokens: 3 }), recorded_at: 9e18 },
       completed('e2', { model_id: 'muse-spark-open', provider_id: 'meta' }, { input_tokens: 3_000, output_tokens: 90 }, 'automated_review_completed'),
     ].map((line) => JSON.stringify(line)).join('\n') + '\n');
 
@@ -322,9 +323,10 @@ describe('readTokenUsage: muse-session', () => {
 
     expect(reading.requests.map(({ key, model, tokens, timestamp }) => ({ key, model, tokens, timestamp }))).toEqual([
       { key: 'run-e1', model: 'muse-spark-1.2', tokens: { input: 2_000, output: 600, cacheRead: 10_000, cacheCreation: 0 }, timestamp: '2026-10-26T07:33:20.000Z' },
+      { key: 'run-bad-clock', model: 'muse-spark-1.2', tokens: { input: 7, output: 3, cacheRead: 0, cacheCreation: 0 }, timestamp: '' },
       { key: 'run-e2', model: 'muse-spark-open', tokens: { input: 3_000, output: 90, cacheRead: 0, cacheCreation: 0 }, timestamp: '2026-10-26T07:33:20.000Z' },
     ]);
-    expect(reading.tokens).toEqual({ input: 5_000, output: 690, cacheRead: 10_000, cacheCreation: 0 });
+    expect(reading.tokens).toEqual({ input: 5_007, output: 693, cacheRead: 10_000, cacheCreation: 0 });
     expect(reading.scope).toBe('session');
   });
 });
