@@ -589,6 +589,11 @@ export async function resolveDocsForDirectory(localConfig: LocalConfig): Promise
  * nor moves it, and names the entry. Read-only.
  */
 export async function membersDocs(desired: DesiredDocs, localDocsDir: string, repoPath: string): Promise<string[]> {
+  return (await inspectDocs(desired, localDocsDir, repoPath)).members;
+}
+
+async function inspectDocs(desired: DesiredDocs, localDocsDir: string, repoPath: string) {
+  const unchanged = new Set<string>();
   const members = new Set<string>();
   const teamais = (local: string, rel: string) => isTeamaiCopy(local, { repoPath, pathspec: `docs/${rel}` });
 
@@ -627,16 +632,23 @@ export async function membersDocs(desired: DesiredDocs, localDocsDir: string, re
 
     if (!stat?.isFile()) continue;
     const current = await readBytes(local);
+
+    if (current === null) continue;
     // Equal bytes prove a copy only of a team file: a team link's target bytes do not make a file teamai's.
     const sourceFile = path.join(desired.sourceDir, file);
-    const source = (await fse.lstat(sourceFile).catch(() => null))?.isFile() ? await readBytes(sourceFile) : null;
+    const sourceStat = await fse.lstat(sourceFile).catch(() => null);
+    const source = sourceStat?.isFile() ? await readBytes(sourceFile) : null;
 
-    if (current === null || (source !== null && current.equals(source))) continue;
+    if (source !== null && current.equals(source)) {
+      // A hard-linked mirror must still become an independent copy.
+      if (stat.nlink === 1 && stat.mode === sourceStat?.mode) unchanged.add(file);
+      continue;
+    }
 
     if (!await teamais(local, file)) members.add(file);
   }
 
-  return [...members];
+  return { members: [...members], unchanged };
 }
 
 /**
@@ -851,14 +863,14 @@ export class DocsHandler extends ResourceHandler {
       throw new Error('Docs pruning requires a dedicated localDir that does not overlap the team repo or contain the home or project root.');
     }
 
-    const members = await membersDocs(desired, localDocsDir, localConfig.repo.localPath);
+    const { members, unchanged } = await inspectDocs(desired, localDocsDir, localConfig.repo.localPath);
 
     for (const file of members) {
       log.warn(`[${installScopeName(localConfig.scope)}] ${await describeKeptEntry(path.join(localDocsDir, file), `docs/${file}`)}`);
     }
 
     if (entries.length > 0) {
-      await copyDocs(src, localDocsDir, new Set(desired.withheld.map(({ dir }) => dir)), new Set(members));
+      await copyDocs(src, localDocsDir, new Set(desired.withheld.map(({ dir }) => dir)), new Set([...members, ...unchanged]));
     }
 
     // Copy first: a failed copy must not trigger deletion of the previous bundle.
