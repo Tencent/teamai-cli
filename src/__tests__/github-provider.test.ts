@@ -234,6 +234,15 @@ describe('ghRepoClone', () => {
     expect(() => ghRepoClone('org/repo', '/tmp/clone')).not.toThrow();
   });
 
+  it('succeeds when git clone exits 0 even if output mentions not found', () => {
+    mockedSpawnSync.mockReturnValue({
+      status: 0,
+      stdout: '',
+      stderr: "Cloning into '/tmp/not found'...",
+    });
+    expect(() => ghRepoClone('org/repo', '/tmp/not found')).not.toThrow();
+  });
+
   it('sanitizes token from error output', () => {
     process.env.GITHUB_TOKEN = 'ghp_secret';
     mockedSpawnSync.mockReturnValue({

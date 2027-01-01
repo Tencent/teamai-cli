@@ -336,11 +336,11 @@ export function cnbRepoClone(repo: string, localPath: string): void {
   const r = spawnSync('git', args, { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 120_000, windowsHide: true });
   const out = `${r.stderr ?? ''} ${r.stdout ?? ''}`;
 
-  if (/not found|does not exist|Repository not found|404/i.test(out)) {
-    throw new CnbRepoNotFoundError(repo);
-  }
-
   if (r.status !== 0) {
+    if (/not found|does not exist|Repository not found|\b404\b/i.test(out)) {
+      throw new CnbRepoNotFoundError(repo);
+    }
+
     const sanitized = out.replace(/cnb:[^@]+@/g, 'cnb:***@').trim();
     throw new Error(`git clone failed: ${sanitized}`);
   }
