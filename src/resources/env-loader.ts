@@ -593,7 +593,17 @@ const WINDOWS_PWD = `__teamai_env_pwd() {
       __teamai_cwd=\${__teamai_cwd%"$__teamai_rest"}:\${__teamai_rest:-/}
       ;;
   esac
-  case $__teamai_cwd in [A-Za-z]:/* | //*) __teamai_cwd=$(printf '%s\\n' "$__teamai_cwd" | command tr A-Z a-z) || return 1 ;; esac
+  case $__teamai_cwd in
+    [A-Za-z]:/* | //*)
+      # Match registryKey's ASCII folding. Bash before 4 lacks the lowercase attribute.
+      if local -l __teamai_lower 2>/dev/null && local LC_ALL=C 2>/dev/null; then
+        __teamai_lower=$__teamai_cwd
+        __teamai_cwd=$__teamai_lower
+      else
+        __teamai_cwd=$(printf '%s\\n' "$__teamai_cwd" | command tr A-Z a-z) || return 1
+      fi
+      ;;
+  esac
   printf '%s\\n' "$__teamai_cwd"
 }`;
 
