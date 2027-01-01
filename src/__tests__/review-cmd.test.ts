@@ -87,6 +87,12 @@ describe('review-cmd', () => {
         expect(removePendingReview).not.toHaveBeenCalled();
     });
 
+    it('refuses --apply together with --reject before reading the queue', async () => {
+        await expect(reviewCmd({ idArg: 'abc123def456', apply: true, reject: true })).rejects.toThrow('--apply and --reject cannot be combined');
+        expect(loadPendingReview).not.toHaveBeenCalled();
+        expect(removePendingReview).not.toHaveBeenCalled();
+    });
+
     // ── list 模式 ─────────────────────────────────────────
 
     it('无 args → list 调用 loadPendingReview', async () => {

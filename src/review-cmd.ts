@@ -198,6 +198,10 @@ export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> 
     const cwd = process.cwd();
     const { idArg, apply, reject, allApply, maxRisk = 'medium', json: jsonMode, dryRun = false } = opts;
 
+    if (apply && reject) {
+        throw new Error('--apply and --reject cannot be combined');
+    }
+
     // ── all-apply 模式 ────────────────────────────────────
     if (allApply) {
         if (maxRisk !== 'high' && maxRisk !== 'medium' && maxRisk !== 'low') {
