@@ -8,5 +8,10 @@
  * `usage_limited`.
  */
 export function isUsageLimitText(text: string): boolean {
-  return /^(?:you(?:'|’)ve hit your (?:(?:usage|session|weekly|daily|monthly|5-hour) )?limit\b|claude ai usage limit reached\b|(?:5-hour|session|weekly|daily|monthly) limit reached\b|rate limit reached for\b|api error:[^\n]*(?:\b429\b|rate_limit_error)|exceeded retry limit, last status: 429\b)/i.test(text.trim());
+  const line = text.trim();
+
+  // Pi reports the status and provider body without the "API Error:" prefix. A 429 can also mean insufficient quota.
+  if (/^429[ \t]+\{[^\n]*"type"\s*:\s*"rate_limit_error"/.test(line)) return true;
+
+  return /^(?:you(?:'|’)ve hit your (?:(?:usage|session|weekly|daily|monthly|5-hour) )?limit\b|claude ai usage limit reached\b|(?:5-hour|session|weekly|daily|monthly) limit reached\b|rate limit reached for\b|api error:[^\n]*(?:\b429\b|rate_limit_error)|exceeded retry limit, last status: 429\b)/i.test(line);
 }
