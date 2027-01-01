@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { spawnSync } from 'node:child_process';
 import semver from 'semver';
 import { z } from 'zod';
-import { hookSyntaxOf, isToolId, toolOf } from './tool-registry.js';
+import { hookSyntaxOf, isToolId, mcpProjectReadWarningOf, toolOf } from './tool-registry.js';
 import { defaultPathsOf } from './tool-instances.js';
 import { existingSharedInstructionDirs, shadowedSharedInstructionFiles } from './shared-instruction-source.js';
 import { listFilesRecursive, pathExists, readFileSafe, readJsonObject } from './utils/fs.js';
@@ -1848,6 +1848,17 @@ export async function buildMcpDeliveryChecks(ctx: DoctorContext): Promise<Check[
     // transport its tool cannot use (`mcpTransportNotes`), is a note doctor
     // prints, not a failed delivery.
     const unsupported = new Set((await unsupportedTransportServers(localConfig, target, teamDefs)).map((def) => def.name));
+    const projectReadWarning = localConfig.scope === 'project' ? mcpProjectReadWarningOf(target.tool) : null;
+
+    if (projectReadWarning) {
+      checks.push({
+        name: `MCP servers can load in ${mcpTargetAgent(target)}`,
+        source: 'local',
+        check: async () => 'warn',
+        fix: projectReadWarning,
+      });
+      continue;
+    }
 
     const blocked = skipped
       .filter((change) => !excludedByUser.has(change.server) && !kept.has(change.server) && !unsupported.has(change.server))
@@ -1966,6 +1977,9 @@ export async function buildMcpReadFileChecks(ctx: DoctorContext): Promise<Check[
 
   for (const target of await resolveMcpTargets(teamConfig, localConfig)) {
     if (isAgentExcluded(localConfig, target.tool)) continue;
+
+    if (localConfig.scope === 'project' && mcpProjectReadWarningOf(target.tool)) continue;
+
     const where = await locate(target.tool, 'mcp', install);
     const unread = unreadWrites(where, realHost(), doctorSession(install)).filter((read) => read.reason === 'not-read' || read.reason === 'shadowed');
 

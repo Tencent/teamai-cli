@@ -95,6 +95,26 @@ describe('doctor — MCP servers delivered on disk', () => {
     await fse.remove(tempDir);
   });
 
+  it('warns when WorkBuddy project MCP may be blocked by strict MCP config', async () => {
+    const projectRoot = path.join(tempDir, 'business-repo');
+    await fse.ensureDir(path.join(projectRoot, '.workbuddy', 'skills'));
+    await fse.writeJson(path.join(projectRoot, '.mcp.json'), {
+      mcpServers: { docs: { type: 'stdio', command: 'docs-server' } },
+    });
+    Object.assign(localConfig, { scope: 'project', projectRoot });
+    teamConfig.toolPaths = {
+      workbuddy: { skills: '.workbuddy/skills', mcp: '.workbuddy/mcp.json', mcpProject: '.mcp.json' },
+    };
+
+    const all = await checks();
+    const check = all.find((item) => item.name === 'MCP servers can load in workbuddy');
+    if (!check) throw new Error('no WorkBuddy project MCP warning');
+
+    expect(await check.check()).toBe('warn');
+    expect(check.fix).toContain('strict MCP config');
+    expect(all.map((item) => item.name)).not.toContain('MCP servers delivered to workbuddy');
+  });
+
   it('passes when every desired server is installed as teamai renders it', async () => {
     await writeClaudeConfig({ docs: { type: 'stdio', command: 'docs-server' } });
 

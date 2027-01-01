@@ -228,6 +228,8 @@ type McpCommon<R> = {
 export type McpUser = McpCommon<HomeRead | FirstExistingRead>;
 
 export type McpProject<TTool extends string = string> = McpCommon<HomeRead | ProjectRead | FirstExistingRead> & {
+  /** A tool-specific warning when the desktop client can ignore project-scoped MCP files. */
+  readonly projectReadWarning?: string;
   /**
    * #915: while sharing.gitExclude is on or the workspace has children, the
    * servers go to `projects[key]` of this file, keyed as the tool files a
