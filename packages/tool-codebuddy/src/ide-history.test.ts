@@ -84,6 +84,27 @@ describe('the CodeBuddy IDE history in its data directory', () => {
     });
   });
 
+  it('appends the inferred extension without shortening the image label', () => {
+    fs.mkdirSync(instanceHistory(tmpHome), { recursive: true });
+    const timestamp = '2026-01-01T00:00:00.000Z';
+    const written = writeIdeSession({
+      sessionId: 'images',
+      platform: 'codebuddy-ide',
+      cwd: tmpHome,
+      title: 'Screenshots',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      messages: ['Screenshot', 'Screenshot', 'Map', 'photo.jpg'].map((label) => ({
+        role: 'user',
+        content: [{ type: 'image', label, mimeType: 'image/png', data: Buffer.from(label).toString('base64') }],
+      })),
+    }, tmpHome);
+    const dir = path.join(instanceHistory(tmpHome), workspaceFolderOf(tmpHome), written.convId!);
+    const files = readIdeConversation(dir).map((message) => path.basename(String(message.content[0].image)));
+    expect(files).toEqual(['Screenshot.png', 'Screenshot-1.png', 'Map.png', 'photo.jpg']);
+    expect(fs.readFileSync(path.join(dir, 'assets', files[0]), 'utf8')).toBe('Screenshot');
+  });
+
   it('keeps the earlier tool name when a later turn reuses a call ID', async () => {
     const target = path.join(tmpHome, 'reused-call');
     fs.mkdirSync(target);

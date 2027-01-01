@@ -372,8 +372,8 @@ function irToIdeMessages(session: Session) {
     // repo: `../../evil` would otherwise become a path component and write
     // outside assets/. Force it down to a bare file name.
     const base = safeFileName(b.label || path.basename(b.filePath ?? 'image.png') || 'image.png');
-    const ext = path.extname(base) || `.${(b.mimeType.split('/')[1] ?? 'png').replace('jpeg', 'jpg')}`;
-    const stem = base.slice(0, base.length - ext.length) || 'image';
+    const { name: stem, ext: originalExt } = path.parse(base);
+    const ext = originalExt || `.${(b.mimeType.split('/')[1] ?? 'png').replace('jpeg', 'jpg')}`;
     let name = `${safeFileName(stem, 'image')}${ext}`;
 
     for (let i = 1; usedNames.has(name); i++) name = `${safeFileName(stem, 'image')}-${i}${ext}`;
