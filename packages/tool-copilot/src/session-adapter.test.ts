@@ -64,6 +64,36 @@ describe('CopilotAdapter', () => {
     expect(session.metadata).toEqual({ model: 'gpt-5', version });
   });
 
+  it('keeps delegated work out of the parent transcript and model', async () => {
+    const { adapter, file, id } = fixture();
+    const child = [
+      { type: 'assistant.message', data: { content: 'child plan', model: 'worker-model' } },
+      { type: 'tool.execution_complete', data: { toolCallId: 'nested', result: { content: 'child output' } } },
+    ];
+    fs.appendFileSync(file, child.map((event) => JSON.stringify({ ...event, agentId: 'worker' })).join('\n'));
+
+    const session = await adapter.readSession({ sessionId: id, filePath: file });
+    expect(session.messages).toHaveLength(4);
+    expect(session.messages[2]!.content).toMatchObject([{ type: 'tool_result', content: 'source' }]);
+    expect(session.metadata?.model).toBe('gpt-5');
+    expect(await adapter.listConversations()).toMatchObject([{ messageCount: 4 }]);
+  });
+
+  it('keeps root events that carry the current session agentId', async () => {
+    const { adapter, file, id } = fixture();
+    const rootEvents = [
+      { type: 'user.message', agentId: id, data: { content: 'root follow-up', messageId: 'root-user' } },
+      { type: 'assistant.message', agentId: id, data: { content: 'root answer', messageId: 'root-assistant' } },
+    ];
+    fs.appendFileSync(file, rootEvents.map((event) => JSON.stringify(event)).join('\n') + '\n');
+
+    const session = await adapter.readSession({ sessionId: id, filePath: file });
+
+    expect(session.messages.slice(-2).map((message) => message.content)).toEqual([
+      [{ type: 'text', text: 'root follow-up' }],
+      [{ type: 'text', text: 'root answer' }],
+    ]);
+  });
   it('recovers the project from workspace.yaml and matches symlinked cwd values', async () => {
     const { adapter, cwd, id } = fixture('1.0.107', true);
     const linked = path.join(path.dirname(cwd), 'linked-app');
