@@ -34,6 +34,7 @@ import {
   readJsonl,
   readJsonlHead,
   writeJsonl,
+  fileModifiedAt,
   fileExists,
   dirExists,
   removeDirRecursive,
@@ -323,7 +324,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
       // Still listed with what was read, so a lookup reports the session unreadable, not missing.
     }
 
-    if (!createdAt) createdAt = new Date().toISOString();
+    if (!createdAt) createdAt = fileModifiedAt(jsonlPath);
 
     if (!updatedAt) updatedAt = createdAt;
 
@@ -500,7 +501,7 @@ export class WorkBuddyAdapter extends AgentAdapter {
 
     if (!title) title = `Session ${sessionId.slice(0, 8)}`;
 
-    if (!createdAt) createdAt = new Date().toISOString();
+    if (!createdAt) createdAt = fileModifiedAt(jsonlPath);
 
     if (!updatedAt) updatedAt = createdAt;
 
