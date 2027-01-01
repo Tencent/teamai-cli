@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { z } from 'zod';
 import { readRegularFileSync } from '@teamai/shared/regular-file';
-import { JsonObjectSchema } from '@teamai/shared/json';
+import { JsonObjectSchema, lenientList } from '@teamai/shared/json';
 import type { ExecResult, Processes } from '@teamai/shared/exec';
 import { AgentAdapter, ToolUnavailableError, type SessionMeta, type SessionReadRef } from '@teamai/tool-core/sessions/base';
 import { resolveRealCwd } from '@teamai/tool-core/sessions/fs';
@@ -38,7 +38,7 @@ const StoredToolCall = z.object({
 const StoredMessage = z.object({
   role: z.enum(['system', 'user', 'assistant', 'tool']),
   content: z.union([z.string(), z.array(StoredBlock)]),
-  toolCalls: z.array(StoredToolCall).optional(),
+  toolCalls: lenientList(StoredToolCall).optional(),
   toolCallId: z.string().optional(),
   isError: z.boolean().optional(),
   modelId: z.string().optional(),
@@ -60,7 +60,7 @@ const ModelIo = z.object({
   }).passthrough(),
   response: z.object({
     text: z.string().optional(), reasoningText: z.string().optional(),
-    toolCalls: z.array(StoredToolCall).optional(), modelId: z.string().optional(),
+    toolCalls: lenientList(StoredToolCall).optional(), modelId: z.string().optional(),
   }).passthrough(),
 }).passthrough();
 
