@@ -402,7 +402,9 @@ $ teamai score --session 7c1e… --source codex --scorer review-quality --push
 
 To score the session you are in, ask its agent ("score this session with review-quality"). It runs [`/teamai-share-session`](workflow.md#teamai-share-learnings-and-teamai-share-session), whose `teamai-score` step judges the session in a background judge or a fresh subagent, never in the agent's own context. `teamai score` run by the agent answers `invoke_denied`.
 
-Pass `--session <id>`: scoring never guesses the session. `--source` takes the platform names of `teamai session migrate --source`. Leave it out when the session's captures name one platform. The judge reads the redacted session with its subagents' transcripts, and sampling does not apply. Its `evidence.json` lists `skills`: `available`, the team skills the captures show teamai delivered, each with its skills `namespace` (`namespaceUnknown` when two identical copies cannot be told apart) and its `description` (left out when the frontmatter does not parse), and `used`. A session captured by an older release has the `skills_unknown` gap instead.
+Pass `--session <id>` to identify the session. For `--source`, use the platform name in the [Sessions column](tool-support.md#user-scope). For example, use `--source pi` for Pi Coding Agent or `--source omp` for Oh My Pi. You can omit `--source` when the session's captures name one platform.
+
+The judge reads the redacted session with its subagents' transcripts, and sampling does not apply. Its `evidence.json` lists `skills`: `available`, the team skills the captures show teamai delivered, each with its skills `namespace` (`namespaceUnknown` when two identical copies cannot be told apart) and its `description` (left out when the frontmatter does not parse), and `used`. A session captured by an older release has the `skills_unknown` gap instead.
 
 The judge reads at most 200,000 characters of a session. A session scorer that names a cheaper [model alias](#choose-the-judges-model) keeps a long session cheap to judge.
 
@@ -592,7 +594,7 @@ Session judging: attended auto, set by scorers/scoring.yaml sessions; unattended
 | A workflow step's passes | The step's `scorers`, sampled by each scorer's `samplingRate`, or every pass under `sampling: all`. `sessions` plays no part. |
 | A captured session: yours, or one a `CI` or `TEAMAI_MODE` job ran that teamai did not launch | `sessions` for the session's run mode, for every scorer with `sessions: true`, sampled by its `samplingRate`. |
 | A session teamai launched, such as a workflow step or a judge | Nothing. It writes no capture, and its step is judged as a pass. |
-| A session of a tool teamai reads no sessions from, such as Pi | Nothing. `teamai doctor` notes each such tool the team enables, in each mode whose publish or scoring policy is not `off`. With the defaults, that is both modes. |
+| A session from a tool without a session reader | Nothing. `teamai doctor` notes each such tool the team enables, in each mode whose publish or scoring policy is not `off`. With the defaults, that is both modes. |
 
 A namespace scorer judges a session only when the roles and projects each of its starts recorded make that namespace active.
 

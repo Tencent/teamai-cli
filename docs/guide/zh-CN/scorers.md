@@ -402,7 +402,9 @@ $ teamai score --session 7c1e… --source codex --scorer review-quality --push
 
 要为当前所在的会话评分，请让它的 agent 来做（“用 review-quality 给这个会话评分”）。agent 会运行 [`/teamai-share-session`](workflow.md#teamai-share-learnings-和-teamai-share-session)，由它的 `teamai-score` 步骤在后台评审者或新的子 agent 中评审该会话，从不在 agent 自己的上下文中评审。agent 运行 `teamai score` 会得到 `invoke_denied`。
 
-传入 `--session <id>`：评分从不猜测会话。`--source` 使用 `teamai session migrate --source` 的平台名。会话的捕获记录只指向一个平台时，可以省略。评审者读取脱敏后的会话及其子 agent 的记录，不应用抽样。它的 `evidence.json` 列出 `skills`：`available` 是捕获记录显示 teamai 交付的团队 skill，每项带 skills `namespace`（两个相同副本无法区分时为 `namespaceUnknown`）和 `description`（frontmatter 无法解析时省略）；以及 `used`。旧版本捕获的会话改为带 `skills_unknown` gap。
+用 `--session <id>` 指定要评分的会话。`--source` 使用[工具支持表「会话」列](tool-support.md#用户范围)中的平台名。Pi Coding Agent 用 `--source pi`，Oh My Pi 用 `--source omp`。如果捕获记录只指向一个平台，可以省略 `--source`。
+
+评审者读取脱敏后的会话及其子 agent 的记录，不应用抽样。它的 `evidence.json` 列出 `skills`：`available` 是捕获记录显示 teamai 交付的团队 skill，每项带 skills `namespace`（两个相同副本无法区分时为 `namespaceUnknown`）和 `description`（frontmatter 无法解析时省略）；以及 `used`。旧版本捕获的会话改为带 `skills_unknown` gap。
 
 评审者最多读取会话的 200,000 个字符。会话评分器指定更便宜的[模型别名](#选择评审者的模型)，长会话的评审成本也会更低。
 
@@ -592,7 +594,7 @@ Session judging: attended auto, set by scorers/scoring.yaml sessions; unattended
 | 工作流步骤的 pass | 步骤的 `scorers`，按每个评分器的 `samplingRate` 抽样，或在 `sampling: all` 下评判每个 pass。与 `sessions` 无关。 |
 | 已捕获的会话：你的会话，或 `CI`、`TEAMAI_MODE` 任务中不是由 teamai 启动的会话 | 该会话运行模式对应的 `sessions`，由每个设置了 `sessions: true` 的评分器按其 `samplingRate` 抽样评判。 |
 | teamai 启动的会话，例如工作流步骤或评审 | 不评判。它不写捕获记录，它的步骤按 pass 评判。 |
-| teamai 读不到会话的工具（例如 Pi）的会话 | 不评判。对发布或评判策略不是 `off` 的每种模式，`teamai doctor` 会列出团队启用的每个这类工具。按默认值，两种模式都会列出。 |
+| teamai 不支持读取的会话格式 | 不评判。对发布或评判策略不是 `off` 的每种模式，`teamai doctor` 会列出团队启用的每个这类工具。按默认值，两种模式都会列出。 |
 
 命名空间中的评分器只在会话每次启动时记录的角色和项目都使该命名空间生效时，才评判该会话。
 
