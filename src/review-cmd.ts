@@ -277,12 +277,22 @@ export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> 
             console.log(JSON.stringify({ ok: false, reason: `not found: id="${idArg}"`, dryRun: dryRun ? true : undefined }));
         }
 
-        return apply ? 1 : undefined;
+        return 1;
     }
 
     // ── reject 模式 ───────────────────────────────────────
     if (reject) {
-        if (!dryRun) await removePendingReview(cwd, idArg);
+        const removed = dryRun || await removePendingReview(cwd, idArg);
+
+        if (!removed) {
+            if (jsonMode) {
+                console.log(JSON.stringify({ ok: false, action: 'reject', id: idArg, reason: `not found: id="${idArg}"`, dryRun: dryRun ? true : undefined }));
+            } else {
+                log.warn(`[review] not found: id="${idArg}"`);
+            }
+
+            return 1;
+        }
 
         if (jsonMode) {
             console.log(JSON.stringify({ ok: true, action: 'reject', id: idArg, dryRun: dryRun ? true : undefined }));
