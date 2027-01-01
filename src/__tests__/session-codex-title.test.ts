@@ -41,6 +41,23 @@ function plantRollout(cwd: string, typed: string, events: object[] = [], injecte
 }
 
 describe('Codex session titles', () => {
+  it('preserves rollout messages with an out-of-range numeric timestamp', async () => {
+    plantRollout(root, 'Keep this prompt.', [{
+      timestamp: 1e18,
+      type: 'response_item',
+      payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Keep this answer.' }] },
+    }]);
+
+    const read = await getAdapter('codex').readSession({ sessionId: ID });
+    const answer = read.messages.find((message) => message.content.some((block) => block.type === 'text' && block.text === 'Keep this answer.'));
+
+    expect(answer?.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(read.messages.at(-1)).toMatchObject({
+      content: [{ type: 'text', text: 'Fixed.' }],
+      timestamp: '2026-10-20T10:00:01.000Z',
+    });
+  });
+
   it.each([
     { type: 'user_message', message: 'Fix the retry loop.' },
     { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: 'Fix the retry loop.' }] } },
