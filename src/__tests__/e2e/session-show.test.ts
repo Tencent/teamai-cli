@@ -70,14 +70,19 @@ describe('teamai session show', () => {
     expect(shown.stdout).not.toContain(SECRET);
   });
 
-  it.skipIf(findSqlite3() === null).each([false, true])('prints a Hermes coding session (created_source column: %s)', (hasOrigin) => {
+  it.skipIf(findSqlite3() === null).each([
+    { hasActivity: false, hasOrigin: false },
+    { hasActivity: true, hasOrigin: false },
+    { hasActivity: true, hasOrigin: true },
+  ])('prints a Hermes coding session (activity: $hasActivity, origin: $hasOrigin)', ({ hasActivity, hasOrigin }) => {
     const db = path.join(String(env.HOME), '.hermes', 'state.db');
     fs.rmSync(path.dirname(db), { recursive: true, force: true });
     fs.mkdirSync(path.dirname(db), { recursive: true });
     execFileSync(String(findSqlite3()), [db, [
-      'CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, cwd TEXT, title TEXT, started_at REAL, ended_at REAL, last_activity_at REAL, message_count INTEGER);',
+      'CREATE TABLE sessions (id TEXT, source TEXT, model TEXT, cwd TEXT, title TEXT, started_at REAL, ended_at REAL, message_count INTEGER);',
       'CREATE TABLE messages (id INTEGER, session_id TEXT, role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL, finish_reason TEXT, reasoning TEXT, reasoning_content TEXT, active INTEGER, compacted INTEGER, display_kind TEXT);',
-      `INSERT INTO sessions VALUES ('${HERMES_SESSION}', 'cli', 'anthropic/claude-sonnet', '${app}', 'Fix the parser', 1793761200, 1793761260, 1793761260, 3);`,
+      `INSERT INTO sessions VALUES ('${HERMES_SESSION}', 'cli', 'anthropic/claude-sonnet', '${app}', 'Fix the parser', 1793761200, 1793761260, 3);`,
+      hasActivity ? 'ALTER TABLE sessions ADD COLUMN last_activity_at REAL; UPDATE sessions SET last_activity_at = 1793761260;' : '',
       hasOrigin ? "ALTER TABLE sessions ADD COLUMN created_source TEXT; UPDATE sessions SET source = 'local', created_source = 'cli';" : '',
       `INSERT INTO messages VALUES (0, '${HERMES_SESSION}', 'user', 'Switched model', NULL, NULL, NULL, 1793761200, NULL, NULL, NULL, 1, 0, 'model_switch');`,
       `INSERT INTO messages VALUES (1, '${HERMES_SESSION}', 'user', 'Fix the parser so it keeps comments', NULL, NULL, NULL, 1793761201, NULL, NULL, NULL, 1, 0, NULL);`,
