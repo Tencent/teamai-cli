@@ -3025,10 +3025,12 @@ export function parseReport(value: unknown): ParsedReport | string {
 
     for (const field of ['input', 'output', 'cachedInput'] as const) {
       if (tokenFields[field] === undefined) continue;
-      // z.number() rejects Infinity and NaN.
-      const count = z.number().safeParse(tokenFields[field]);
+      // A token count is a non-negative safe integer. `z.number()` rejects
+      // Infinity and NaN; the refine rejects negatives, fractions and unsafe
+      // integers whose accumulation would corrupt budget accounting.
+      const count = z.number().refine((n) => Number.isSafeInteger(n) && n >= 0).safeParse(tokenFields[field]);
 
-      if (!count.success) return `tokens.${field} must be a finite number`;
+      if (!count.success) return `tokens.${field} must be a non-negative safe integer`;
       tokens[field] = count.data;
     }
 
