@@ -1,4 +1,5 @@
 import type http from 'node:http';
+import { text } from 'node:stream/consumers';
 import { dashboardWorkspaces, ownSessionEvents, workspaceEvents, type DashboardWorkspace } from './dashboard/workspaces.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -873,11 +874,7 @@ export async function startDashboard(port?: number): Promise<void> {
       // (#1123): never the team repo, never a pull. The response carries the
       // updated entry; the client explains the next-pull application.
       try {
-        const body = await new Promise<string>((resolve) => {
-          let data = '';
-          req.on('data', (chunk: Buffer) => { data += chunk.toString(); });
-          req.on('end', () => resolve(data));
-        });
+        const body = await text(req);
 
         let parsed: JsonValue;
 
