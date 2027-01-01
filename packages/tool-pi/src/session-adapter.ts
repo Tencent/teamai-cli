@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { ToolArgumentsSchema, type ContentBlock, type Message, type Session, type ThinkingBlock } from '@teamai/tool-core/sessions/ir';
 import { fallbackTitle } from '@teamai/tool-core/sessions/title';
 import { isSafeSessionFileId } from '@teamai/tool-core/sessions/ids';
-import { OptionalString, resolveRealCwd, TextOrBlocksSchema } from '@teamai/tool-core/sessions/fs';
+import { OptionalString, resolveRealCwd, sessionPathFromFileUrl, TextOrBlocksSchema } from '@teamai/tool-core/sessions/fs';
 import { JsonValueSchema } from '@teamai/shared/json';
 import { readRegularFileSync } from '@teamai/shared/regular-file';
 
@@ -290,9 +290,10 @@ export class PiAdapter extends AgentAdapter {
 
     try {
       const settings = PiSettingsSchema.safeParse(JSON.parse(readRegularFileSync(path.join(projectPath, '.pi', 'settings.json'), 'utf8')));
-      const configured = settings.data?.sessionDir?.trim();
+      const sessionDir = settings.data?.sessionDir?.trim();
 
-      if (!configured) return this.storageRoot;
+      if (!sessionDir) return this.storageRoot;
+      const configured = sessionPathFromFileUrl(sessionDir, process.platform);
 
       const expanded = configured === '~' || configured.startsWith('~/') || (process.platform === 'win32' && configured.startsWith('~\\'))
         ? path.join(os.homedir(), configured.slice(1)) : configured;

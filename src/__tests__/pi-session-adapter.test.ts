@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_TOOLS } from '@teamai/tool-definitions';
 import { ToolUnavailableError, type AgentAdapter } from '@teamai/tool-core/sessions/base';
@@ -108,15 +109,16 @@ describe('the pi and omp session platforms', () => {
     expect((await adapter.readSession({ sessionId: id })).messages).toEqual([]);
   });
 
-  it('reads Pi project sessionDir before the global store', async () => {
+  it.each(['path', 'file URL'])('reads Pi project sessionDir as a %s before the global store', async (format) => {
     const { adapter, file, cwd, id } = fixture('pi');
-    const projectStore = path.join(path.dirname(path.dirname(cwd)), 'project-sessions');
+    const projectStore = path.join(path.dirname(path.dirname(cwd)), 'project sessions #1');
     fs.mkdirSync(projectStore, { recursive: true });
     const moved = path.join(projectStore, path.basename(file));
     fs.copyFileSync(file, moved);
     fs.rmSync(file);
     fs.mkdirSync(path.join(cwd, '.pi'), { recursive: true });
-    fs.writeFileSync(path.join(cwd, '.pi', 'settings.json'), JSON.stringify({ sessionDir: projectStore }));
+    const sessionDir = format === 'path' ? projectStore : pathToFileURL(projectStore).href;
+    fs.writeFileSync(path.join(cwd, '.pi', 'settings.json'), JSON.stringify({ sessionDir }));
 
     expect(await adapter.existingSessionId(id, cwd)).toBe(id);
     expect((await adapter.listConversations(cwd))[0]?.filePath).toBe(moved);

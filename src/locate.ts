@@ -10,6 +10,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { sessionPathFromFileUrl } from '@teamai/tool-core/sessions/fs';
 import { MCP_SERVER_KEY } from './resources/mcp-format.js';
 import { SESSION_PLATFORM_FACTS, type SessionPlatform, type StoredSessionPlatform } from './session-flow/adapters/platform-facts.js';
 import { TOOLS, type ToolId } from './tools.js';
@@ -1704,7 +1705,9 @@ export function sessionStoreDir(
   if (root.kind === 'tool-home') return p.join(root.dir, store.in === 'tool-home' ? store.dir : store.child);
 
   if ((platform === 'pi' || platform === 'omp') && host.env.PI_CODING_AGENT_SESSION_DIR) {
-    return absoluteOn(host.env.PI_CODING_AGENT_SESSION_DIR, host);
+    const dir = host.env.PI_CODING_AGENT_SESSION_DIR;
+
+    return absoluteOn(platform === 'pi' ? sessionPathFromFileUrl(dir, host.platform) : dir, host);
   }
 
   switch (store.in) {
@@ -1716,7 +1719,7 @@ export function sessionStoreDir(
         try {
           const settings = PiSessionDirSchema.safeParse(JSON.parse(host.readTextNow(p.join(dir, 'settings.json')) ?? 'null'));
 
-          if (settings.success && settings.data.sessionDir.trim()) return absoluteOn(settings.data.sessionDir, host);
+          if (settings.success && settings.data.sessionDir.trim()) return absoluteOn(sessionPathFromFileUrl(settings.data.sessionDir, host.platform), host);
         } catch {
           // Pi ignores an unreadable settings file here; use its ordinary session store too.
         }
