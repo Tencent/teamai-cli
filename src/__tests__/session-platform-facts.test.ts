@@ -78,6 +78,22 @@ describe('session platform facts (#1140)', () => {
     }
   });
 
+  it('counts a failed result as degraded when only its text can carry the failure', () => {
+    const session: Session = { sessionId: 'results', title: 'Check', platform: 'claude-code', cwd: '/test',
+      createdAt: '2026-10-23', updatedAt: '2026-10-23', messages: [
+        { role: 'user', content: [
+          { type: 'tool_result', callId: 'ok', content: 'build', isError: false },
+          { type: 'tool_result', callId: 'fail', content: 'deploy', isError: true },
+        ] },
+      ] };
+
+    for (const platform of ['codex', 'codex-internal', 'tcodex']) {
+      expect(fidelityFromSession(session, platform)).toMatchObject({ preservedBlocks: 1, degradedBlocks: 1 });
+    }
+
+    expect(fidelityFromSession(session, 'claude-code').preservedBlocks).toBe(2);
+  });
+
   it('Cursor still degrades thinking and images while Claude preserves them', () => {
     const session: Session = { sessionId: 'facts', title: 'Facts', platform: 'claude-code', cwd: '/test',
       createdAt: '2026-10-23', updatedAt: '2026-10-23', metadata: {}, messages: [

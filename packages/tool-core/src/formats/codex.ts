@@ -1412,7 +1412,7 @@ export class CodexAdapter extends AgentAdapter {
             type: 'function_call_output',
             id: `fcoutput_${generateUuidV7()}`,
             call_id: block.callId,
-            output: block.content,
+            output: block.isError ? `[tool_result (error)]\n${block.content}` : block.content,
           },
         };
       }
