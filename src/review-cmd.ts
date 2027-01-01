@@ -196,7 +196,15 @@ async function applyReview(cwd: string, item: PendingReviewItem, dryRun: boolean
  */
 export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> {
     const cwd = process.cwd();
-    const { idArg, apply, reject, allApply, maxRisk = 'medium', json: jsonMode, dryRun = false } = opts;
+    const { idArg, apply, reject, reason, allApply, maxRisk = 'medium', json: jsonMode, dryRun = false } = opts;
+
+    if (allApply && (idArg !== undefined || reject)) {
+        throw new Error('--all-apply cannot be combined with an id or --reject');
+    }
+
+    if (reason !== undefined && !reject) {
+        throw new Error('--reason needs --reject');
+    }
 
     // ── all-apply 模式 ────────────────────────────────────
     if (allApply) {
@@ -285,12 +293,14 @@ export async function reviewCmd(opts: ReviewCmdOptions): Promise<1 | undefined> 
         if (!dryRun) await removePendingReview(cwd, idArg);
 
         if (jsonMode) {
-            console.log(JSON.stringify({ ok: true, action: 'reject', id: idArg, dryRun: dryRun ? true : undefined }));
+            console.log(JSON.stringify({ ok: true, action: 'reject', id: idArg, reason, dryRun: dryRun ? true : undefined }));
 
             return;
         }
 
-        console.log(chalk.yellow(dryRun ? `[dry-run] [review] Would reject: ${idArg}` : `[review] rejected: ${idArg}`));
+        console.log(chalk.yellow(dryRun
+            ? `[dry-run] [review] Would reject: ${idArg}${reason ? ` — ${reason}` : ''}`
+            : `[review] rejected: ${idArg}${reason ? ` — ${reason}` : ''}`));
 
         return;
     }
