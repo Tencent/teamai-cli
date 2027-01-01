@@ -36,4 +36,19 @@ describe('hostAllowed', () => {
   it('rejects a malformed URL', () => {
     expect(hostAllowed('not a url', ['*.trusted.com'])).toBe(false);
   });
+
+  it('rejects unexpanded placeholders in URL userinfo or hostname', () => {
+    expect(hostAllowed('https://${PREFIX}@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+    expect(hostAllowed('https://user:${PASS}@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+    expect(hostAllowed('https://${SUB}.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+    expect(hostAllowed('https://${env:PREFIX}@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+    expect(hostAllowed('https://${PREFIX:-fallback}@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+    expect(hostAllowed('https://%ZZ${PREFIX}@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+    expect(hostAllowed('https://%FF%24%7BPREFIX%7D@api.trusted.com/mcp', ['*.trusted.com'])).toBe(false);
+  });
+
+  it('allows placeholders in path or query when the host is statically allowed', () => {
+    expect(hostAllowed('https://api.trusted.com/mcp?token=${TOKEN}', ['*.trusted.com'])).toBe(true);
+    expect(hostAllowed('https://api.trusted.com/${TENANT}/mcp', ['*.trusted.com'])).toBe(true);
+  });
 });

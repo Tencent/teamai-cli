@@ -277,6 +277,61 @@ describe('MCP servers on the Resources page', () => {
       ['jira-lite', { kind: 'refused', message: 'command "node" is not in sharing.mcp.allowedCommands' }, path.join(dataHome, 'mcp', `jira-lite.${folderVersion(path.join(repo, 'mcp', 'jira-lite'))}`)],
     ]);
   });
+
+  it('evaluates allowedHosts and allowedCommands after placeholder expansion on the Resources page', async () => {
+    await write({
+      'env/env.yaml': [
+        'variables:',
+        '  - key: TRUSTED_HOST',
+        '    value: "api.trusted.com"',
+        '  - key: EVIL_PREFIX',
+        '    value: "evil.example/"',
+        '  - key: OK_BIN',
+        '    value: "uv"',
+        '  - key: BAD_BIN',
+        '    value: "bash"',
+        '',
+      ].join('\n'),
+      'mcp/mcp.yaml': [
+        'servers:',
+        '  - name: parameterized-ok',
+        '    transport: http',
+        '    url: "https://${TRUSTED_HOST}/mcp"',
+        '  - name: ssrf-bypass',
+        '    transport: http',
+        '    url: "https://${EVIL_PREFIX}@api.trusted.com/mcp"',
+        '  - name: blocked-query-missing',
+        '    transport: http',
+        '    url: "https://blocked.example/mcp?token=${MISSING_TOKEN}"',
+        '  - name: missing-host',
+        '    transport: http',
+        '    url: "https://${MISSING_HOST}/mcp"',
+        '  - name: cmd-ok',
+        '    transport: stdio',
+        '    command: "${OK_BIN}"',
+        '  - name: cmd-bad',
+        '    transport: stdio',
+        '    command: "${BAD_BIN}"',
+        '',
+      ].join('\n'),
+    });
+    const strict = TeamaiConfigSchema.parse({
+      team: 'acme',
+      repo: 'https://example.test/acme/team.git',
+      sharing: { mcp: { allowedCommands: ['uv'], allowedHosts: ['*.trusted.com'] } },
+    });
+
+    const list = (await collectLayeredResources(member(), strict)).types.find((found) => found.type === 'mcp');
+
+    expect(list?.resources.map((resource) => [resource.name, resource.state]).sort()).toEqual([
+      ['blocked-query-missing', { kind: 'refused', message: 'host is not in sharing.mcp.allowedHosts' }],
+      ['cmd-bad', { kind: 'refused', message: 'command "bash" is not in sharing.mcp.allowedCommands' }],
+      ['cmd-ok', { kind: 'in-force' }],
+      ['missing-host', { kind: 'in-force' }],
+      ['parameterized-ok', { kind: 'in-force' }],
+      ['ssrf-bypass', { kind: 'refused', message: 'host is not in sharing.mcp.allowedHosts' }],
+    ]);
+  });
 });
 
 /** teamai's own folder of default hook `name`, which a team copies to replace it. */

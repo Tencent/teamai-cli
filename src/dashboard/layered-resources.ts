@@ -20,14 +20,14 @@ import { InheritedFolders, type FolderFileLayer } from '../resources/inherited-f
 import { getCurrentVersion } from '../package-info.js';
 import { TEAM_HOOKS, TEAM_HOOK_ENTRIES, hookFolderPath, readDefaultHookReplacements, readHookFolder, teamScriptRefusal, type TeamHookDefinition, type TeamHookFolder } from '../resources/hooks.js';
 import { TEAM_MCP, TEAM_MCP_ENTRIES, mcpFolderPath, readMcpFolder, type TeamMcpDefinition, type TeamMcpFolder } from '../resources/mcp.js';
-import { teamMcpRefusal } from '../mcp-reconcile.js';
+import { buildVarTable, teamMcpRefusal } from '../mcp-reconcile.js';
 import { RESOURCE_LAYOUTS, Resources, type LayeredItem, type ListedResolution, type ResourceLayout } from '../resources/resolver.js';
 import { RuleFolders } from '../resources/rule-folders.js';
 import { buildRolePullContext, resolveDesiredRules } from '../resources/desired.js';
 import { readTeamRules, rulesReceivingTools } from '../resources/rules.js';
 import type { FolderReach } from '@teamai/tool-core/definition';
 import { folderReachOf } from '../tool-registry.js';
-import { getKnowledgeDir, isAgentExcluded, isRecallEnabled, type LocalConfig, type TeamaiConfig } from '../types.js';
+import { getKnowledgeDir, getMcpSharing, isAgentExcluded, isRecallEnabled, type LocalConfig, type TeamaiConfig } from '../types.js';
 import { pathExists } from '../utils/fs.js';
 import { isSilent, setSilent } from '@teamai/shared/log';
 import { dropsKeptVersion } from '../workflow/cache.js';
@@ -288,7 +288,7 @@ interface EntryType<TEntry, TDefinition, TFolder extends TDefinition> {
   /** Definitions another list shows: the team's folders that replace teamai's default hooks, at the root. */
   readonly listedElsewhere: (item: Found) => boolean;
   /** Why the team's policy keeps a definition pull resolves out of every tool, as pull reads it, or null. */
-  readonly refusal: (config: LocalConfig, teamConfig: TeamaiConfig, resolved: ResolvedEntry<TDefinition>) => string | null;
+  readonly refusal: (config: LocalConfig, teamConfig: TeamaiConfig) => (resolved: ResolvedEntry<TDefinition>) => string | null | Promise<string | null>;
   /** Whether pull still delivers the folder of a definition `refusal` refuses: MCP delivers every resolved server's folder. */
   readonly deliversRefused: boolean;
 }
@@ -301,7 +301,7 @@ const HOOKS: EntryType<unknown, TeamHookDefinition, TeamHookFolder> = {
   deliveredAt: (config, definition, { namespace }) => hookFolderPath(config, definition, namespace),
   runs: (definition, dest) => ({ command: DeliveredFolders.render(definition.hook.command, { type: 'hooks', dest }), args: [], env: [] }),
   listedElsewhere: (item) => item.layer === 'root' && item.source.kind === 'folder' && DefaultFolders.isName('hooks', item.name),
-  refusal: teamScriptRefusal,
+  refusal: (config, teamConfig) => (resolved) => teamScriptRefusal(config, teamConfig, resolved),
   deliversRefused: false,
 };
 
@@ -317,7 +317,14 @@ const MCP: EntryType<unknown, TeamMcpDefinition, TeamMcpFolder> = {
     return { command: render(server.command ?? ''), args: (server.args ?? []).map(render), env: Object.keys(server.env ?? {}) };
   },
   listedElsewhere: () => false,
-  refusal: teamMcpRefusal,
+  refusal: (config, teamConfig) => {
+    const sharing = getMcpSharing(teamConfig);
+
+    if (sharing.allowedCommands.length === 0 && sharing.allowedHosts.length === 0) return () => null;
+    let vars: Promise<Record<string, string>> | undefined;
+
+    return async (resolved) => teamMcpRefusal(config, teamConfig, resolved, await (vars ??= buildVarTable(config)));
+  },
   deliversRefused: true,
 };
 
@@ -353,6 +360,7 @@ async function entryList<TEntry, TDefinition, TFolder extends TDefinition>(confi
   const notices = resolution.notices;
   // What pull prints for a file or folder it cannot use, had it been the first it met.
   const brokenFile = (source: string, reason: string): string => describeEntryFailure({ kind: 'broken-file', type: spec.type, source, reason, layout });
+  const refusalOf = spec.refusal(config, teamConfig);
 
   // What a valid folder runs, from where pull delivers it; null for any other item.
   type Delivery = { readonly dest: string; readonly runs: NonNullable<ResourceFolder['runs']> } | null;
@@ -388,7 +396,7 @@ async function entryList<TEntry, TDefinition, TFolder extends TDefinition>(confi
     const applied = resolution.entries.find((entry) => entry.name === item.name && entry.source === item.source.path);
 
     if (applied) {
-      const refusal = spec.refusal(config, teamConfig, applied);
+      const refusal = await refusalOf(applied);
 
       return { state: refusal === null ? { kind: 'in-force' } : { kind: 'refused', message: refusal }, delivery };
     }
