@@ -129,6 +129,24 @@ describe('models commands', () => {
     expect((await loadLocalProfiles()).profiles[0]).toEqual({ ...profile, name: 'Renamed' });
     await modelsConfigure('local:mine', { baseUrl: 'https://other.example.test' });
     expect((await loadLocalProfiles()).profiles[0]).toEqual({ ...profile, name: 'Renamed', base_url: 'https://other.example.test' });
+
+    await modelsAdd('mixed', {
+      name: 'Mixed', protocol: 'anthropic', baseUrl: 'https://gateway.example.test',
+      model: 'first,second', fromEnv: 'MY_MODEL_KEY',
+    });
+    await modelsConfigure('local:mixed', { protocol: 'anthropic,openai-responses', model: 'third' });
+    await modelsConfigure('local:mixed', { protocol: 'openai-responses', model: 'first' });
+    const mixed = (await loadLocalProfiles()).profiles.find((item) => item.id === 'mixed')!;
+    expect(mixed.model_groups.filter((group) => group.protocols.includes('anthropic')).flatMap((group) => group.models)[0])
+      .toBe('first');
+    expect(mixed.model_groups.filter((group) => group.protocols.includes('openai-responses')).flatMap((group) => group.models))
+      .toContain('first');
+
+    await modelsConfigure('local:mixed', { protocol: 'openai-responses', model: 'second' });
+    const updated = (await loadLocalProfiles()).profiles.find((item) => item.id === 'mixed')!;
+
+    expect(updated.model_groups[0].models).toEqual(['first', 'second']);
+    expect(updated.model_groups.flatMap((group) => group.models).filter((model) => model === 'second')).toHaveLength(1);
   });
 
   it('leaves models.yaml unchanged when an edit is invalid or no key is configured', async () => {
