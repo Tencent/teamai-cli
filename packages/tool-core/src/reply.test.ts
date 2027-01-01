@@ -15,6 +15,7 @@ describe('extractReply', () => {
     { reply: 'Here is the result:\n```json\n{"verdict":"pass"}\n```', value: { verdict: 'pass' }, case: 'prose before the fence' },
     { reply: '```json\n{"verdict":"pass"}\n```\nLet me know if you need more.', value: { verdict: 'pass' }, case: 'prose after the fence' },
     { reply: 'First try:\n```json\n{"v": 1}\n```\nCorrected:\n```json\n{"v": 2}\n```', value: { v: 2 }, case: 'the last of two fences' },
+    { reply: '```json\n{"sample":"draft"}\n```\nCorrected:\n```json\n{"sample":"```ts\\nthrow Error()\\n```"}\n```', value: { sample: '```ts\nthrow Error()\n```' }, case: 'a corrected JSON reply with a code block in a string' },
     { reply: '```json\n{"v": 1}\n```\nAnd the shell I ran:\n```sh\nls -la\n```', value: { v: 1 }, case: 'the last fence that holds JSON' },
     { reply: 'The answer is {"answer": 42}.', value: { answer: 42 }, case: 'an object inline in prose' },
     { reply: 'Draft {"v": 1}, final {"v": 2}.', value: { v: 2 }, case: 'the last object inline in prose' },

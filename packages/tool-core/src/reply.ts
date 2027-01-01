@@ -1,7 +1,5 @@
 import type { z } from 'zod';
 
-const FENCE = /```[\w-]*[ \t]*\n?([\s\S]*?)\n?[ \t]*```/g;
-
 /** How much of the reply's end is scanned for JSON written in prose: the scan is quadratic on unclosed brackets. */
 const INLINE_TAIL = 16_384;
 
@@ -37,13 +35,33 @@ function* candidatesOf(text: string): Generator<unknown> {
 
   if (whole !== undefined) yield whole.value;
 
-  for (const match of [...text.matchAll(FENCE)].toReversed()) {
-    const fenced = jsonOf(match[1] ?? '');
+  for (const block of fencedBlocksOf(text).toReversed()) {
+    const fenced = jsonOf(block);
 
     if (fenced !== undefined) yield fenced.value;
   }
 
   for (const inline of inlineValuesOf(text).toReversed()) yield inline;
+}
+
+/** Skip quoted JSON strings when looking for the closing fence: a reply can itself contain Markdown. */
+function fencedBlocksOf(text: string): string[] {
+  const blocks: string[] = [];
+  const opening = /```[\w-]*/g;
+  const token = /```|"(?:[^"\\\r\n]|\\.)*"/g;
+
+  while (opening.test(text)) {
+    token.lastIndex = opening.lastIndex;
+    let end = token.exec(text);
+
+    while (end && end[0] !== '```') end = token.exec(text);
+
+    if (!end) break;
+    blocks.push(text.slice(opening.lastIndex, end.index));
+    opening.lastIndex = token.lastIndex;
+  }
+
+  return blocks;
 }
 
 function jsonOf(text: string): { value: unknown } | undefined {
