@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fse from 'fs-extra';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -45,6 +46,65 @@ describe.skipIf(process.platform === 'win32')('atomic writes create the temp fil
     expect(seen[0] & 0o077).toBe(0);
     expect((await fse.stat(file)).mode & 0o777).toBe(0o600);
   });
+});
+
+describe('atomic write failures', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-atomic-write-'));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fse.remove(tmpDir);
+  });
+
+  const writers = [
+    ['writeFileAtomic', (file: string) => writeFileAtomic(file, 'updated\n')],
+    ['writeJsonAtomic', (file: string) => writeJsonAtomic(file, { updated: true })],
+  ] as const;
+
+  it.each(writers)('%s preserves an existing temp file when exclusive creation fails', async (_name, write) => {
+    vi.spyOn(crypto, 'randomBytes').mockImplementation((size) => Buffer.alloc(size));
+    const file = path.join(tmpDir, 'state.json');
+    const tmp = `${file}.${process.pid}.000000000000.tmp`;
+    await fse.writeFile(file, 'original\n');
+    await fse.writeFile(tmp, 'another write\n');
+
+    await expect(write(file)).rejects.toMatchObject({ code: 'EEXIST' });
+
+    expect(await fse.readFile(file, 'utf8')).toBe('original\n');
+    expect(await fse.readFile(tmp, 'utf8')).toBe('another write\n');
+  });
+
+  it.each(writers.flatMap(([name, write]) => ['write', 'rename'].map((operation) => ({ name, write, operation }))))(
+    '$name removes its temp file after a failed $operation and permits retry', async ({ write, operation }) => {
+      const file = path.join(tmpDir, 'state.json');
+      await fse.writeFile(file, 'original\n');
+      const failure = Object.assign(new Error(`${operation} failed`), { code: operation === 'write' ? 'ENOSPC' : 'EEXIST' });
+      const writeFile = fse.writeFile.bind(fse);
+      if (operation === 'write') {
+        vi.spyOn(fse, 'writeFile').mockImplementationOnce(async (target: unknown) => {
+          if (typeof target !== 'string') throw new Error('expected a temp file path');
+          await writeFile(target, 'partial', { flag: 'wx' });
+          throw failure;
+        });
+      } else {
+        vi.spyOn(fse, 'rename').mockRejectedValueOnce(failure);
+      }
+
+      await expect(write(file)).rejects.toBe(failure);
+
+      expect(await fse.readFile(file, 'utf8')).toBe('original\n');
+      expect(await fse.readdir(tmpDir)).toEqual(['state.json']);
+
+      await write(file);
+
+      expect(await fse.readFile(file, 'utf8')).not.toBe('original\n');
+      expect(await fse.readdir(tmpDir)).toEqual(['state.json']);
+    },
+  );
 });
 
 describe('atomic JSON replacement failures', () => {
