@@ -4866,9 +4866,10 @@ describe('spliceCodexBlock', () => {
     expect(spliceCodexBlock(out, 'a', '[mcp_servers.a]\ncommand = "new"\n')).toBe(out);
   });
 
-  it('drops CRLF blank lines when deleting a block before a member comment', () => {
+  it('recognizes a server after CRLF conversion and keeps the member comment on removal', () => {
     const src =
       '[mcp_servers.a]\r\ncommand = "x"\r\n\r\n# note: keep this\r\n[projects."/y"]\r\ntrust_level = "trusted"\r\n';
+    expect(codexBlockIn(src, 'a')).toBe('[mcp_servers.a]\ncommand = "x"\n');
     expect(spliceCodexBlock(src, 'a', null)).toBe(
       '# note: keep this\r\n[projects."/y"]\r\ntrust_level = "trusted"\r\n',
     );

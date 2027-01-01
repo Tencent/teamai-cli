@@ -1233,14 +1233,9 @@ export function spliceCodexBlock(source: string, name: string, block: string | n
   return spliceTomlTable(source, ['mcp_servers', name], block);
 }
 
-/**
- * The text of one `[mcp_servers.<name>]` block, trimmed to the single trailing
- * newline `renderCodexBlock` emits so the two forms compare directly — the
- * splice pads a written block with a blank line to separate it from the next
- * table.
- */
+/** Compare with the LF block the manifest hashes, even after an editor saves the file with CRLF. */
 export function codexBlockIn(source: string, name: string): string | null {
-  return tomlTableIn(source, ['mcp_servers', name]);
+  return tomlTableIn(source, ['mcp_servers', name])?.replaceAll('\r\n', '\n') ?? null;
 }
 
 /** Extract the names of all `[mcp_servers.X]` tables present in a config.toml. */
