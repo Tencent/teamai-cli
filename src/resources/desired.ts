@@ -427,7 +427,7 @@ export async function resolveDesiredSkills(
     const tagResult = filterByTags(eligibleItems, tagsConfig, subscribedTags, 'skills');
     const subscribedTagSet = new Set(subscribedTags);
     tagIncluded = tagResult.included.filter((item) => {
-      const itemTags = tagsConfig.skills[item.name];
+      const itemTags = Object.hasOwn(tagsConfig.skills, item.name) ? tagsConfig.skills[item.name] : undefined;
 
       return itemTags?.some((tag) => subscribedTagSet.has(tag));
     });

@@ -86,7 +86,7 @@ export function filterByTags(
     const skipped: ResourceItem[] = [];
 
     for (const item of items) {
-        const itemTags = tagMap[item.name];
+        const itemTags = Object.hasOwn(tagMap, item.name) ? tagMap[item.name] : undefined;
 
         // Untagged items are always included
         if (!itemTags || itemTags.length === 0) {
