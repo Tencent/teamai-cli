@@ -12,6 +12,9 @@ export const read = (client: net.Socket) => readline.createInterface({ input: cl
   expect(output).toContain(MESSAGE);
 });
 
+rule.invalid('rejects an unhandled interface with a quoted input key', `import { createInterface } from 'node:readline';
+export const read = (stream: NodeJS.ReadableStream) => createInterface({ 'input': stream }).on('line', () => {});`);
+
 rule.invalid('rejects an interface bound to a name that only listens for lines', `import { createInterface } from 'node:readline';
 export const read = (stream: NodeJS.ReadableStream) => {
   const lines = createInterface({ input: stream });
