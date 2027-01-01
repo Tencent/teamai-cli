@@ -364,7 +364,16 @@ export function isHumanPromptEntry(entry: TranscriptEntry): boolean {
   });
 }
 
+const CodexPromptSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('user_message'), message: z.string() }),
+  z.object({
+    type: z.literal('item_completed'),
+    item: z.object({ type: z.literal('UserMessage'), content: z.array(TranscriptPartSchema) }),
+  }),
+]);
+
 const StopTranscriptEntrySchema = TranscriptEntrySchema.extend({
+  payload: CodexPromptSchema.optional().catch(undefined),
   role: z.string().optional().catch(undefined),
   status: z.string().optional().catch(undefined),
   error: z.string().optional().catch(undefined),
@@ -375,6 +384,7 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
   let toolReject = 0;
   let toolError = 0;
   let prompts = 0;
+  const codexPrompts = new Map<string, { legacy: number; completed: number }>();
 
   try {
     const stat = await fs.promises.stat(transcriptPath);
@@ -396,7 +406,8 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
       const trimmed = line.trim();
 
       // Cursor puts aborts on turn_ended records, not user messages.
-      if (!trimmed || (!trimmed.includes('"user"') && !trimmed.includes('"turn_ended"'))) continue;
+      if (!trimmed.includes('"user"') && !trimmed.includes('"turn_ended"')
+        && !trimmed.includes('"user_message"') && !trimmed.includes('"UserMessage"')) continue;
 
       let entry: z.infer<typeof StopTranscriptEntrySchema>;
 
@@ -406,6 +417,19 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
         if (!parsed.success) continue;
         entry = parsed.data;
       } catch {
+        continue;
+      }
+
+      if (entry.type === 'event_msg' && entry.payload) {
+        const prompt = entry.payload;
+        const text = (prompt.type === 'user_message' ? prompt.message : prompt.item.content.map((part) => part.text ?? '').join(' ')).trim();
+
+        if (!text) continue;
+        const counts = codexPrompts.get(text) ?? { legacy: 0, completed: 0 };
+
+        if (prompt.type === 'user_message') counts.legacy++;
+        else counts.completed++;
+        codexPrompts.set(text, counts);
         continue;
       }
 
@@ -454,6 +478,9 @@ async function scanJsonlTranscriptOnce(transcriptPath: string): Promise<Transcri
   } catch (e) {
     log.warn(`dashboard: failed to scan transcript: ${e instanceof Error ? e.message : String(e)}`);
   }
+
+  // A rollout can carry both event formats for the same turn. Repeated prompts within one format still count.
+  for (const { legacy, completed } of codexPrompts.values()) prompts += Math.max(legacy, completed);
 
   return { interrupt, toolReject, toolError, prompts };
 }
