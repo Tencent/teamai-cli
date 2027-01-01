@@ -4,6 +4,7 @@ import os from 'node:os';
 import fse from 'fs-extra';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { installFakeCodex, readFakeCodexState, writeFakeCodexOptions } from '@teamai/tool-codex/testing';
 import { shipped, shippedSkillDigestsMock } from './helpers/shipped-skills.js';
 import { commitTeamRepo } from './helpers/team-repo-history.js';
 
@@ -64,7 +65,7 @@ import { loadStateForScope, saveStateForScope } from '../config.js';
 import { checkoutKey } from '../pull.js';
 import { fileHash } from '../utils/fs.js';
 import { writeAnchorFile } from '../utils/partition.js';
-import { TeamaiConfigSchema, getDataHome, managedMcpManifestKey, managedMcpManifestPath } from '../types.js';
+import { TeamaiConfigSchema, getDataHome, getStatePath, managedMcpManifestKey, managedMcpManifestPath } from '../types.js';
 import { ModelProfileSchema, resolveProfile } from '../models/profile.js';
 import { renderRuleForTool } from '../resources/rule-format.js';
 import { entryHash } from '../resources/mcp-format.js';
@@ -5491,6 +5492,57 @@ console.error('Could not remove podman image teamai-warm:fedcba9876543210: podma
       [],
       expect.objectContaining({ removeAll: true, manifestPath: expect.stringContaining('managed-main-checkout-hooks.json') }),
     );
+  });
+
+  it.each([
+    { target: 'the workspace', agent: undefined, keep: false, fail: false },
+    { target: 'Codex', agent: 'codex', keep: false, fail: false },
+    { target: 'Claude', agent: 'claude', keep: true, fail: false },
+    { target: 'the workspace', agent: undefined, keep: true, fail: true },
+    { target: 'Codex', agent: 'codex', keep: true, fail: true },
+  ])('withdraws only the recorded Codex project grant when removing $target (write fails: $fail)', async ({ agent, keep, fail }) => {
+    // The enclosing beforeEach mocks Linux for shell-profile tests, which would
+    // make the fake Codex launcher emit a POSIX script on Windows.
+    vi.spyOn(process, 'platform', 'get').mockRestore();
+    const home = path.join(tmpDir, 'home');
+    const codexHome = path.join(home, '.codex');
+    const bin = installFakeCodex({ dir: path.join(tmpDir, 'bin'), version: '9999.0.0' });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH ?? ''}`);
+    const root = path.join(tmpDir, 'project');
+    const repo = path.join(root, '.teamai', 'team-repo');
+    await fse.ensureDir(repo);
+    const project = await fse.realpath(root);
+    const localConfig = makeLocalConfig(project, repo, { scope: 'project', projectRoot: project });
+    const teamConfig = makeTeamConfig({ toolPaths: { ...makeTeamConfig().toolPaths, codex: { settings: '.codex/hooks.json' } } });
+    mockAutoDetectInit.mockResolvedValue({ localConfig, teamConfig });
+    await fse.outputFile(path.join(project, '.teamai', 'config.yaml'), 'scope: project');
+    const hook = { matcher: '*', hooks: [{ type: 'command', command: 'echo fixture' }], description: '[teamai:hook:fixture] fixture' };
+    await fse.outputJson(path.join(project, '.codex/hooks.json'), { hooks: { Stop: [hook] } });
+    await fse.outputJson(path.join(project, '.claude/settings.local.json'), { hooks: { Stop: [hook] } });
+    const grant = { trust_level: 'trusted' };
+    const other = path.join(home, 'other');
+    await fse.outputJson(path.join(codexHome, 'fake-state.json'), { projects: { [project]: grant, [other]: grant }, hooksState: {}, calls: [] });
+    const receipts = [{ home: codexHome, project }];
+    await saveStateForScope({ ...await loadStateForScope(localConfig), codexProjectTrust: receipts }, localConfig);
+    if (fail) writeFakeCodexOptions(codexHome, { failMethod: 'config/batchWrite' });
+
+    await uninstall({ force: true, agent });
+
+    expect(readFakeCodexState(codexHome).projects).toEqual(keep ? { [project]: grant, [other]: grant } : { [other]: grant });
+    if (agent === 'codex') expect((await loadStateForScope(localConfig)).codexProjectTrust).toEqual(fail ? receipts : []);
+    if (agent === undefined) expect(await fse.pathExists(getStatePath(localConfig))).toBe(false);
+    if (fail) {
+      const warning = vi.mocked(log.warn).mock.calls.find(([line]) => String(line).includes(path.join(codexHome, 'config.toml')));
+      expect(warning?.[0]).toContain(`[projects.${JSON.stringify(project)}]`);
+
+      if (agent === 'codex') {
+        writeFakeCodexOptions(codexHome, {});
+        await uninstall({ force: true, agent });
+        expect(readFakeCodexState(codexHome).projects).toEqual({ [other]: grant });
+        expect((await loadStateForScope(localConfig)).codexProjectTrust).toEqual([]);
+      }
+    }
   });
 
   it('uninstalls a coincident Codex main file once using current and legacy ownership', async () => {

@@ -22,6 +22,8 @@ A workspace uninstall can keep built-in hooks in your tool home because other in
 
 In a project using a shared data partition, full uninstall removes shared hooks and registrations from every checkout before removing the partition. `uninstall --agent <tool>` removes that tool's hooks and registration only from the current checkout, unless that tool is the last one using the partition; in that case the partition and every checkout's hooks are removed. Bare-repository worktrees own their hook files independently.
 
+If Codex cannot withdraw a project trust grant that TeamAI recorded, the warning names the project table and its `config.toml` file. When `teamai uninstall --agent codex` keeps the workspace, it keeps the failed grant record too. Fix the reported problem and repeat the command. A full workspace uninstall has already removed the record, so repeating it cannot retry that grant. If you no longer trust the project, check the named table and remove only its `trust_level` setting. Leave other projects and any settings you added intact.
+
 A targeted project exclusion also requires confirmation or `--force`, even when there are no local files to remove. `--dry-run` and a declined confirmation leave the project config unchanged.
 
 ```bash
