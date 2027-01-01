@@ -48,6 +48,26 @@ function fixture(version: '0.0.411' | '1.0.107' = '1.0.107', workspaceOnly = fal
 }
 
 describe('CopilotAdapter', () => {
+  it('moves the session to the latest nonblank resume directory', async () => {
+    const { adapter, cwd, file, id, root } = fixture();
+    const resumed = path.join(root, 'resumed');
+    fs.mkdirSync(resumed);
+
+    const contexts = [{ cwd: resumed }, {}, { cwd: '   ' }];
+
+    for (const context of contexts) {
+      fs.appendFileSync(file, JSON.stringify({ type: 'session.resume', data: { context, eventCount: 8 } }) + '\n');
+    }
+
+    expect(await adapter.listConversations(cwd)).toEqual([]);
+    expect(await adapter.existingSessionId(id, resumed)).toBe(id);
+    const session = await adapter.readSession({ sessionId: id, projectPath: resumed });
+
+    expect(session.cwd).toBe(resumed);
+    expect(session.messages).toHaveLength(4);
+    expect(session.createdAt).toBe('2026-11-08T02:00:00.000Z');
+  });
+
   it.each(['0.0.411', '1.0.107'] as const)('reads Copilot CLI %s messages and tools in event order', async (version) => {
     const { adapter, cwd, file, id } = fixture(version);
     const [listed] = await adapter.listConversations(cwd);
