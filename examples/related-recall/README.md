@@ -8,6 +8,8 @@ This synthetic two-task pilot checks setup and provenance for #1564, not recall 
 4. On the team default branch, materialize each `.yaml.in` as `.yaml`. Fill in the project URL and SHA, the two team SHAs, and one concrete Claude model for both arms. Commit and push the suite. The suite is loaded from the pulled team revision; the trial resources are pinned separately.
 5. Use a fresh team with no learnings, or freeze its learnings branch and record its SHA before and after the experiment. Pinned team commits alone do not pin that branch.
 
+Before running the benchmark, use `teamai recall` in each arm to search for each task's title and prompt separately. The task should lead to the rule in both arms. Only the with-relations rule should point to the answer via `REFERENCES`. The policy IDs keep task keywords out of the answer documents and their paths. If either document appears as a direct hit, the task can bypass the relation.
+
 Use a configured TeamAI workspace (not self mode) on a disposable runner with Claude and Node:
 
 ```sh
