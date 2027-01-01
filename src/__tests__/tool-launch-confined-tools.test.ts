@@ -278,10 +278,10 @@ it('runs CodeBuddy with its Claude-like flags, the prompt on stdin, at best-effo
   expect(result).toMatchObject({ ok: true, reply: { label: 'good' }, run: { tool: 'codebuddy', access: 'full', isolation: 'best-effort', usage: { inputTokens: 5, outputTokens: 2, cost: { amount: 0.02, unit: 'USD' } } } });
   const invocation = z.object({ args: z.array(z.string()), env: z.record(z.string(), z.string()), stdin: z.string(), cwd: z.string() }).parse(JSON.parse(await fs.readFile(record, 'utf8')));
   expect(invocation.args.slice(0, 1)).toEqual(['-p']);
-  for (const [flag, value] of [['--tools', 'Read,Grep,Glob'], ['--setting-sources', ''], ['--permission-mode', 'dontAsk'], ['--output-format', 'json'], ['--json-schema', '{"type":"object"}']]) {
+  for (const [flag, value] of [['--tools', 'Read,Grep,Glob,StructuredOutput'], ['--setting-sources', ''], ['--permission-mode', 'dontAsk'], ['--output-format', 'stream-json'], ['--json-schema', '{"type":"object"}']]) {
     expect(invocation.args[invocation.args.indexOf(flag) + 1]).toBe(value);
   }
-  expect(invocation.args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--no-session-persistence']));
+  expect(invocation.args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--no-session-persistence', '--verbose']));
   expect(invocation.args.join(' ')).not.toContain('CODEBUDDY-INLINE-PROMPT');
   expect(invocation.stdin).toContain('CODEBUDDY-INLINE-PROMPT');
   expect(invocation.cwd).toBe(await fs.realpath(evidence));
