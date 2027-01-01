@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { Command } from 'commander';
-import { loadCommandTable } from '../command-table.js';
+import { loadCommandTable, resolveCommand } from '../command-table.js';
 
 const ROOT = process.cwd();
 const SKILL_DATA = path.join(ROOT, 'skill-data');
@@ -66,22 +66,6 @@ function collectInvocations(): Invocation[] {
   return found;
 }
 
-/** Walk the command chain an invocation names, and return the command it lands on. */
-function resolveCommand(program: Command, tokens: string[]) {
-  let command = program;
-  let index = 0;
-
-  while (index < tokens.length) {
-    const next = command.commands.find((c) => c.name() === tokens[index] || c.aliases().includes(tokens[index]));
-
-    if (!next) break;
-    command = next;
-    index += 1;
-  }
-
-  return { command, rest: tokens.slice(index) };
-}
-
 function knownFlags(command: Command, program: Command): Set<string> {
   const flags = new Set<string>(['--help', '-h']);
 
@@ -105,11 +89,6 @@ function validate(program: Command, invocations: Invocation[]): string[] {
     const { command, rest } = resolveCommand(program, tokens);
     const where = `${invocation.file}:${invocation.line}  ${invocation.text}`;
 
-    if (command === program && !tokens[0].startsWith('-')) {
-      problems.push(`${where}  → unknown command "${tokens[0]}"`);
-      continue;
-    }
-
     // A group with subcommands and no argument of its own can only be followed
     // by one of them (or a flag), so any other word is a subcommand that does
     // not exist. Placeholders such as `<name>` stand for one and are skipped.
@@ -122,7 +101,8 @@ function validate(program: Command, invocations: Invocation[]): string[] {
       !next.startsWith('-') &&
       !/[<>[\]{}"'…]/.test(next)
     ) {
-      problems.push(`${where}  → unknown subcommand "${next}" for \`teamai ${command.name()}\``);
+      if (command === program) problems.push(`${where}  → unknown command "${next}"`);
+      else problems.push(`${where}  → unknown subcommand "${next}" for \`teamai ${command.name()}\``);
       continue;
     }
 
