@@ -45,6 +45,7 @@ const PiMessageSchema = z.object({
   toolCallId: OptionalString,
   isError: JsonValueSchema.optional(),
   command: OptionalString,
+  excludeFromContext: JsonValueSchema.optional(),
   output: OptionalString,
 });
 
@@ -238,6 +239,7 @@ function messageOf(entry: PiRecord): Message | undefined {
   if (role === 'toolResult') return { role: 'user', content: toolResult(stored), ...common };
 
   if (role === 'bashExecution') {
+    if (stored.excludeFromContext === true) return undefined;
     const command = stored.command ?? '';
     const output = stored.output ?? '';
 
