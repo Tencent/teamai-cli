@@ -19,6 +19,11 @@ describe('localLinkTargets character references', () => {
     expect(localLinkTargets('[guide](docs/a&amp;b.md)')).toEqual(['docs/a&b.md']);
   });
 
+  it('replaces surrogate references without changing valid Unicode references', () => {
+    expect(localLinkTargets('[hex](a&#xD800;.md) [decimal](b&#57343;.md) [valid](c&#x1F680;.md)'))
+      .toEqual(['a\ufffd.md', 'b\ufffd.md', 'c\u{1f680}.md']);
+  });
+
   it('keeps an unknown reference that names an Object.prototype key as written', () => {
     expect(localLinkTargets('[guide](docs/a&constructor;b.md)')).toEqual(['docs/a&constructor;b.md']);
   });
