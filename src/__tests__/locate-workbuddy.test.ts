@@ -193,12 +193,12 @@ describe('the live root is install proof for every surface teamai writes (#1273)
     expect(writable(where)).toBeNull();
   });
 
-  it('project mcp stays fail-closed when only .workbuddy-ai exists', async () => {
-    const host = hostWith([`${ROOT}/.workbuddy-ai`]);
+  it('project mcp follows the user root: a project workspace writes ~/.workbuddy-ai/mcp.json when that app launched last', async () => {
+    const host = hostWith([`${HOME}/.workbuddy-ai`]);
     const install = installOf({ toolPaths: PATHS }, { scope: 'project', projectRoot: ROOT, repo: {} });
     const where = await locate('workbuddy', 'mcp', install, host);
-    expect(where.gates).toContainEqual({ kind: 'installed', probe: `${ROOT}/.workbuddy`, met: false });
-    expect(writable(where)).toBeNull();
+    expect(where.gates).toContainEqual({ kind: 'installed', probe: `${HOME}/.workbuddy-ai`, met: true });
+    expect(writable(where)?.path).toBe(`${HOME}/.workbuddy-ai/mcp.json`);
   });
 
   it('rules keep working from the old root alone (no regression)', async () => {
@@ -223,7 +223,7 @@ describe('the live root is install proof for every surface teamai writes (#1273)
     expect(rules.gates).toContainEqual({ kind: 'installed', probe: `${HOME}/.workbuddy-ai`, met: true });
     expect(writable(rules)?.path).toBe(`${HOME}/.workbuddy-ai/rules`);
     const mcp = await locate('workbuddy', 'mcp', install, host);
-    expect(writable(mcp)?.path).toBe(`${HOME}/.workbuddy-ai/.mcp.json`);
+    expect(writable(mcp)?.path).toBe(`${HOME}/.workbuddy-ai/mcp.json`);
     const agents = await locate('workbuddy', 'agents', install, host);
     expect(writable(agents)?.path).toBe(`${HOME}/.workbuddy-ai/agents`);
     const skills = await locate('workbuddy', 'skills', install, host);
@@ -237,7 +237,7 @@ describe('the live root is install proof for every surface teamai writes (#1273)
     const rules = await locate('workbuddy', 'rules', install, host);
     expect(writable(rules)?.path).toBe(`${HOME}/.workbuddy/rules`);
     const mcp = await locate('workbuddy', 'mcp', install, host);
-    expect(writable(mcp)?.path).toBe(`${HOME}/.workbuddy/.mcp.json`);
+    expect(writable(mcp)?.path).toBe(`${HOME}/.workbuddy/mcp.json`);
     const agents = await locate('workbuddy', 'agents', install, host);
     expect(writable(agents)?.path).toBe(`${HOME}/.workbuddy/agents`);
   });

@@ -108,18 +108,16 @@ export const tools = {
       // as reported rather than as guessed-at (#1273).
       project: { reads: [{ base: 'project', path: '.workbuddy/agents', when: 'cwdOnly', evidence: 'assumed' }] },
     },
+    // WorkBuddy 5.13.2 builds the MCP list itself (~/.workbuddy/mcp.json, first-party connectors,
+    // plugins, project assignments) and launches its bundled engine with `--mcp-config <json>
+    // --strict-mcp-config`, so the engine reads no project or local MCP file (app.asar/main/node.js).
+    // Team servers go to the one file the app reads, in either scope.
     mcp: {
       user: {
         format: 'buddy',
-        reads: [{ base: 'home', firstOf: ['.workbuddy/.mcp.json', '.workbuddy/mcp.json', { in: 'codebuddy-config-dir', path: '.codebuddy.json' }], evidence: 'source' }],
+        reads: [{ base: 'home', path: '.workbuddy/mcp.json', evidence: 'source' }],
       },
-      project: {
-        judgedTeamaiOnly: true,
-        format: 'buddy',
-        localScope: { file: { in: 'codebuddy-config-dir', path: '.codebuddy.json' }, key: 'realpath' },
-        reads: [{ base: 'project', firstOf: ['.mcp.json', 'mcp.json'], when: 'cwdOnly', evidence: 'source' }],
-      },
-      retired: { project: ['.workbuddy/mcp.json'] },
+      project: 'none',
     },
     hooks: { user: { channel: 'settings', format: 'claude', reads: [{ base: 'home', path: '.workbuddy/settings.json', evidence: 'assumed' }] }, self: { channel: 'settings', format: 'claude', reads: 'unknown' }, subagentStop: false, stopReply: false, shell: 'bundled', teamHooks: 'home', needsBundle: false },
     sessions: ['workbuddy'],

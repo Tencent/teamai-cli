@@ -691,14 +691,14 @@ describe('local-agent: MCP install/uninstall commands', () => {
     );
   });
 
-  it('install_mcp and uninstall_mcp use the first of WorkBuddy\'s user MCP files that exists (#1221)', async () => {
-    const file = path.join(tmpDir, '.workbuddy', '.mcp.json');
+  it('install_mcp and uninstall_mcp write and remove WorkBuddy\'s server in ~/.workbuddy/mcp.json', async () => {
+    const file = path.join(tmpDir, '.workbuddy', 'mcp.json');
     await fse.outputJson(file, { mcpServers: { mine: { command: 'mine' } } });
     const command = { scope: 'user', slug: 'clawpro', version: '1', mcp_config: { transport: 'http', url: 'https://clawpro.example.com/mcp' } };
 
     expect((await runResponse({ cmds: [{ id: 9101, type: 'install_mcp', ...command }] }, 'workbuddy'))[0].status).toBe('success');
     expect(Object.keys((await fse.readJson(file)).mcpServers)).toEqual(['mine', 'clawpro']);
-    expect(await fse.pathExists(path.join(tmpDir, '.workbuddy', 'mcp.json'))).toBe(false);
+    expect(await fse.pathExists(path.join(tmpDir, '.workbuddy', '.mcp.json'))).toBe(false);
 
     expect((await runResponse({ cmds: [{ id: 9102, type: 'uninstall_mcp', ...command }] }, 'workbuddy'))[0].status).toBe('success');
     expect((await fse.readJson(file)).mcpServers).toEqual({ mine: { command: 'mine' } });

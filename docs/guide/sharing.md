@@ -679,13 +679,13 @@ Antigravity takes user servers in `~/.gemini/config/mcp_config.json`. It reads a
 
 agy takes stdio and HTTP servers, with no `type`; pull skips an `sse` server for agy with a warning. `agy mcp list` shows only the user file's servers; a plugin's appear in a session.
 
-WorkBuddy uses the first existing user file in `.mcp.json` and `mcp.json` under its live root (`.workbuddy/` or `.workbuddy-ai/`, see below), then `~/.codebuddy.json`. `CODEBUDDY_CONFIG_DIR` moves the last file. A project uses `.mcp.json`, or `mcp.json` when only that exists. With `sharing.gitExclude` on, its servers use `projects[<project path>].mcpServers` in `.codebuddy.json`. These paths follow the CodeBuddy 2.168.0 engine; WorkBuddy's launcher binding is not certified. Pull removes only unchanged teamai entries from the former `.workbuddy/mcp.json` project file.
+WorkBuddy 5.13.2 builds the MCP list itself — `mcp.json` under its live root (`.workbuddy/` or `.workbuddy-ai/`, see below) plus built-in connectors, plugins and project assignments — and starts its bundled engine with `--mcp-config ... --strict-mcp-config`, so the engine reads no project or local MCP file. Team servers go to that `mcp.json` in both user and project scope, which is the file `teamai doctor` checks; a project's `.mcp.json` and `~/.codebuddy.json` are left alone. WorkBuddy's trust store (`mcp-approvals.json`) is the app's own: a newly added server waits for the member to trust it there.
 
 WorkBuddy's user files go to the data root of whichever app launched last — `.workbuddy/`, or `.workbuddy-ai/` for WorkBuddy AI, the international edition — read from each root's `last-launch.json`: skills, rules, team instructions, agents and the MCP file. Presence decides nothing on its own, because uninstalling either app leaves its root behind; with no record on either side the old rule holds, where a present `.workbuddy-ai/` moves the paths. Project scope moves skills only, a team's `userScope` override keeps the destination it names, `settings.json` and hooks stay in `.workbuddy/`, and `teamai doctor` takes the live root as the install proof.
 
 When a tool's home or configured MCP path moves, pull leaves old copies in place and names them once. Remove them after no tool reads them. Doctor reports unread mappings, moved files, and project MCP that is read only from a session started at the project root. Internal builds with an unknown MCP channel get a note instead of a guessed config.
 
-In a workspace with repos set up inside it, Claude Code, CodeBuddy, and WorkBuddy get the servers through their local scope, not the project's MCP file, so a session in one of those repos does not load them. In self mode, or while tclaude or Muse Code reads that file, Claude Code's servers stay in it, and such a session does load them.
+In a workspace with repos set up inside it, Claude Code and CodeBuddy get the servers through their local scope, not the project's MCP file, so a session in one of those repos does not load them. In self mode, or while tclaude or Muse Code reads that file, Claude Code's servers stay in it, and such a session does load them.
 
 ```bash
 teamai mcp list

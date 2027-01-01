@@ -711,7 +711,6 @@ export const DEFAULT_TOOL_PATHS = {
     claudemd: 'AGENTS.md',
     agents: '.workbuddy/agents',
     mcp: '.workbuddy/mcp.json',
-    mcpProject: '.mcp.json',
     userScope: { rules: '.workbuddy/rules', agents: '.workbuddy/agents' },
   },
   // WorkBuddy Pro mirrors WorkBuddy's layout under its own `.workbuddypro/` root.

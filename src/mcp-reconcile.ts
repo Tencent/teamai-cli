@@ -73,7 +73,7 @@ import {
   readFileIfExists,
   pathExists,
 } from './utils/fs.js';
-import { expandHome } from '@teamai/shared/home';
+import { expandHome, getUserHome } from '@teamai/shared/home';
 import { mapStrings, parseJson, type JsonSyntax, type JsonValue, isJsonObject, type JsonObject, JsonObjectSchema } from '@teamai/shared/json';
 import { isPlainJson, parseJsonAs } from './utils/json.js';
 import { log } from '@teamai/shared/log';
@@ -480,9 +480,20 @@ async function localMcpFileOf(tool: string, projectRoot: string, toolRoots: Read
     toolPaths: DEFAULT_TOOL_PATHS, agents: {}, toolRoots, gitExclude: true, scope: 'project', projectRoot, repo: 'team', workspaceChildren: false, keepsKnowledgeInside: false,
   });
 
-  if (where.channel !== 'files') return null;
+  if (where.channel === 'files') {
+    const path2 = [where.own, ...where.retired.map((retired) => retired.place)].find((place) => place?.projectKey !== undefined)?.path;
 
-  return [where.own, ...where.retired.map((retired) => retired.place)].find((place) => place?.projectKey !== undefined)?.path ?? null;
+    if (path2 !== undefined) return path2;
+  }
+
+  return legacyLocalMcpFile(tool);
+}
+
+/** The local scope file releases before the WorkBuddy fix wrote to (#915): no target maps it now. */
+function legacyLocalMcpFile(tool: string): string | null {
+  if (tool !== 'workbuddy') return null;
+
+  return path.join(process.env.CODEBUDDY_CONFIG_DIR?.trim() || getUserHome(), '.codebuddy.json');
 }
 
 /**
