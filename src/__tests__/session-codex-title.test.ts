@@ -45,11 +45,16 @@ describe('Codex session titles', () => {
     { type: 'user_message', message: 'Fix the retry loop.' },
     { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: 'Fix the retry loop.' }] } },
   ])('preserves injected text without treating it as typed input with $type events', async (payload) => {
-    plantRollout(path.join(root, 'app'), 'Fix the retry loop.', [{ type: 'event_msg', payload }]);
-    const read = await getAdapter('codex').readSession({ sessionId: ID });
+    const context = 'Workspace context supplied by the client.';
+    plantRollout(path.join(root, 'app'), 'Fix the retry loop.', [{ type: 'event_msg', payload }], context);
+    const codex = getAdapter('codex');
+    const [listed] = await codex.listConversations();
+    const read = await codex.readSession({ sessionId: ID });
 
     expect(read.messages[0]?.metadata?.synthetic).toBe(true);
-    expect(read.messages[0]?.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Always write tests.') });
+    expect(read.messages[0]?.content[0]).toMatchObject({ type: 'text', text: context });
+    expect(listed?.title).toBe('Fix the retry loop.');
+    expect(read.title).toBe(listed?.title);
     expect(read.messages.flatMap((message) => message.content.map((block) => typedIn(message, block))).filter(Boolean))
       .toEqual(['Fix the retry loop.']);
   });
