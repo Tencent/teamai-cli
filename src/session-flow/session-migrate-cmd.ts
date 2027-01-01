@@ -262,9 +262,9 @@ async function migrateSession(sessionId: string | undefined, opts: MigrationOpti
         }
       }
     } else if (sessionId) {
-      const matches = metas.filter(
-        (m) => m.sessionId === sessionId || m.sessionId.startsWith(sessionId),
-      );
+      // A sibling transcript such as <id>-backup must not hide the full id.
+      const exact = metas.filter((m) => m.sessionId === sessionId);
+      const matches = exact.length > 0 ? exact : metas.filter((m) => m.sessionId.startsWith(sessionId));
 
       if (matches.length === 0) {
         return printNotFound();
