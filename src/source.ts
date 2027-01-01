@@ -4,7 +4,7 @@ import fse from 'fs-extra';
 import YAML from 'yaml';
 import { parseYaml } from '@teamai/shared/yaml';
 import { z } from 'zod';
-import { loadTeamConfig, autoDetectInit, loadLocalConfig, detectProjectConfig, NotInitializedError } from './config.js';
+import { loadTeamConfig, loadTeamConfigIfPresent, autoDetectInit, loadLocalConfig, detectProjectConfig, NotInitializedError } from './config.js';
 import { assertAttachedTeamRepo, createGit, DetachedTeamRepoError, pullRepo } from './utils/git.js';
 import { parseFrontmatter } from './utils/frontmatter.js';
 import { detectProvider, getProvider } from './providers/index.js';
@@ -861,7 +861,15 @@ async function sourceBrowseLocked(name: string, options: GlobalOptions, localCon
     return;
   }
 
-  const sourceTeamConfig = await loadTeamConfig(repoDir, null);
+  let sourceTeamConfig: TeamaiConfig | null;
+
+  try {
+    sourceTeamConfig = await loadTeamConfigIfPresent(repoDir, null);
+  } catch (e) {
+    refuse(e instanceof Error ? e.message : String(e));
+
+    return;
+  }
 
   if (!sourceTeamConfig) {
     log.warn(`Source "${name}" has no teamai.yaml.`);
