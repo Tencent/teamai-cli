@@ -41,7 +41,7 @@ vi.mock('../update.js', async (importOriginal) => {
   };
 });
 
-const { withKnowledgeWorktree } = await import('../utils/reports-branch.js');
+const { withDefaultBranchPreview, withKnowledgeWorktree } = await import('../utils/reports-branch.js');
 const { CheckoutRefusedError } = await import('../utils/branch-worktree.js');
 
 let tmp: string;
@@ -72,6 +72,27 @@ beforeEach(async () => {
 
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+it.each([true, false])('refreshes a self-mode preview without changing FETCH_HEAD (present=%s)', async (present) => {
+  const project = config.repo.localPath;
+  const fetchHead = path.join(project, '.git', 'FETCH_HEAD');
+  const self: LocalConfig = {
+    ...config, scope: 'project', projectRoot: project,
+    repo: { ...config.repo, kind: 'self', localPath: path.join(project, '.teamai'), businessRepoRoot: project },
+  };
+  const seed = path.join(tmp, 'seed');
+  fs.mkdirSync(path.join(seed, '.teamai'));
+  fs.writeFileSync(path.join(seed, '.teamai', 'teamai.yaml'), 'team: updated\n');
+  await simpleGit(seed).add('.').commit('new default branch content').push(config.repo.remote, 'main');
+  if (present) fs.writeFileSync(fetchHead, 'previous fetch\n');
+  else fs.rmSync(fetchHead, { force: true });
+
+  const preview = await withDefaultBranchPreview(self, async ({ repo }) => fs.readFileSync(path.join(repo.localPath, 'teamai.yaml'), 'utf8'));
+
+  expect(preview.trimEnd()).toBe('team: updated');
+  if (present) expect(fs.readFileSync(fetchHead, 'utf8')).toBe('previous fetch\n');
+  else expect(fs.existsSync(fetchHead)).toBe(false);
 });
 
 describe('withKnowledgeWorktree holds a dedicated lock', () => {

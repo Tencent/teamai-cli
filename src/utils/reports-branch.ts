@@ -11,6 +11,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fse from 'fs-extra';
+import type { SimpleGit } from 'simple-git';
 import { assertAttachedTeamRepo, createGit, createGitWithBlockTimeout, getDefaultBranch, getHeadCommit, hasCommits, readBlobs } from './git.js';
 import { pathExists, refusedWrite, refusedWriteAdvice, RefusedWriteError } from './fs.js';
 import { log } from '@teamai/shared/log';
@@ -356,15 +357,8 @@ export async function withKnowledgeWorktree<T>(
     const defaultBranch = await getDefaultBranch(repoRoot);
 
     try {
-      const fetchArgs = ['origin', defaultBranch];
-
-      if (selfMode) {
-        const { major, minor } = await git.version();
-
-        if (major > 2 || (major === 2 && minor >= 29)) fetchArgs.unshift('--no-write-fetch-head');
-      }
-
-      await git.fetch(fetchArgs);
+      if (selfMode) await fetchSelfModeBase(git, defaultBranch);
+      else await git.fetch(['origin', defaultBranch]);
     } catch (error) {
       if (options.requireFreshBase) throw error;
       // offline / no remote — fall back to local default branch state
@@ -402,6 +396,15 @@ export async function withKnowledgeWorktree<T>(
   } finally {
     await releaseLock(lockPath);
   }
+}
+
+/** Self mode reads the remote-tracking ref. FETCH_HEAD belongs to the member's checkout. */
+async function fetchSelfModeBase(git: SimpleGit, branch: string): Promise<void> {
+  const args = ['origin', branch];
+  const { major, minor } = await git.version();
+
+  if (major > 2 || (major === 2 && minor >= 29)) args.unshift('--no-write-fetch-head');
+  await git.fetch(args);
 }
 
 /** A failed refresh, distinct from errors while reading the preview checkout. */
@@ -454,7 +457,7 @@ export async function withDefaultBranchPreview<T>(
 
   try {
     if (selfMode) {
-      await git.fetch(['origin', branch]);
+      await fetchSelfModeBase(git, branch);
       base = await getHeadCommit(repoRoot, `origin/${branch}`) ?? head;
     } else {
       // pullRepo first pulls the configured upstream. FETCH_HEAD also works
