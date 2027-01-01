@@ -114,6 +114,12 @@ describe('importFromOrg', () => {
         expect(content).not.toContain('https://github.com/org/tool-x');
     });
 
+    it('refuses a pattern that does not compile before listing the org', async () => {
+        await expect(importFromOrg({ org: 'github.com/org', includePattern: '[' })).rejects.toThrow('--include-pattern');
+        await expect(importFromOrg({ org: 'github.com/org', excludePattern: '(' })).rejects.toThrow('--exclude-pattern');
+        expect(mockListOrgRepos).not.toHaveBeenCalled();
+    });
+
     it('skipImport=true 跳过 importFromRepoList', async () => {
         mockListOrgRepos.mockResolvedValue([makeRepo()]);
 
