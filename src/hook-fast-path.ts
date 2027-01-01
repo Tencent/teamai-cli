@@ -22,6 +22,7 @@ import type { Readable } from 'node:stream';
 import { writeToFile } from '@teamai/shared/debug-log';
 import { handOffHookStdin, readStdin } from './utils/hook-stdin.js';
 import { getUserHome } from '@teamai/shared/home';
+import { trySpawnDetachedViaWmi } from './utils/wmi-detached.js';
 
 /** launch-context.ts `LAUNCHED_BY_ENV`. */
 // oxlint-disable-next-line teamai/launch-env -- a copy: launch-context.ts loads zod, which this module runs before; hook-fast-path.test.ts keeps it equal
@@ -48,6 +49,9 @@ export const HTTP_ENDPOINT_ENVS = ['TEAMAI_HTTP_ENDPOINT', 'TEAMAI_ENDPOINT', 'T
  * background pass, and around the full dispatch when the fast path cannot take the hook.
  */
 export const LOGIN_DEFERRED_ENV = 'TEAMAI_HOOK_LOGIN';
+
+/** Absolute Git Bash path carried by a Windows login-deferred hook command. */
+export const LOGIN_DEFERRED_BASH_ENV = 'TEAMAI_HOOK_BASH';
 
 /** `teamai <args>` as a login bash finds it: the command teamai installed before the login shell was deferred. */
 const LOGIN_SHELL_ARGS = ['-lc', 'exec teamai "$@"', 'teamai'] as const;
@@ -266,27 +270,69 @@ export async function runLoginDeferredHook(
   options: { env: NodeJS.ProcessEnv; platform: NodeJS.Platform; stdin: () => Readable },
 ): Promise<number | null> {
   if (options.env[LOGIN_DEFERRED_ENV] !== 'deferred' || argv[0] !== 'hook-dispatch') return null;
+  const windows = options.platform === 'win32';
+  const shell = windows ? options.env[LOGIN_DEFERRED_BASH_ENV]?.trim() || 'bash' : 'bash';
   const env = hostEnvironment(options.env);
-  const verdict = argvVerdict(argv, env, options.platform);
+  // Windows normally leaves the fast path to the CLI bundle for its WMI escape.
+  // The login-deferred branch owns that escape here so the login shell can move
+  // behind the foreground hook instead of returning to the slow command.
+  const verdict = argvVerdict(argv, env, windows ? 'linux' : options.platform);
 
   if (verdict.kind === 'skip') return 0;
 
-  if (verdict.kind === 'full') return runThroughLoginShell({ argv, env, stdin: null });
+  if (verdict.kind === 'full') return runThroughLoginShell({ argv, env, stdin: null, shell });
   const raw = await readStdin(options.stdin());
   const { event, tool, matcher } = verdict.hook;
   const child = childPayload(raw);
 
   if (child === null || (event === 'prompt-submit' && (promptAnswersInForeground(child.sessionId, env) || !loginSawNoEnrolment(child.sessionId, raw)))) {
-    return runThroughLoginShell({ argv, env, stdin: raw });
+    return runThroughLoginShell({ argv, env, stdin: raw, shell });
   }
 
-  const payloadFile = Buffer.byteLength(child.payload) > PIPED_PAYLOAD_MAX_BYTES ? writePayloadFile(child.payload) : null;
+  const args = [
+    ...LOGIN_SHELL_ARGS,
+    'hook-dispatch',
+    event,
+    '--tool',
+    tool,
+    '--bg-only',
+    ...(matcher === '*' ? [] : ['--matcher', matcher]),
+  ];
+
+  if (windows) {
+    let cwd: string | undefined;
+
+    try {
+      cwd = process.cwd();
+    } catch {
+      // The caller's directory may have been removed. Let WMI use its temp fallback.
+    }
+
+    const escaped = await trySpawnDetachedViaWmi(shell, args, {
+      cwd,
+      stdin: child.payload,
+      env,
+      platform: options.platform,
+      onUnavailable: (detail, workingDir) => {
+        writeToFile('DEBUG', `[hook-dispatch] Windows login-deferred WMI escape unavailable (${detail}) with cwd=${workingDir} - falling back to a detached Git Bash spawn`);
+      },
+    });
+
+    if (escaped) {
+      writeToFile('DEBUG', `[hook-dispatch] ${event}/${tool} fast path`);
+
+      return 0;
+    }
+  }
+
+  const payloadFile = !windows && Buffer.byteLength(child.payload) > PIPED_PAYLOAD_MAX_BYTES ? writePayloadFile(child.payload) : null;
 
   const started = await spawnBackgroundChild(
-    'bash',
-    [...LOGIN_SHELL_ARGS, 'hook-dispatch', event, '--tool', tool, '--bg-only', ...(matcher === '*' ? [] : ['--matcher', matcher]), ...(payloadFile === null ? [] : ['--stdin-file', payloadFile])],
+    shell,
+    [...args, ...(payloadFile === null ? [] : ['--stdin-file', payloadFile])],
     payloadFile === null ? child.payload : '',
     env,
+    windows,
   );
 
   // The background pass removes the file it reads; one that never started cannot.
@@ -338,15 +384,19 @@ function loginSawNoEnrolment(sessionId: string, raw: string): boolean {
 
 /** `env` as the tool gave it to the hook: without the marker. */
 function hostEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const { [LOGIN_DEFERRED_ENV]: _marker, ...host } = env;
+  const { [LOGIN_DEFERRED_ENV]: _marker, [LOGIN_DEFERRED_BASH_ENV]: _bash, ...host } = env;
 
   return host;
 }
 
 /** `teamai <argv>` through a login bash, in the foreground: its output is the hook's, and its status is the answer. */
-function runThroughLoginShell({ argv, env, stdin }: { argv: readonly string[]; env: NodeJS.ProcessEnv; stdin: string | null }): Promise<number> {
+function runThroughLoginShell({ argv, env, stdin, shell }: { argv: readonly string[]; env: NodeJS.ProcessEnv; stdin: string | null; shell: string }): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn('bash', [...LOGIN_SHELL_ARGS, ...argv], { env, stdio: [stdin === null ? 'inherit' : 'pipe', 'inherit', 'inherit'] });
+    const child = spawn(shell, [...LOGIN_SHELL_ARGS, ...argv], {
+      env,
+      stdio: [stdin === null ? 'inherit' : 'pipe', 'inherit', 'inherit'],
+      windowsHide: true,
+    });
 
     child.on('error', () => resolve(127));
     child.on('exit', (code) => resolve(code ?? 1));
@@ -372,9 +422,14 @@ function writePayloadFile(payload: string): string | null {
  * The detached child, in its own process group, once its stdin is flushed: the hook then exits without waiting for
  * it. False when it could not be started.
  */
-async function spawnBackgroundChild(command: string, args: string[], stdin: string, env?: NodeJS.ProcessEnv): Promise<boolean> {
+async function spawnBackgroundChild(command: string, args: string[], stdin: string, env?: NodeJS.ProcessEnv, windows = false): Promise<boolean> {
   try {
-    const child = spawn(command, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env });
+    const child = spawn(command, args, {
+      detached: !windows,
+      windowsHide: windows,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      env,
+    });
 
     const started = new Promise<boolean>((resolve) => {
       child.once('spawn', () => resolve(true));
