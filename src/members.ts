@@ -160,10 +160,9 @@ export async function listMembers(options: GlobalOptions): Promise<void> {
   for (const { file, root } of memberFiles) {
     const content = await readFileSafe(path.join(root, 'members', file));
 
-    if (!content) continue;
-
     try {
-      const raw = parseYaml(content);
+      // An empty or unreadable file is reported as invalid below, not dropped silently.
+      const raw = parseYaml(content ?? '');
       const member = MemberConfigSchema.parse(raw);
       const isSelf = member.username === localConfig.username;
       const marker = isSelf ? ' (you)' : '';
