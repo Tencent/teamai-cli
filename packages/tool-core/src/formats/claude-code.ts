@@ -47,7 +47,7 @@ import {
   fallbackTitle,
   titleFromCandidates,
 } from '../sessions/title.js';
-import { readRegularFileSync } from '@teamai/shared/regular-file';
+import { openRegularFileSync, readRegularFileSync } from '@teamai/shared/regular-file';
 
 // ---------------------------------------------------------------------------
 // Tool-name normalization map
@@ -205,6 +205,36 @@ const CcRecordSchema = z.object({
 });
 
 type CcRecord = z.infer<typeof CcRecordSchema>;
+
+/** TeamAI writes a short summary as the final record, often past the listing sample. */
+function trailingSummary(file: string): string {
+  const fd = openRegularFileSync(file);
+
+  try {
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - 8192);
+    const tail = Buffer.alloc(size - start);
+    const bytes = fs.readSync(fd, tail, 0, tail.length, start);
+    const lines = tail.toString('utf8', 0, bytes).trimEnd().split('\n');
+
+    // The first line may have started before the window.
+    for (const line of lines.slice(start > 0 ? 1 : 0).toReversed()) {
+      if (!line.includes('"summary"')) continue;
+
+      try {
+        const record = CcRecordSchema.parse(parseJson(line));
+
+        if (record.type === 'summary' && record.summary) return String(record.summary);
+      } catch {
+        // A writer may still be appending the last line.
+      }
+    }
+
+    return '';
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 /** The lines of a transcript that parse as JSON objects, each read by `CcRecordSchema`. */
 function* ccRecords(lines: Iterable<JsonlRecord>): Generator<CcRecord> {
@@ -532,11 +562,15 @@ export class ClaudeCodeAdapter extends AgentAdapter {
     let recordedCwd: string | undefined;
     const userTextCandidates: string[] = [];
     let summaryTitle = '';
+    let sampled = 0;
 
     try {
       // 50 lines are often all injected blocks (system-reminder / command records / snapshot); too small a budget makes
       // sessions that do have a real question fall back to "Session <id>" as well. 200 lines matches the codex/workbuddy budget.
-      for (const record of ccRecords(readJsonlHead(jsonlPath, 200))) {
+      const sampleLimit = 200;
+
+      for (const record of ccRecords(readJsonlHead(jsonlPath, sampleLimit))) {
+        sampled++;
         const rtype = record.type;
         const ts = parseCcTimestamp(record.timestamp);
 
@@ -545,9 +579,7 @@ export class ClaudeCodeAdapter extends AgentAdapter {
           updatedAt = ts;
         }
 
-        if (rtype === 'summary' && !summaryTitle) {
-          summaryTitle = String(record.summary ?? '');
-        }
+        if (rtype === 'summary') summaryTitle = String(record.summary ?? '') || summaryTitle;
 
         if (rtype === 'user' || rtype === 'assistant') {
           messageCount++;
@@ -578,6 +610,8 @@ export class ClaudeCodeAdapter extends AgentAdapter {
           }
         }
       }
+
+      if (sampled === sampleLimit) summaryTitle = trailingSummary(jsonlPath) || summaryTitle;
     } catch {
       // Still listed with what was read, so a lookup reports the session unreadable, not missing.
     }
