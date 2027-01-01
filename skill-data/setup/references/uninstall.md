@@ -105,6 +105,8 @@ and give it your team repo URL."*
   removed, it deletes the copy only if its hash matches the recorded delivery.
   Without that record, it keeps the copy and names it in a warning. Save any
   changes you need, then delete the copy manually.
+- A full uninstall removes verified copies of Git source skills. Keep the
+  records it names for edited copies so `teamai push` can still exclude them.
 - A skill directory, rule or agent at a team resource's name goes only when it
   is teamai's (on the delivery record, or a team version by the history). The
   user's own file or skill of that name stays, and uninstall names it in a
