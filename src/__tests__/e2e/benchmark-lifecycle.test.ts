@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { labelVersion, ScoreLabelSchema } from '../../scorers/label.js';
+import { scorerSourceHash } from '../../scorers/cache.js';
 import { benchmarkFixture, driveCommands, envelope, FIX_SUITE, fixTask, PRODUCT_URL, said, startFixBenchmark, type BenchmarkFixture } from '../helpers/benchmark-fixture.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -140,7 +141,7 @@ describe('a benchmark run once it has started', () => {
     expect(ran.code, said(ran)).toBe(0);
     expect(record.baselineTeamRevision).toBe(teamHead);
     expect(record.scorers).toEqual([
-      { name: 'quality', rubric: { sourceHash: createHash('sha256').update(quality).digest('hex') }, labels: [{ value: 'tidy', score: 1 }, { value: 'messy', score: 0 }], passingScore: 1 },
+      { name: 'quality', rubric: { sourceHash: scorerSourceHash(quality) }, labels: [{ value: 'tidy', score: 1 }, { value: 'messy', score: 0 }], passingScore: 1 },
       { name: 'teamai:correctness:fix', rubric: { sourceHash: expect.any(String) }, labels: [{ value: 'correct', score: 1 }, { value: 'incorrect', score: 0 }], passingScore: 1 },
     ]);
     expect(record.tasks).toEqual([expect.objectContaining({ id: 'fix', baseline: 'valid' })]);

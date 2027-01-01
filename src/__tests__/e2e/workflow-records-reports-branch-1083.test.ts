@@ -1,5 +1,4 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +14,7 @@ import { hostLauncher } from '../helpers/host-launcher.js';
 import { pendingRecords } from '../../workflow/records.js';
 import { fakeClaude, recordDelivery } from '../helpers/delivered-checkout.js';
 import { knownSecrets } from '../../env-resolution.js';
+import { workflowSourceHash } from '../../workflow/cache.js';
 
 // #1083 end-to-end: a real git clone with a real bare origin, driven through
 // the engine the CLI uses. The run record and the workflow stats totals must
@@ -83,7 +83,7 @@ describe('#1083 workflow run records reach the reports branch', () => {
 
     const rev = git(repo, 'rev-parse', '--short', 'HEAD').trim();
     const teamRevision = git(repo, 'rev-parse', 'HEAD').trim();
-    const sourceHash = createHash('sha256').update(TWO_STEPS).digest('hex');
+    const sourceHash = workflowSourceHash(TWO_STEPS, []);
     const agentFile = path.join(os.homedir(), '.claude', 'agents', 'reviewer.md');
     await fs.mkdir(path.dirname(agentFile), { recursive: true });
     await fs.writeFile(agentFile, '---\nname: reviewer\ndescription: Reviews builds.\nmodel: claude-opus-4-1\n---\nReview carefully.\n');
