@@ -437,7 +437,16 @@ describe('parseHookEvent', () => {
     }
   });
 
-  it('accepts Copilot shutdown flushed before SessionEnd reads the log', async () => {
+  it.each([
+    {
+      kind: 'session totals', data: { tokenDetails: { input: { tokenCount: 37 } } },
+      tokens: { input: 37, output: 0, cacheRead: 0, cacheCreation: 0 }, pricedRequests: undefined,
+    },
+    {
+      kind: 'model usage without totals', data: { modelMetrics: { 'gpt-5': { usage: { inputTokens: 37 } } } },
+      tokens: undefined, pricedRequests: 1,
+    },
+  ])('accepts Copilot $kind flushed before SessionEnd reads the log', async ({ data, tokens, pricedRequests }) => {
     const sessionId = 'copilot-preflushed-current';
     const copilotHome = path.join(tmpDir, '.copilot-preflushed');
     const transcript = path.join(copilotHome, 'session-state', sessionId, 'events.jsonl');
@@ -454,17 +463,15 @@ describe('parseHookEvent', () => {
       expect(start?.copilotRunMarkerId).toBe('current-resume');
       await appendEvent(start!);
       fs.appendFileSync(transcript, `${JSON.stringify({
-        type: 'session.shutdown', id: 'current-shutdown', parentId: 'current-resume',
-        data: { tokenDetails: { input: { tokenCount: 37 } } },
+        type: 'session.shutdown', id: 'current-shutdown', parentId: 'current-resume', data,
       })}\n`);
 
       const event = await parseHookEvent(JSON.stringify({
         hook_event_name: 'SessionEnd',
         sessionId,
       }), 'copilot');
-      expect(event?.tokens).toEqual({
-        input: 37, output: 0, cacheRead: 0, cacheCreation: 0,
-      });
+      expect(event?.tokens).toEqual(tokens);
+      expect(event?.requestMetrics?.pricedRequests).toBe(pricedRequests);
     } finally {
       if (originalCopilotHome === undefined) delete process.env.COPILOT_HOME;
       else process.env.COPILOT_HOME = originalCopilotHome;

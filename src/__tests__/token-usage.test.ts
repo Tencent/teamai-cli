@@ -450,6 +450,16 @@ describe('readCopilotShutdown', () => {
         { key: 'e7c1:gpt-6.1-sol', timestamp: '2026-10-30T18:04:11.902Z', model: 'gpt-6.1-sol', speed: 'standard', tokens: { input: 2_000, output: 100, cacheRead: 0, cacheCreation: 0 }, combinesCalls: true },
       ],
     });
+
+    const modelMetrics = {
+      'gpt-5': { usage: { cacheReadTokens: 120 } },
+      'claude-sonnet-5': { usage: { cacheWriteTokens: 8 } },
+      unused: { usage: { cacheReadTokens: 0, cacheWriteTokens: 0 } },
+    };
+    expect(readCopilotShutdown({ ...shutdown, data: { modelMetrics } })?.requests).toMatchObject([
+      { model: 'gpt-5', tokens: { input: 0, output: 0, cacheRead: 120, cacheCreation: 0 } },
+      { model: 'claude-sonnet-5', tokens: { input: 0, output: 0, cacheRead: 0, cacheCreation: 8 } },
+    ]);
   });
 
   it('keeps the session totals as one request without a model when no model has counters', () => {

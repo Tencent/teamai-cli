@@ -34,9 +34,12 @@ function fromDetails(details: z.infer<typeof TokenDetails>): TokenUsage | undefi
 }
 
 function fromUsage(usage: z.infer<typeof ModelUsage>): TokenUsage | undefined {
-  if (!usage || (usage.inputTokens === undefined && usage.outputTokens === undefined)) return undefined;
+  if (!usage) return undefined;
   const cacheRead = usage.cacheReadTokens ?? 0;
   const cacheCreation = usage.cacheWriteTokens ?? 0;
+
+  if (usage.inputTokens === undefined && usage.outputTokens === undefined
+    && cacheRead === 0 && cacheCreation === 0) return undefined;
   const input = Math.max(0, (usage.inputTokens ?? 0) - cacheRead - cacheCreation);
 
   return { input, output: usage.outputTokens ?? 0, cacheRead, cacheCreation };
