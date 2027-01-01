@@ -180,8 +180,8 @@ export class HermesAdapter extends AgentAdapter {
     const id = sessionId === undefined ? '' : ` AND id = '${sessionId}'`;
     const direct = `LOWER(source) IN (${SOURCE_SQL})`;
 
-    const select = (sources: string) => this.query(
-      'SELECT id, source, model, cwd, title, started_at, ended_at, last_activity_at, message_count ' +
+    const select = (sources: string, hasActivity = true) => this.query(
+      `SELECT id, source, model, cwd, title, started_at, ended_at, ${hasActivity ? 'last_activity_at' : 'NULL AS last_activity_at'}, message_count ` +
       `FROM sessions WHERE (${sources})${id} ORDER BY COALESCE(last_activity_at, ended_at, started_at) DESC;`,
     );
 
@@ -190,9 +190,12 @@ export class HermesAdapter extends AgentAdapter {
     try {
       raw = await select(`${direct} OR (LOWER(source) = 'local' AND LOWER(created_source) IN (${LOCAL_SOURCE_SQL}))`);
     } catch (error) {
-      // Without created_source a local session cannot be distinguished from a chat session.
-      if (!(error instanceof Error) || !/no such column: created_source\b/.test(error.message)) throw error;
-      raw = await select(direct);
+      const missing = error instanceof Error && /no such column: (created_source|last_activity_at)\b/.exec(error.message);
+
+      if (!missing) throw error;
+
+      // Both older schemas predate created_source, so only direct coding sources are safe.
+      raw = await select(direct, missing[1] !== 'last_activity_at');
     }
 
     return raw.flatMap((value) => {
