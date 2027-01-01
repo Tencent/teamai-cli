@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { assertCursorSessionId, cursorBubbleCleanupWhere, getCursorStateRoot } from './cursor-store.js';
+import { assertCursorSessionId, cursorBubbleCleanupWhere, getCursorStateRoot, resolveCursorWorkspaceId } from './cursor-store.js';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -25,6 +26,36 @@ describe('the IDE store root', () => {
     vi.stubEnv('XDG_CONFIG_HOME', undefined);
     // `os.homedir()`, which is what cursor-store reads.
     expect(getCursorStateRoot()).toBe(path.join(os.homedir(), '.config', 'Cursor'));
+  });
+
+  it('skips malformed and non-file entries before resolving a local workspace', () => {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-cursor-uri-'));
+
+    try {
+      vi.stubEnv('XDG_CONFIG_HOME', root);
+      const cwd = path.join(root, 'workspace with spaces');
+      fs.mkdirSync(cwd);
+      const storage = path.join(root, 'Cursor', 'User', 'workspaceStorage');
+      const uri = pathToFileURL(cwd).href;
+
+      for (const [id, folder] of [
+        ['00-malformed', 'file:///invalid%ZZ'],
+        ['01-not-local', 'vscode-remote://ssh-remote+example/workspace'],
+        ['02-local', uri],
+      ]) {
+        const entry = path.join(storage, id);
+        fs.mkdirSync(entry, { recursive: true });
+        fs.writeFileSync(path.join(entry, 'workspace.json'), JSON.stringify({ folder }));
+      }
+
+      expect(resolveCursorWorkspaceId(cwd)).toMatchObject({
+        id: '02-local',
+        uri: { external: uri, fsPath: cwd },
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('treats a blank XDG_CONFIG_HOME as unset, not as the working directory', () => {

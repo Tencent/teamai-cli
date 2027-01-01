@@ -19,6 +19,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { JsonValue } from '@teamai/shared/json';
 import { OptionalString } from '@teamai/tool-core/sessions/fs';
@@ -88,16 +89,19 @@ export function resolveCursorWorkspaceId(cwd: string): { id: string; uri: Cursor
       continue;
     }
 
-    let folder: string | undefined;
+    let folder: string;
+    let fsPath: string;
 
     try {
-      folder = CursorWorkspaceFileSchema.parse(JSON.parse(raw)).folder;
+      const entry = CursorWorkspaceFileSchema.parse(JSON.parse(raw));
+
+      if (!entry.folder) continue;
+      folder = entry.folder;
+      fsPath = fileURLToPath(folder);
     } catch {
+      // One stale or non-local workspace must not block the other entries.
       continue;
     }
-
-    if (!folder) continue;
-    const fsPath = decodeURIComponent(folder.replace(/^file:\/\//, ''));
 
     if (realpathOr(fsPath) !== target) continue;
 
