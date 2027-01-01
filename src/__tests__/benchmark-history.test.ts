@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BenchmarkHistory, formatRegression, regressionOf, runComparisons, type BenchmarkRunInput } from '../benchmark/history.js';
+import { armKey, BenchmarkHistory, formatRegression, regressionOf, runComparisons, type BenchmarkRunInput } from '../benchmark/history.js';
 import { pairedDifference } from '../benchmark/table.js';
 import { runSourceHash } from '../benchmark/plan.js';
 import type { Baseline, TrialResult } from '../benchmark/result.js';
@@ -11,7 +11,7 @@ const NOW = new Date('2026-10-28T12:00:00Z');
 type Decider = NonNullable<TrialVerdict['decider']>;
 
 /** `team`: the pulled revision of the run when absent. */
-type Arm = { name: string; tool: string; model?: string; alias?: string; team?: ArmTeam; workflow?: { name: string; sourceHash: string }; role?: string };
+type Arm = { name: string; tool: string; model?: string; alias?: string; team?: ArmTeam; workflow?: { name: string; sourceHash: string }; role?: string; recall?: boolean };
 const CLAUDE: Arm = { name: 'claude', tool: 'claude', model: 'claude-opus-5-5' };
 const CODEX: Arm = { name: 'codex', tool: 'codex' };
 
@@ -441,6 +441,34 @@ describe('BenchmarkHistory comparisons', () => {
       { dimension: 'role', from: 'codex-frontend', to: 'codex-review' },
     ]);
     expect(series.map(({ arm, role }) => ({ arm, role }))).toEqual(arms.map(({ name, role }) => ({ arm: name, role })));
+  });
+
+  it('compares two arms that differ only in recall on recall, and never reads a tool and recall difference as the tool', () => {
+    const arms: Arm[] = [
+      { name: 'claude-off', tool: 'claude' },
+      { name: 'claude-on', tool: 'claude', recall: true },
+      { name: 'codex-off', tool: 'codex' },
+      { name: 'codex-on', tool: 'codex', recall: true },
+    ];
+    const runs = [run({ id: 'r1', startedAt: '2026-10-20T09:00:00Z', arms, trials: { login: { 'claude-off': ['passed'], 'claude-on': ['failed'], 'codex-off': ['passed'], 'codex-on': ['failed'] } } })];
+
+    const { comparisons = [], arms: series = [] } = BenchmarkHistory.of({ runs, query: { windowDays: 90 }, now: NOW }).selected ?? {};
+    const nameOf = (key: string): string | undefined => series.find((arm) => arm.key === key)?.arm;
+
+    expect(comparisons.map(({ dimension, from, to }) => ({ dimension, from: nameOf(from), to: nameOf(to) }))).toEqual([
+      { dimension: 'tool', from: 'claude-off', to: 'codex-off' },
+      { dimension: 'tool', from: 'claude-on', to: 'codex-on' },
+      { dimension: 'recall', from: 'claude-off', to: 'claude-on' },
+      { dimension: 'recall', from: 'codex-off', to: 'codex-on' },
+    ]);
+  });
+
+  it('keeps missing recall and explicit false equivalent, and separates recall on', () => {
+    const team: ArmTeam = { kind: 'pulled', revision: '1'.repeat(40) };
+    const off = { name: 'claude', tool: 'claude', model: 'claude-opus-5-5', team };
+
+    expect(armKey({ ...off, recall: false })).toBe(armKey(off));
+    expect(armKey({ ...off, recall: true })).not.toBe(armKey(off));
   });
 
   it('gives a difference of paired trials its 95% interval, which reaches past zero only when the pairs do not tell the arms apart', () => {
