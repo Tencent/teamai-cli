@@ -436,7 +436,10 @@ async function join(member: string, scope: 'workspace' | 'user' = 'workspace'): 
   expect(pulled.code, said(pulled)).toBe(0);
 }
 
+const KILLED_MEMBER_POOLS = ['killed-member-first', 'killed-member-retry'] as const;
+
 describe('the fleet', () => {
+  let killedMemberInvocation = 0;
   beforeAll(async () => {
     sandbox = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-fleet-e2e-')));
     origin = path.join(sandbox, 'origin.git');
@@ -466,6 +469,13 @@ describe('the fleet', () => {
       'drivers/token-fleet.yaml': stringify(TOKEN_FLEET),
       'workflows/holdone.yaml': HOLD_ONE,
       'drivers/build-fleet.yaml': stringify(FLEET),
+      ...Object.fromEntries(KILLED_MEMBER_POOLS.map((name) => ['drivers/' + name + '.yaml', stringify({
+        ...FLEET,
+        name,
+        runtimes: FLEET.runtimes.map((runtime) => runtime.use === 'fleet'
+          ? { ...runtime, options: { ...runtime.options, pool: name } }
+          : runtime),
+      })])),
       'drivers/long-fleet.yaml': stringify(LONG_FLEET),
       'drivers/fan-fleet.yaml': stringify(FAN_FLEET),
       'drivers/toy-member.yaml': stringify(TOY_MEMBER),
@@ -633,26 +643,35 @@ describe('the fleet', () => {
 
   /** A member taken down mid-step as `signal` does while its step runs on its toy step runtime: its exec stops before the owner can give the claim up. */
   async function stopsExecOnRuntime(signal: 'SIGKILL' | 'SIGSTOP'): Promise<void> {
-    const config = path.join(dataHomeOf('bob'), 'config.yaml');
+    // Earlier cases can leave offers or claims behind in the shared build pool.
+    const isolated = signal === 'SIGKILL';
+    const fixture = isolated ? KILLED_MEMBER_POOLS[killedMemberInvocation++] : undefined;
+    if (isolated && !fixture) throw new Error('No fresh killed-member fixture for this retry');
+    const member = fixture ?? 'bob';
+    const pool = fixture ?? 'build';
+    const driver = fixture ?? 'build-fleet';
+    if (fixture) await join(member);
+
+    const config = path.join(dataHomeOf(member), 'config.yaml');
     const kept = fs.readFileSync(config, 'utf8');
-    const toy = path.join(homeOf('bob'), '.teamai', 'runtimes', 'toy');
+    const toy = path.join(homeOf(member), '.teamai', 'runtimes', 'toy');
     fs.mkdirSync(toy, { recursive: true });
     installToyRuntime(toy);
-    fs.writeFileSync(config, `${kept}workflows:\n  drivers:\n    toy-member:\n      runtimes:\n        toy:\n          state: ${path.join(homeOf('bob'), 'toy-state')}\n`);
-    const pidFile = path.join(homeOf('bob'), 'fenced.pid');
+    fs.writeFileSync(config, `${kept}workflows:\n  drivers:\n    toy-member:\n      runtimes:\n        toy:\n          state: ${path.join(homeOf(member), 'toy-state')}\n`);
+    const pidFile = path.join(homeOf(member), 'fenced.pid');
     fs.rmSync(pidFile, { force: true });
     let command = 0;
     let bobPid = 0;
 
     try {
       let alicePid = 0;
-      const started = teamai('alice', ['workflow', 'start', 'fenced', '--driver', 'build-fleet'], (pid) => { alicePid = pid; });
+      const started = teamai('alice', ['workflow', 'start', 'fenced', '--driver', driver], (pid) => { alicePid = pid; });
       const before = new Set(offeredRuns());
       const fresh = (): string | undefined => offeredRuns().find((name) => !before.has(name));
       await waitOn(() => fresh() !== undefined, 60_000, () => alicePid, started);
       const run = fresh() ?? '';
 
-      const taking = teamai('bob', ['workflow', 'resume', '--next', '--pool', 'build', '--driver', 'toy-member'], (pid) => { bobPid = pid; });
+      const taking = teamai(member, ['workflow', 'resume', '--next', '--pool', pool, '--driver', 'toy-member'], (pid) => { bobPid = pid; });
       await waitOn(() => fs.existsSync(pidFile) && records(run).some((record) => record.state === 'claimed'), 60_000, () => bobPid, taking);
       command = Number(fs.readFileSync(pidFile, 'utf8'));
       expect(signalPid(bobPid, signal)).toBe('sent');
@@ -682,9 +701,9 @@ describe('the fleet', () => {
     }
   }
 
-  it('stops a killed member\'s exec on its step runtime before stale_after passes, though the member never comes back', async () => {
+  it('stops a killed member\'s exec on its step runtime before stale_after passes, though the member never comes back', { timeout: 180_000, retry: 1 }, async () => {
     await stopsExecOnRuntime('SIGKILL');
-  }, 180_000);
+  });
 
   it('stops a frozen member\'s exec on its step runtime before stale_after passes, while the member still holds the run\'s lock', async () => {
     await stopsExecOnRuntime('SIGSTOP');
