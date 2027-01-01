@@ -7,6 +7,7 @@ Generated: do not edit by hand. Regenerate with `node scripts/check-docs.mjs --w
 - A path is the place the tool reads, then the evidence for it: `v` a real tool run, or the tool's own loader run on teamai's output; `s` the tool's source; `d` its docs; `t` teamai's code only.
 - `—` teamai writes nothing there: the tool has no such channel, or teamai does not use it. `?` unknown: teamai writes nothing there. `written; reads ?`: teamai writes the configured path, and where the tool reads is unknown.
 - A home moves with the variable after it. A path under `~/<home>` follows the move.
+- For CodeBuddy, `installed` in `teamai hooks list` confirms the hook configuration. TeamAI has not verified that the IntelliJ IDEA plugin on Windows runs those hooks. After a turn in the workspace, check `~/.teamai/debug.log` for new `[hook-dispatch]` entries before relying on usage stats.
 
 ## User scope
 
