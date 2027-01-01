@@ -97,21 +97,24 @@ async function readOnce(file: string): Promise<{ reading: TokenReading; snapshot
     // The flush check compares the raw tail even when a replay would roll back the session total.
     if (snapshot?.scope === 'session') lastSessionRecord = snapshot;
 
+    if (type === 'token_usage_record') {
+      perResponse = true;
+
+      if (thread && payload.thread_id !== undefined && payload.thread_id !== thread) return;
+    }
+
     if (responseId !== undefined && responses.has(responseId)) return;
 
     if (snapshot?.scope === 'session') session = snapshot;
     else if (snapshot) transcript = snapshot;
-
-    if (type === 'token_usage_record') perResponse = true;
 
     if (!model) return;
 
     if (type === 'token_usage_record') {
       // Codex 0.153 and later: one record per model response, its id the key.
       const usage = parseUsage(payload.usage);
-      const own = !thread || payload.thread_id === undefined || payload.thread_id === thread;
 
-      if (usage && own && responseId !== undefined && usage.input_tokens + usage.output_tokens > 0) {
+      if (usage && responseId !== undefined && usage.input_tokens + usage.output_tokens > 0) {
         responses.set(responseId, { key: responseId, timestamp, model, tokens: tokensOf(usage), speed });
       }
     } else if (snapshot?.scope === 'transcript' && !perResponse) {
@@ -125,7 +128,8 @@ async function readOnce(file: string): Promise<{ reading: TokenReading; snapshot
       counted.push({ key: `token_count:${total}`, timestamp, model, tokens: tokensOf(last), speed });
     }
   });
-  const snapshot = session ?? lastSessionRecord ?? transcript;
+  // Before a fork's first response, both the copied thread total and its token_count echo belong to the parent.
+  const snapshot = lastSessionRecord ? session : transcript;
   const scoped: Pick<TokenReading, 'scope'> = {};
 
   if (snapshot) scoped.scope = snapshot.scope;
