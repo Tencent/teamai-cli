@@ -71,6 +71,25 @@ describe('MuseAdapter', () => {
     expect(session.metadata?.model).toBe('muse-spark-2');
   });
 
+  it('preserves valid calls and results beside malformed entries in the same batches', async () => {
+    const { adapter, file, id } = fixture((records, { run }) => [
+      ...records.slice(0, 2),
+      run({ kind: 'assistant_tool_calls_committed', tool_calls: [
+        { call_id: 'incomplete' },
+        { call_id: 'valid', name: 'lookup', args: { term: 'fixture' } },
+      ] }),
+      run({ kind: 'tool_result_batch_committed', results: [
+        { tool_call_id: 'valid', text: 'Fixture result' },
+        { text: 'missing call id' },
+      ] }),
+    ]);
+    const session = await adapter.readSession({ sessionId: id, filePath: file });
+    expect(session.messages.flatMap((message) => message.content).slice(1)).toEqual([
+      { type: 'tool_call', callId: 'valid', toolName: 'lookup', arguments: { term: 'fixture' } },
+      { type: 'tool_result', callId: 'valid', content: 'Fixture result', isError: false },
+    ]);
+  });
+
   it('archives a steering prompt as a user message in order and leaves other inbox deliveries out', async () => {
     const queued = (source: string, fields: object): object => ({ kind: 'inbox_item_queued', source: { source }, ...fields });
     const { adapter, file, id } = fixture((records, { run }) => [
