@@ -102,7 +102,12 @@ vi.mock('../update.js', () => ({
   })),
 }));
 
+vi.mock('../claude-settings-env-reconcile.js', () => ({
+  reconcileClaudeSettingsEnvLocked: vi.fn().mockResolvedValue([]),
+}));
+
 import { pull, settleLateUsageReport } from '../pull.js';
+import { reconcileClaudeSettingsEnvLocked } from '../claude-settings-env-reconcile.js';
 import { getTeamSecretsPath } from '../secret-store.js';
 import { EnvHandler, readEnvBackup } from '../resources/env.js';
 import {
@@ -392,9 +397,9 @@ describe('pull scope isolation (issue #73)', () => {
 
     await pull({ silent: true });
 
-    // User scope is never pulled: it is read only to decide the machine-wide
-    // auto-compact value (#1456).
-    expect(vi.mocked(loadLocalConfigForScope).mock.calls).toEqual([['user']]);
+    // User scope is never pulled: it is read only to decide machine-wide
+    // settings such as auto-compact (#1456) and Claude settings.env.
+    expect(vi.mocked(loadLocalConfigForScope).mock.calls).toEqual([['user'], ['user']]);
     // The skip notice is printed.
     expect(log.info).toHaveBeenCalledWith(SKIP_MSG);
     // Source pull still runs (decision 1), against the project config.
@@ -678,6 +683,33 @@ describe('pull scope isolation (issue #73)', () => {
       'user-scope inheritance is enabled, but user scope is not initialized',
     );
     expect(loadStateForScope).toHaveBeenCalledWith(expect.objectContaining({ scope: 'project', projectRoot }));
+  });
+
+  it('project mode: Claude settings.env follows the user scope when the user pull is skipped', async () => {
+    vi.mocked(detectProjectConfig).mockResolvedValue(projectConfig);
+    vi.mocked(loadLocalConfigForScope).mockImplementation(async (scope) => (
+      scope === 'user' ? userConfig : null
+    ));
+    await fse.writeFile(
+      path.join(userRepoPath, 'env', 'env.yaml'),
+      'variables:\n  - key: USER_CLAUDE\n    value: user\n    agents: [claude]\n',
+    );
+    await fse.ensureDir(path.join(projectRepoPath, 'env'));
+    await fse.writeFile(
+      path.join(projectRepoPath, 'env', 'env.yaml'),
+      'variables:\n  - key: PROJECT_CLAUDE\n    value: project\n    agents: [claude]\n',
+    );
+
+    await pull({ silent: true });
+
+    expect(reconcileClaudeSettingsEnvLocked).toHaveBeenCalledWith(
+      [expect.objectContaining({ key: 'USER_CLAUDE', value: 'user' })],
+      userConfig,
+    );
+    expect(reconcileClaudeSettingsEnvLocked).not.toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ key: 'PROJECT_CLAUDE' })]),
+      expect.anything(),
+    );
   });
 
   it('user mode: pulls user scope and routes source against user (no skip notice)', async () => {

@@ -40,6 +40,7 @@ const EnvVariableSchema = z.object({
   key: z.string(),
   value: z.string(),
   description: z.string().optional(),
+  agents: z.array(z.string()).optional(),
   /**
    * Removed per-entry keys, kept in the schema so they are detected rather than
    * stripped: a variable carrying one reaches nobody (see namespaced-entries).
