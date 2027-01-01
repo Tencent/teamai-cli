@@ -477,7 +477,7 @@ export async function envAdd(
   // The target env.yaml, or a new one when it does not exist.
   const envConfig = await readEnvFileForEdit(envYamlPath);
 
-  if (!envConfig) return;
+  if (!envConfig || !await checkOtherKindDeclaration(repoPath, 'variable', target.namespace, key, options.project)) return;
 
   // Check if key already exists
   // On Windows a key typed in another case is this variable: it is updated, not added a second time.
@@ -562,6 +562,47 @@ export async function envAdd(
   log.info('Run `teamai push` to sync to team repo.');
 }
 
+/** A valid conflict only warns. If the other file could not be read, the edit must stop. */
+async function checkOtherKindDeclaration(
+  repoPath: string,
+  declaring: 'secret' | 'variable',
+  namespace: string | null,
+  key: string,
+  project: string | undefined,
+): Promise<boolean> {
+  const selector = project !== undefined ? ` --project ${project}` : namespace === null ? '' : ` --role ${namespace}`;
+
+  if (declaring === 'secret') {
+    const envFile = entryFileIn(repoPath, 'env', namespace);
+    const variables = await readEnvFileForEdit(envFile.filePath);
+
+    if (!variables) return false;
+
+    if (variables.variables.some((variable) => sameEntryKey(variable.key, key) && unknownEnvVariableKeys(variable).length === 0)) {
+      log.warn(
+        `${envFile.relativePath} also declares ${key} as an env variable; a declared secret takes precedence, so that `
+          + `variable's value is not delivered. Run \`teamai env remove ${key}${selector}\` if the secret replaces it.`,
+      );
+    }
+
+    return true;
+  }
+
+  const secretsFile = entryFileIn(repoPath, SECRETS_LAYOUT, namespace);
+  const secrets = await readSecretsFileForEdit(secretsFile);
+
+  if (!secrets) return false;
+
+  if (secrets.some((secret) => sameEntryKey(secret.key, key) && unknownSecretDeclarationKeys(secret).length === 0)) {
+    log.warn(
+      `${secretsFile.relativePath} declares ${key} as a secret; a declared secret takes precedence, so this value is not `
+        + `delivered. Run \`teamai env remove ${key} --secret${selector}\` if the variable replaces it.`,
+    );
+  }
+
+  return true;
+}
+
 /**
  * Declare a secret in env/secrets.yaml or env/<ns>/secrets.yaml, or update
  * the description and url of one already declared there.
@@ -576,7 +617,7 @@ async function declareSecret(
   if (!target) return;
   const secrets = await readSecretsFileForEdit(target);
 
-  if (!secrets) return;
+  if (!secrets || !await checkOtherKindDeclaration(repoPath, 'secret', target.namespace, key, options.project)) return;
 
   const index = secrets.findIndex((secret) => sameEntryKey(secret.key, key));
   const isUpdate = index !== -1;
