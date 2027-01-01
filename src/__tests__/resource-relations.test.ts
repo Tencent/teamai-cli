@@ -49,6 +49,13 @@ describe('matchGlob', () => {
     expect(matchGlob('src/ledger/**', 'src/other/receipts.ts')).toBe(false);
   });
 
+  it('matches repeated recursive segments without exponential backtracking', { timeout: 1_000 }, () => {
+    const recursive = Array.from({ length: 15 }, () => '**').join('/');
+    const target = Array.from({ length: 25 }, () => 'src').join('/');
+
+    expect(matchGlob(`${recursive}/missing.ts`, `${target}/receipts.ts`)).toBe(false);
+  });
+
   it('ignores a leading ./ or /', () => {
     expect(matchGlob('./src/**', 'src/a.ts')).toBe(true);
     expect(matchGlob('/src/**', 'src/a.ts')).toBe(true);
