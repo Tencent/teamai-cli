@@ -39,12 +39,14 @@ teamai digest
 👥 Active members: 4
 
 📈 Session trends (7d vs prior 7d):
-  Session success: 71% → 80% · 18 ended
+  Session success: 72% → 78% · 18 ended
   Avg prompts/session: 6.2 → 5.4
   Avg active duration: 12m → 9m
   Avg LLM request cost (est.): $0.042 → $0.031
   Cache read share: 40% → 55%
-  Correction rate: 18% → 11%
+  Correction rate: 22% → 11%
+  Attended: ended 14 → 15 · success 71% → 80% · correction 14% → 7%
+  Unattended: ended 4 → 3 · success 75% → 67% · correction 50% → 33%
 
 🏆 Most Used Skills:
   ★★★★★  deploy-helper (42 uses)

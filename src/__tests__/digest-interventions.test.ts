@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { splitByRunMode, summarizeInterventions } from '../digest.js';
-import type { UserStats } from '../types.js';
+import { formatTrendLines, splitByRunMode, summarizeInterventions, summarizeTeamTrends } from '../digest.js';
+import type { DailyUserStats, UserStats } from '../types.js';
 
 function user(username: string, iv?: UserStats['interventions']): UserStats {
   return { username, updatedAt: '2026-06-24T00:00:00Z', skills: {}, interventions: iv };
@@ -51,5 +51,106 @@ describe('splitByRunMode (#1384)', () => {
     ];
 
     expect(splitByRunMode(stats, (counters) => counters?.prompts ?? 0)).toEqual({ attended: 395, unattended: 3, notRecorded: 52 });
+  });
+});
+
+describe('summarizeTeamTrends (#2356)', () => {
+  const now = new Date('2026-10-23T00:00:00Z');
+  const day = (over: Partial<DailyUserStats> = {}): DailyUserStats => ({
+    sessionsEnded: 0, sessionsSucceeded: 0, promptTurns: 0, durationMs: 0, sessionsCorrected: 0,
+    pricedRequests: 0, costMicros: 0, cacheReadTokens: 0, cacheEligibleInputTokens: 0, ...over,
+  });
+
+  it('keeps each run mode\'s daily stats apart', () => {
+    const stats: UserStats[] = [
+      {
+        ...user('ana'),
+        daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) },
+        attended: { daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) } },
+      },
+      {
+        ...user('bo'),
+        daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 1, sessionsCorrected: 1 }) },
+        unattended: { daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 1, sessionsCorrected: 1 }) } },
+      },
+    ];
+
+    const trends = summarizeTeamTrends(stats, now)!;
+
+    expect(trends.current.sessionsEnded).toBe(6);
+    expect(trends.modes.attended?.current).toMatchObject({ sessionsEnded: 4, successRate: 0.75, correctionRate: 0.25 });
+    expect(trends.modes.unattended?.current).toMatchObject({ sessionsEnded: 2, successRate: 0.5, correctionRate: 0.5 });
+    expect(trends.modes.attended?.previous.sessionsEnded).toBe(0);
+  });
+
+  it('returns null without a published day', () => {
+    expect(summarizeTeamTrends([user('ana')], now)).toBeNull();
+  });
+
+  it('keeps legacy daily in the overall trend and per-mode daily only in its own mode', () => {
+    const stats: UserStats[] = [
+      {
+        ...user('ana'),
+        daily: { '2026-10-22': day({ sessionsEnded: 3, sessionsSucceeded: 2, sessionsCorrected: 1 }) },
+      },
+      {
+        ...user('bo'),
+        daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 2 }) },
+        attended: { daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 2 }) } },
+      },
+      {
+        ...user('cy'),
+        daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) },
+        unattended: { daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) } },
+      },
+    ];
+    const trends = summarizeTeamTrends(stats, now)!;
+    const lines = formatTrendLines(trends);
+
+    expect(trends.current.sessionsEnded).toBe(9);
+    expect(trends.modes.attended?.current.sessionsEnded).toBe(2);
+    expect(trends.modes.unattended?.current.sessionsEnded).toBe(4);
+    expect(lines).toContain('  Session success: collecting… → 78% · 9 ended');
+    expect(lines).toContain('  Attended: ended 0 → 2 · success collecting… → 100% · correction collecting… → 0% · partial coverage: 2 of 9 ended');
+    expect(lines).toContain('  Unattended: ended 0 → 4 · success collecting… → 75% · correction collecting… → 25% · partial coverage: 4 of 9 ended');
+  });
+
+  it('adds one line per mode with sessions in the 14-day window', () => {
+    const stats: UserStats[] = [
+      {
+        ...user('ana'),
+        daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) },
+        attended: { daily: { '2026-10-22': day({ sessionsEnded: 4, sessionsSucceeded: 3, sessionsCorrected: 1 }) } },
+      },
+      {
+        ...user('bo'),
+        daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 1, sessionsCorrected: 1 }) },
+        unattended: { daily: { '2026-10-22': day({ sessionsEnded: 2, sessionsSucceeded: 1, sessionsCorrected: 1 }) } },
+      },
+    ];
+    const lines = formatTrendLines(summarizeTeamTrends(stats, now)!);
+
+    expect(lines).toHaveLength(8);
+    expect(lines.at(-2)).toBe('  Attended: ended 0 → 4 · success collecting… → 75% · correction collecting… → 25%');
+    expect(lines.at(-1)).toBe('  Unattended: ended 0 → 2 · success collecting… → 50% · correction collecting… → 50%');
+  });
+
+  it('omits a mode with no sessions in the 14-day window', () => {
+    const stats: UserStats[] = [
+      {
+        ...user('ana'),
+        daily: { '2026-10-22': day({ sessionsEnded: 1, sessionsSucceeded: 1 }) },
+        attended: { daily: { '2026-10-22': day({ sessionsEnded: 1, sessionsSucceeded: 1 }) } },
+      },
+      {
+        ...user('bo'),
+        daily: { '2026-09-01': day({ sessionsEnded: 9, sessionsCorrected: 9 }) },
+        unattended: { daily: { '2026-09-01': day({ sessionsEnded: 9, sessionsCorrected: 9 }) } },
+      },
+    ];
+    const lines = formatTrendLines(summarizeTeamTrends(stats, now)!);
+
+    expect(lines).toHaveLength(7);
+    expect(lines.at(-1)).toBe('  Attended: ended 0 → 1 · success collecting… → 100% · correction collecting… → 0%');
   });
 });

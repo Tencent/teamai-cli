@@ -6,6 +6,7 @@ import { parseYaml } from '@teamai/shared/yaml';
 import { z } from 'zod';
 import { BUILTIN_SKILL_NAMES, LEGACY_BUILTIN_SKILL_NAMES } from '../cli-skill-names.js';
 import { DefaultScorers } from '../default-scorers.js';
+import { RUN_MODES, type RunMode } from '../launch-context.js';
 import { adoptionRatio, aggregateConfidenceFactors } from '../maintenance/confidence.js';
 import { defaultScorerRubric } from '../scorers/cache.js';
 import { readTeamSkills } from '../resources/skills.js';
@@ -34,6 +35,7 @@ export interface ImprovementData {
   window: { days: number; from: string; to: string; latestStats: string | null };
   members: number;
   daily: DayPoint[];
+  dailyByMode: Record<RunMode, DayPoint[]>;
   friction: { members: number; sessions: number; interrupt: number; toolReject: number; correction: number };
   skills: { teamTotal: number; used: SkillUse[]; unused: SkillUse[]; outside: SkillUse[] };
   maintenance: {
@@ -58,6 +60,9 @@ const DailyCountsSchema = z.record(z.string(), StatsCountSchema).optional().catc
 
 type DailyCounts = z.infer<typeof DailyCountsSchema>;
 
+/** One run mode of a member's stats file, as read; a field of the wrong type reads as absent. */
+const StatsModeSchema = z.object({ daily: z.record(z.string(), DailyCountsSchema).optional().catch(undefined) }).optional().catch(undefined);
+
 /** A member's published stats file; a field of the wrong type reads as absent. */
 const StatsObjectSchema = z.object({
   username: z.string().optional().catch(undefined),
@@ -67,6 +72,8 @@ const StatsObjectSchema = z.object({
   interventions: z.object({ sessions: StatsCountSchema, interrupt: StatsCountSchema, toolReject: StatsCountSchema, correction: StatsCountSchema })
     .optional().catch(undefined),
   daily: z.record(z.string(), DailyCountsSchema).optional().catch(undefined),
+  attended: StatsModeSchema,
+  unattended: StatsModeSchema,
 });
 
 type StatsFile = z.infer<typeof StatsObjectSchema>;
@@ -155,11 +162,15 @@ export async function buildImprovement(
   const historyFrom = new Date(end.getTime() - (HISTORY_DAYS - 1) * 86400000);
   const [toDay, fromDay, historyDay] = [isoDay(end), isoDay(from), isoDay(historyFrom)];
 
+  const modeByDay: Record<RunMode, Map<string, DayPoint>> = { attended: new Map(), unattended: new Map() };
+  const dayPoint = (date: string): DayPoint => ({ date, ended: 0, succeeded: 0, corrected: 0, prompts: 0, durationMs: 0, costMicros: 0, priced: 0, cacheRead: 0, cacheEligible: 0, members: 0 });
   const byDay = new Map<string, DayPoint>();
 
   for (let t = historyFrom.getTime(); t <= end.getTime(); t += 86400000) {
     const d = isoDay(new Date(t));
-    byDay.set(d, { date: d, ended: 0, succeeded: 0, corrected: 0, prompts: 0, durationMs: 0, costMicros: 0, priced: 0, cacheRead: 0, cacheEligible: 0, members: 0 });
+    byDay.set(d, dayPoint(d));
+
+    for (const days of Object.values(modeByDay)) days.set(d, dayPoint(d));
   }
 
   const friction = { members: 0, sessions: 0, interrupt: 0, toolReject: 0, correction: 0 };
@@ -167,6 +178,31 @@ export async function buildImprovement(
 
   for (const f of files) {
     const user = f.username ?? '';
+
+    const modeDaily = {
+      attended: f.attended?.daily,
+      unattended: f.unattended?.daily,
+    };
+
+    for (const mode of RUN_MODES) {
+      for (const [day, v] of Object.entries(modeDaily[mode] ?? {})) {
+        if (!v || day < historyDay || day > toDay) continue;
+        const p = modeByDay[mode].get(day);
+
+        if (!p) continue;
+        p.ended += v.sessionsEnded ?? 0;
+        p.succeeded += v.sessionsSucceeded ?? 0;
+        p.corrected += v.sessionsCorrected ?? 0;
+        p.prompts += v.promptTurns ?? 0;
+        p.durationMs += v.durationMs ?? 0;
+        p.costMicros += v.costMicros ?? 0;
+        p.priced += v.pricedRequests ?? 0;
+        p.cacheRead += v.cacheReadTokens ?? 0;
+        p.cacheEligible += v.cacheEligibleInputTokens ?? 0;
+
+        if ((v.sessionsEnded ?? 0) > 0) p.members += 1;
+      }
+    }
 
     for (const [day, v] of Object.entries(f.daily ?? {})) {
       if (!v || day < historyDay || day > toDay) continue;
@@ -231,6 +267,7 @@ export async function buildImprovement(
     window: { days: WINDOW_DAYS, from: fromDay, to: toDay, latestStats },
     members: files.length,
     daily: [...byDay.values()],
+    dailyByMode: { attended: [...modeByDay.attended.values()], unattended: [...modeByDay.unattended.values()] },
     friction,
     skills: {
       teamTotal: team.size,
