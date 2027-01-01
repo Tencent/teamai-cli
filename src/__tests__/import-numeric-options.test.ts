@@ -43,3 +43,35 @@ describe('importCmd --max-repos', () => {
         expect(exitSpy).toHaveBeenCalledWith(1);
     });
 });
+
+// `import` runs one source per call. Several source flags used to run whichever
+// branch came first and ignore the rest without a word, so a script that passed
+// two imported only one of them and still exited 0.
+describe('importCmd source flags', () => {
+    let exitSpy: ReturnType<typeof vi.spyOn>;
+    let errorSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+        vi.mocked(importFromOrg).mockClear();
+        exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+        errorSpy = vi.spyOn(log, 'error').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it.each([
+        [{ fromOrg: 'acme', fromTools: true }, '--from-org and --from-tools'],
+        [{ fromOrg: 'acme', fromIwiki: 'wiki' }, '--from-org and --from-iwiki'],
+        [{ fromOrg: 'acme', fromMr: 'https://example.test/pr/1' }, '--from-org and --from-mr'],
+    ])('refuses %j instead of importing one source and dropping the rest', async (opts, named) => {
+        await importCmd(opts as never);
+
+        expect(importFromOrg).not.toHaveBeenCalled();
+        expect(errorSpy).toHaveBeenCalledWith(
+            `Pass one source, not ${named}: --dir, --from-repo, --from-repo-list, --from-org, --from-mr, --from-iwiki, or --from-tools.`,
+        );
+        expect(exitSpy).toHaveBeenCalledWith(1);
+    });
+});

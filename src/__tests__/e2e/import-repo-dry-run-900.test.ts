@@ -283,16 +283,17 @@ describe('import --from-repo --dry-run (#900 C3)', () => {
     expect(result.output).not.toContain('so an incremental run would skip it');
   });
 
-  it('selects a remote repo before lower-priority unsafe sources', async () => {
+  it('refuses competing sources before previewing a remote repo', async () => {
     const result = await dryRun(['import', '--from-repo', URL, '--from-iwiki', 'page', '--from-claude']);
-    expect(result.code, result.output).toBe(0);
-    expect(result.output).toContain('Would import acme/widget');
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toContain('--from-repo and --from-iwiki and --from-claude');
+    expect(result.output).not.toContain('Would import');
   });
 
   it('previews every entry of --from-repo-list', async () => {
     const list = path.join(sandbox, 'repos.yaml');
     fs.writeFileSync(list, `repos:\n  - url: ${URL}\n`);
-    const result = await dryRun(['import', '--from-repo-list', list, '--from-iwiki', 'page', '--from-claude']);
+    const result = await dryRun(['import', '--from-repo-list', list]);
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(`[dry-run] Would import acme/widget at ${head.slice(0, 8)}`);
   });
