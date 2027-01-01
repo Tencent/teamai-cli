@@ -1059,8 +1059,10 @@ export class CodexAdapter extends AgentAdapter {
 
       lastTs = msgTs;
 
-      // Each user message starts a new turn
-      if (msg.role === 'user') {
+      // A tool's output carries the user role but belongs to the turn that requested it.
+      const resultsOnly = msg.content.length > 0 && msg.content.every((block) => block.type === 'tool_result');
+
+      if (msg.role === 'user' && (!turnStarted || !resultsOnly)) {
         // If the previous turn already started, finish it first
         if (turnStarted) {
           records.push({

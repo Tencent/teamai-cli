@@ -104,6 +104,76 @@ function installFakeCodex(): string {
 }
 
 describe('Codex CLI', () => {
+  it('keeps parallel tool results and the answer in the prompt’s turn', async () => {
+    const dir = path.join(home, '.codex', 'sessions');
+    const codex = new CodexAdapter('codex', dir, { ...SESSION_HOST, executablesOf: () => [] });
+    const session = mkSession(path.join(home, 'ws'));
+    session.messages.splice(1, 0,
+      { role: 'assistant', content: [
+        { type: 'tool_call', toolName: 'read_file', callId: 'a', arguments: {} },
+        { type: 'tool_call', toolName: 'read_file', callId: 'b', arguments: {} },
+      ] },
+      { role: 'user', content: [{ type: 'tool_result', callId: 'a', content: 'one', isError: false }] },
+      { role: 'user', content: [{ type: 'tool_result', callId: 'b', content: 'two', isError: false }] },
+    );
+    session.messages.push(
+      { role: 'user', content: [{ type: 'text', text: 'next prompt' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'next answer' }] },
+    );
+    await codex.writeSession(session);
+
+    const records = fs.readFileSync(path.join(dir, rollouts()[0]!), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line).payload);
+    expect(records.filter((p) => p.type === 'task_started')).toHaveLength(2);
+    expect(records.filter((p) => p.type === 'task_complete').map((p) => p.last_agent_message)).toEqual(['hi', 'next answer']);
+    expect(records.slice(0, records.findIndex((p) => p.type === 'task_complete'))
+      .filter((p) => p.type === 'function_call_output').map((p) => p.call_id)).toEqual(['a', 'b']);
+  });
+
+  it('starts a turn before a partial transcript that begins with a tool result', async () => {
+    const dir = path.join(home, '.codex', 'sessions');
+    const codex = new CodexAdapter('codex', dir, { ...SESSION_HOST, executablesOf: () => [] });
+    const session = mkSession(path.join(home, 'ws'));
+    session.messages = [
+      { role: 'user', content: [{ type: 'tool_result', callId: 'partial', content: 'output', isError: false }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'partial answer' }] },
+    ];
+    await codex.writeSession(session);
+
+    const records = fs.readFileSync(path.join(dir, rollouts()[0]!), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line).payload);
+    const started = records.findIndex((p) => p.type === 'task_started');
+    const output = records.findIndex((p) => p.type === 'function_call_output');
+    expect(started).toBeGreaterThanOrEqual(0);
+    expect(output).toBeGreaterThan(started);
+    expect(records.filter((p) => p.type === 'task_complete').map((p) => p.last_agent_message))
+      .toEqual(['partial answer']);
+  });
+
+  it('starts a new turn when a user message combines text and a tool result', async () => {
+    const dir = path.join(home, '.codex', 'sessions');
+    const codex = new CodexAdapter('codex', dir, { ...SESSION_HOST, executablesOf: () => [] });
+    const session = mkSession(path.join(home, 'ws'));
+    session.messages.push(
+      { role: 'assistant', content: [{ type: 'tool_call', toolName: 'read_file', callId: 'mixed', arguments: {} }] },
+      { role: 'user', content: [
+        { type: 'text', text: 'next prompt' },
+        { type: 'tool_result', callId: 'mixed', content: 'output', isError: false },
+      ] },
+      { role: 'assistant', content: [{ type: 'text', text: 'next answer' }] },
+    );
+    await codex.writeSession(session);
+
+    const records = fs.readFileSync(path.join(dir, rollouts()[0]!), 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line).payload);
+    const starts = records.flatMap((p, index) => p.type === 'task_started' ? [index] : []);
+    const output = records.findIndex((p) => p.type === 'function_call_output');
+    expect(starts).toHaveLength(2);
+    expect(output).toBeGreaterThan(starts[1]!);
+    expect(records.filter((p) => p.type === 'task_complete').map((p) => p.last_agent_message))
+      .toEqual(['hi', 'next answer']);
+  });
+
   it.skipIf(process.platform === 'win32')('indexes a fresh copy with the codex found on PATH', async () => {
     vi.stubEnv('PATH', installFakeCodex());
     const codex = new CodexAdapter('codex', path.join(home, '.codex', 'sessions'), SESSION_HOST);
