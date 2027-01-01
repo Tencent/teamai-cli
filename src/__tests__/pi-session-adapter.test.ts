@@ -57,6 +57,26 @@ describe('the pi and omp session platforms', () => {
     expect(session.metadata?.model).toBe('provider/model-b');
   });
 
+  it('uses the latest Pi context edits on the active branch for listing and migration', async () => {
+    const { adapter, id, cwd } = fixture('pi', [
+      { type: 'context_edit', id: 'e1', parentId: 'a2', targetId: 'u1', replacement: null },
+      { type: 'context_edit', id: 'e2', parentId: 'e1', targetId: 'u1', replacement: { content: 'Updated request' } },
+      { type: 'context_edit', id: 'e3', parentId: 'e2', targetId: 'r1', replacement: { content: [{ type: 'text', text: 'short result' }] } },
+      { type: 'context_edit', id: 'other', parentId: 'e3', targetId: 'u1', replacement: { content: 'discarded branch' } },
+      { type: 'context_edit', id: 'e4', parentId: 'e3', targetId: 'a2', replacement: null },
+      { type: 'context_edit', id: 'e5', parentId: 'e4', targetId: 'u1', replacement: {} },
+    ]);
+
+    expect(await adapter.listConversations(cwd)).toMatchObject([{ title: 'Updated request', messageCount: 3 }]);
+    const session = await adapter.readSession({ sessionId: id, projectPath: cwd });
+    expect(session.title).toBe('Updated request');
+    expect(session.messages).toMatchObject([
+      { messageId: 'u1', role: 'user', content: [{ type: 'text', text: 'Updated request' }] },
+      { messageId: 'a1', role: 'assistant' },
+      { messageId: 'r1', role: 'user', content: [{ type: 'tool_result', callId: 'call-1', content: 'short result' }] },
+    ]);
+  });
+
   it('uses OMP title changes after the fixed first-line title slot', async () => {
     const { adapter, id } = fixture('omp', [{ type: 'title_change', id: 't1', parentId: 'a2', timestamp: '2026-01-02T03:04:06Z', title: 'Renamed', activeLeafId: 't1' }]);
     expect((await adapter.listConversations())[0]!.title).toBe('Renamed');
