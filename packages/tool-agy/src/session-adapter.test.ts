@@ -9,10 +9,12 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { AgyAdapter } from './session-adapter.js';
 import { HOST_PROCESSES } from '@teamai/shared/exec';
 
-const HAS_SQLITE3 = process.platform !== 'win32' && spawnSync('sqlite3', ['-version']).status === 0;
+const SQLITE_INSTALLED = spawnSync('sqlite3', ['-version']).status === 0;
+const HAS_SQLITE3 = process.platform !== 'win32' && SQLITE_INSTALLED;
 const FIXTURES = path.join(import.meta.dirname, 'fixtures', 'agy');
 
 const SKILL = '06073d60-63d2-43f8-a8c2-062189a4ddd2';
@@ -120,6 +122,23 @@ describe.skipIf(!HAS_SQLITE3)('agy session listing from a store agy closed', () 
     expect(listed.map((meta) => meta.sessionId)).toEqual([SKILL, DENIED, NOTE]);
     expect(fs.readdirSync(root).sort()).toEqual(before);
   });
+});
+
+it.skipIf(!SQLITE_INSTALLED)('keeps local sessions readable beside an unusable workspace URL', async () => {
+  if (!HAS_SQLITE3) writeSummaries(root, ROWS);
+  const db = path.join(root, 'conversation_summaries.db');
+  const local = JSON.stringify([pathToFileURL(root).href]);
+  const bad = process.platform === 'win32' ? 'file:///tmp/agyproj' : 'file:///tmp/bad%ZZ';
+  const changed = spawnSync('sqlite3', [db], {
+    input: `UPDATE conversation_summaries SET workspace_uris = '["${bad}"]';
+            UPDATE conversation_summaries SET workspace_uris = '${local.replaceAll("'", "''")}' WHERE conversation_id = '${SKILL}';`,
+  });
+  expect(changed.status).toBe(0);
+  const adapter = new AgyAdapter([root], HOST_PROCESSES);
+
+  expect((await adapter.listConversations(root)).map((m) => m.sessionId)).toEqual([SKILL]);
+  expect(await adapter.readSession({ sessionId: NOTE })).toMatchObject({ cwd: '' });
+  expect(await adapter.existingSessionId(NOTE, root)).toBeUndefined();
 });
 
 describe.skipIf(!HAS_SQLITE3)('agy session listing with a row agy wrote oddly', () => {

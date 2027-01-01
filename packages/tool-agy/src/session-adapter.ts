@@ -67,7 +67,14 @@ function workspaceOf(row: SummaryRow): string {
   const uris = WorkspaceUris.safeParse(row.workspace_uris);
   const [uri] = uris.success ? uris.data : [];
 
-  return uri?.startsWith('file:') ? fileURLToPath(uri) : '';
+  if (!uri?.startsWith('file:')) return '';
+
+  try {
+    return fileURLToPath(uri);
+  } catch {
+    // A copied store can contain file URLs for another OS.
+    return '';
+  }
 }
 
 /**
