@@ -125,19 +125,51 @@ describe('DocsHandler pruning (#794)', () => {
 
   it('copies updates and removes deleted and renamed files, including nested directories', async () => {
     await fse.outputFile(path.join(source, 'guide.md'), 'old');
+    await fse.outputFile(path.join(source, 'kept', 'reference.md'), 'unchanged');
     await fse.outputFile(path.join(source, 'nested', 'old.md'), 'old');
     // The copy pull wrote is the team's earlier version, which history proves (#993).
     commitTeamRepo(path.join(root, 'repo'), 'old');
     await sync();
+    const reference = path.join(destination, 'kept', 'reference.md');
+    await fse.utimes(reference, 1_600_000_000, 1_600_000_000);
+    const { ino, mtimeMs } = await fse.stat(reference);
+
     await fse.remove(path.join(source, 'nested'));
     await fse.outputFile(path.join(source, 'guide.md'), 'new');
     await fse.outputFile(path.join(source, 'renamed', 'new.md'), 'new');
     await sync();
+    expect(await fse.stat(reference)).toMatchObject({ ino, mtimeMs });
     expect(await fse.readFile(path.join(destination, 'guide.md'), 'utf8')).toBe('new');
     expect(await fse.readFile(path.join(destination, 'renamed', 'new.md'), 'utf8')).toBe('new');
     expect(await fse.pathExists(path.join(destination, 'nested'))).toBe(false);
     await sync();
-    expect((await fse.readdir(destination)).sort()).toEqual(['guide.md', 'renamed']);
+    expect(await fse.stat(reference)).toMatchObject({ ino, mtimeMs });
+    expect((await fse.readdir(destination)).sort()).toEqual(['guide.md', 'kept', 'renamed']);
+  });
+
+  it('separates a hard-linked document even when its bytes and mode match', async () => {
+    const from = path.join(source, 'guide.md');
+    const to = path.join(destination, 'guide.md');
+    await fse.outputFile(from, 'same');
+    await fse.link(from, to);
+
+    await sync();
+    await fse.writeFile(to, 'local edit');
+
+    expect(await fse.readFile(from, 'utf8')).toBe('same');
+  });
+
+  it.skipIf(process.platform === 'win32')('restores a changed mode even when the document bytes match', async () => {
+    const from = path.join(source, 'guide.md');
+    const to = path.join(destination, 'guide.md');
+    await fse.outputFile(from, 'same');
+    await fse.chmod(from, 0o644);
+    await sync();
+    await fse.chmod(to, 0o755);
+
+    await sync();
+
+    expect((await fse.stat(to)).mode & 0o777).toBe(0o644);
   });
 
   it.each(['guide', 'nested/guide'])('mirrors directory/file transitions at %s', async (name) => {
