@@ -25,8 +25,8 @@ interface Summary {
 
 const SummaryFile = z.object({
   info: z.object({
-    id: z.string().optional().catch(undefined),
-    cwd: z.string().optional().catch(undefined),
+    id: z.string().refine((value) => value.trim() !== '').optional().catch(undefined),
+    cwd: z.string().refine((value) => value.trim() !== '').optional().catch(undefined),
   }).optional().catch(undefined),
   generated_title: z.string().optional().catch(undefined),
   session_summary: z.string().optional().catch(undefined),
