@@ -188,29 +188,38 @@ export class AgyAdapter extends AgentAdapter {
     return metas.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  /** The summary of `sessionId` and its transcript, from the first store that has both, in `projectPath` when one is given. */
-  private async summaryOf(sessionId: string, projectPath?: string): Promise<{ row: SummaryRow; transcript: string } | undefined> {
+  /** The CLI and app can hold the same id. Read the summary from the store that owns the listed transcript. */
+  private async summaryOf({ sessionId, projectPath, filePath }: SessionReadRef): Promise<{ row: SummaryRow; transcript: string } | undefined> {
     if (!isSafeSessionFileId(sessionId)) return undefined;
-    const root = this.storeRoots.find((store) => fs.existsSync(this.transcriptOf(store, sessionId)));
+    const workspace = projectPath === undefined ? undefined : resolveRealCwd(projectPath);
 
-    if (root === undefined) return undefined;
-    const [row] = await this.summaries(root, sessionId);
+    for (const root of this.storeRoots) {
+      const transcript = this.transcriptOf(root, sessionId);
 
-    if (!row) return undefined;
-    const found = { row, transcript: this.transcriptOf(root, sessionId) };
+      if (filePath !== undefined && filePath !== transcript) continue;
 
-    if (projectPath === undefined) return found;
-    const cwd = workspaceOf(row);
+      if (!fs.existsSync(transcript)) continue;
+      const [row] = await this.summaries(root, sessionId);
 
-    return cwd && resolveRealCwd(cwd) === resolveRealCwd(projectPath) ? found : undefined;
+      if (!row) continue;
+
+      if (workspace !== undefined) {
+        const cwd = workspaceOf(row);
+
+        if (!cwd || resolveRealCwd(cwd) !== workspace) continue;
+      }
+
+      return { row, transcript };
+    }
+
+    return undefined;
   }
 
   async readSession(ref: SessionReadRef): Promise<Session> {
-    const found = await this.summaryOf(ref.sessionId, ref.projectPath);
+    const found = await this.summaryOf(ref);
 
     if (!found) throw new Error(`No agy conversation ${ref.sessionId}${ref.projectPath ? ` in ${ref.projectPath}` : ''}.`);
-    const { row } = found;
-    const transcript = ref.filePath ?? found.transcript;
+    const { row, transcript } = found;
     const messages = messagesOf(readJsonl(transcript));
     const updatedAt = isoOf(row.last_modified_time) ?? fs.statSync(transcript).mtime.toISOString();
 
@@ -226,7 +235,7 @@ export class AgyAdapter extends AgentAdapter {
   }
 
   async existingSessionId(sessionId: string, projectPath?: string): Promise<string | undefined> {
-    return (await this.summaryOf(sessionId, projectPath))?.row.conversation_id;
+    return (await this.summaryOf({ sessionId, projectPath }))?.row.conversation_id;
   }
 
   async writeSession(_session: Session, _projectPath?: string): Promise<string> {

@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { AgyAdapter } from './session-adapter.js';
 import { HOST_PROCESSES } from '@teamai/shared/exec';
 
@@ -22,10 +23,12 @@ const NOTE = 'a72e9137-39dc-4042-80a7-d113527c4b72';
 // agy 1.4.8's own table, as `.schema conversation_summaries` prints it.
 const SCHEMA = 'CREATE TABLE `conversation_summaries` (`conversation_id` text,`title` text NOT NULL DEFAULT "",`preview` text NOT NULL DEFAULT "",`step_count` integer NOT NULL DEFAULT 0,`last_modified_time` datetime NOT NULL,`workspace_uris` text NOT NULL,`status` text NOT NULL DEFAULT "",`source` text NOT NULL DEFAULT "",`project_id` text NOT NULL DEFAULT "",`agent_name` text NOT NULL DEFAULT "",`parent_conversation_id` text NOT NULL DEFAULT "",`nesting_depth` integer NOT NULL DEFAULT 0,`battle_id` text NOT NULL DEFAULT "",`winning_conversation_id` text NOT NULL DEFAULT "",`not_fully_idle` numeric NOT NULL DEFAULT false,`killed` numeric NOT NULL DEFAULT false,`last_user_input_time` datetime NOT NULL,`last_user_input_step_index` integer NOT NULL DEFAULT -1,`app_data_dir` text NOT NULL DEFAULT "",`raw_summary` blob, group_id TEXT NOT NULL DEFAULT \'\',PRIMARY KEY (`conversation_id`));';
 
+const workspaceUris = (cwd: string): string => JSON.stringify([pathToFileURL(cwd).href]);
+
 const ROWS = [
-  [SKILL, 'Release Notes Skill Code Word', 5, '2026-10-28 23:53:38.208141+00:00', '["file:///tmp/agyprobe/usagereal/work"]', '2026-10-28 23:53:33.16187+00:00'],
-  [DENIED, 'Executing Shell Command And System Security Check', 5, '2026-10-28 23:47:37.443309+00:00', '["file:///tmp/agyprobe/hooksreal/work"]', '2026-10-28 23:47:22.101546+00:00'],
-  [NOTE, 'Read Note File and Run Shell Command', 6, '2026-10-28 23:36:55.411116+00:00', '["file:///tmp/agyprobe/proj6"]', '2026-10-28 23:36:44.785214+00:00'],
+  [SKILL, 'Release Notes Skill Code Word', 5, '2026-10-28 23:53:38.208141+00:00', workspaceUris('/tmp/agyprobe/usagereal/work'), '2026-10-28 23:53:33.16187+00:00'],
+  [DENIED, 'Executing Shell Command And System Security Check', 5, '2026-10-28 23:47:37.443309+00:00', workspaceUris('/tmp/agyprobe/hooksreal/work'), '2026-10-28 23:47:22.101546+00:00'],
+  [NOTE, 'Read Note File and Run Shell Command', 6, '2026-10-28 23:36:55.411116+00:00', workspaceUris('/tmp/agyprobe/proj6'), '2026-10-28 23:36:44.785214+00:00'],
 ] as const;
 
 let root: string;
@@ -61,7 +64,7 @@ describe.skipIf(!HAS_SQLITE3)('agy session listing', () => {
     expect(listed[0]).toEqual({
       sessionId: SKILL,
       title: 'Release Notes Skill Code Word',
-      cwd: '/tmp/agyprobe/usagereal/work',
+      cwd: path.resolve('/tmp/agyprobe/usagereal/work'),
       platform: 'agy',
       createdAt: '2026-10-28T23:53:33.000Z',
       updatedAt: '2026-10-28T23:53:38.208Z',
@@ -84,8 +87,19 @@ describe.skipIf(!HAS_SQLITE3)('agy session listing across the CLI and the Antigr
       const listed = await adapter.listConversations();
 
       expect(listed.map((meta) => meta.sessionId)).toEqual([SKILL, DENIED, NOTE]);
-      expect(listed[1]).toMatchObject({ cwd: '/tmp/agyprobe/hooksreal/work', filePath: path.join(app, 'brain', DENIED, '.system_generated', 'logs', 'transcript.jsonl') });
-      expect(await adapter.readSession({ sessionId: DENIED })).toMatchObject({ sessionId: DENIED, title: 'Executing Shell Command And System Security Check' });
+      expect(listed[1]).toMatchObject({ cwd: path.resolve('/tmp/agyprobe/hooksreal/work'), filePath: path.join(app, 'brain', DENIED, '.system_generated', 'logs', 'transcript.jsonl') });
+      const original = await adapter.readSession({ sessionId: DENIED });
+      expect(original).toMatchObject({ sessionId: DENIED, title: 'Executing Shell Command And System Security Check' });
+
+      // A CLI copy appears after listing. Its transcript and summary belong to a different workspace.
+      fs.cpSync(path.join(root, 'brain', NOTE), path.join(root, 'brain', DENIED), { recursive: true });
+      const db = path.join(root, 'conversation_summaries.db');
+      const update = `UPDATE conversation_summaries SET title = 'CLI copy', workspace_uris = '${workspaceUris('/tmp/agyprobe/proj6')}' WHERE conversation_id = '${DENIED}';`;
+      expect(spawnSync('sqlite3', [db, update]).status).toBe(0);
+
+      const { sessionId, cwd, filePath } = listed[1];
+      expect(await adapter.readSession({ sessionId, filePath })).toEqual(original);
+      expect(await adapter.existingSessionId(sessionId, cwd)).toBe(sessionId);
     } finally {
       fs.rmSync(app, { recursive: true, force: true });
     }
@@ -141,7 +155,7 @@ describe.skipIf(!HAS_SQLITE3)('agy session reading', () => {
   it('reads the request, the tool calls with their arguments decoded, the results and the answer', async () => {
     const session = await new AgyAdapter([root], HOST_PROCESSES).readSession({ sessionId: SKILL });
 
-    expect(session).toMatchObject({ sessionId: SKILL, title: 'Release Notes Skill Code Word', cwd: '/tmp/agyprobe/usagereal/work', platform: 'agy' });
+    expect(session).toMatchObject({ sessionId: SKILL, title: 'Release Notes Skill Code Word', cwd: path.resolve('/tmp/agyprobe/usagereal/work'), platform: 'agy' });
     const [request, injected, call, result, answer] = session.messages;
     expect(request).toMatchObject({ role: 'user', content: [{ type: 'text', text: 'Use the release-notes skill: load it, then tell me its code word.' }] });
     // What a hook injected is context, not something the member typed.
