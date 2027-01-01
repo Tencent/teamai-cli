@@ -421,13 +421,13 @@ describe('the tools launcher', () => {
   it('says the budget stopped a tool that passed it, though the tool closed only after its timeout', async () => {
     const resultPath = path.join(os.tmpdir(), `teamai-workflow-budget-slow-${Date.now()}.json`);
     files.push(resultPath);
-    const over = JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { input: 60, output: 60 } } });
+    const over = JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', tokens: { input: 40, output: 20, reasoning: 50 } } });
     // The timeout comes after the line that passes the budget, and before the tool, stopped for it, closes.
     const adapter = hostLauncher(workingTool([over], { closesAfterMs: 3_000 }), () => 'opencode');
 
     const result = await adapter.run('opencode', { prompt: 'Fix it.', expected, cwd: os.tmpdir(), resultPath, secrets: {}, budget: 100, timeoutMs: 2_000 });
 
-    expect(result).toMatchObject({ started: true, stoppedBy: 'budget' });
+    expect(result).toMatchObject({ started: true, stoppedBy: 'budget', tokens: { input: 40, output: 70 } });
   });
 
   it('names no stop for a tool that exited on its own as its timeout came', async () => {

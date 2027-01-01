@@ -175,6 +175,7 @@ const MetadataUsage = z.object({
   input: Count,
   output_tokens: Count,
   output: Count,
+  reasoning: z.number().int().nonnegative().optional().catch(undefined),
   cached_input_tokens: Count,
   cache_read_input_tokens: Count,
   cache: z.object({ read: Count }).optional().catch(undefined),
@@ -208,11 +209,13 @@ function tokenUsage(event: MetadataEvent): TokenUsage | undefined {
   const tokens: TokenUsage = {};
   const input = usage.input_tokens ?? usage.input;
   const output = usage.output_tokens ?? usage.output;
+  // OpenCode reports reasoning separately from visible output. Codex already includes it in output_tokens.
+  const reasoning = event.type === 'step_finish' || event.type === 'step-finish' ? usage.reasoning : undefined;
   const cached = usage.cached_input_tokens ?? usage.cache_read_input_tokens ?? usage.cache?.read;
 
   if (input !== undefined) tokens.input = input;
 
-  if (output !== undefined) tokens.output = output;
+  if (output !== undefined || reasoning !== undefined) tokens.output = (output ?? 0) + (reasoning ?? 0);
 
   if (cached !== undefined) tokens.cachedInput = cached;
 
