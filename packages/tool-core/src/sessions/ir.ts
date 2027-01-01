@@ -60,7 +60,7 @@ export function toolArgumentsFrom(stored: JsonValue | undefined): ToolArguments 
 
   const args = ToolArgumentsSchema.safeParse(decoded);
 
-  return args.success ? args.data : { _raw: String(stored) };
+  return args.success ? args.data : { _raw: text.data ?? JSON.stringify(decoded) };
 }
 
 export interface ToolResultBlock {
