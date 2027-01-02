@@ -73,6 +73,8 @@ export type TokenRequest = {
   /** Empty when the tool records none, so no price applies. */
   model: string;
   tokens: TokenUsage;
+  /** Keep the usable counts but defer pricing until the tool supplies a complete reading. */
+  incompleteUsage?: true;
   /** The part of `tokens.cacheCreation` written to a one-hour cache, which costs more than a five-minute one. */
   cacheCreation1h?: number;
   speed: TokenSpeed;

@@ -247,7 +247,7 @@ async function recordTokenRequests(
       cacheCreationTokens: request.tokens.cacheCreation,
     };
 
-    const priced = priceTokens(request, aliases);
+    const priced = request.incompleteUsage ? null : priceTokens(request, aliases);
 
     if (!priced) return { ...base, costMicros: null, priceVersion: null };
     const savings = cacheSavingsMicros(request, aliases);

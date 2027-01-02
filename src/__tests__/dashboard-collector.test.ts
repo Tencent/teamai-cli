@@ -1683,6 +1683,27 @@ describe('local request log', () => {
     message: { id, model, usage: { input_tokens: 1_000, output_tokens: 200, cache_read_input_tokens: 5_000, cache_creation_input_tokens: 400 }, content: [] },
   });
 
+  it('keeps valid Grok counts and prices a turn only once its negative counts are corrected', async () => {
+    const transcriptPath = path.join(tmpDir, 'updates.jsonl');
+    const stop = (outputTokens: number) => {
+      const counts = { inputTokens: 11, outputTokens, cachedReadTokens: 2, cacheCreationTokens: 1 };
+      const turn = { turnNumber: 1, primaryModelId: 'grok-4', ...counts };
+      fs.writeFileSync(path.join(tmpDir, 'usage.json'), JSON.stringify({ session: counts, turns: [turn] }));
+
+      return parseHookEvent(JSON.stringify({ hook_event_name: 'Stop', session_id: 's', transcript_path: transcriptPath }), 'grok');
+    };
+
+    const first = await stop(-20);
+    expect(first?.tokens).toEqual({ input: 11, output: 0, cacheRead: 2, cacheCreation: 1 });
+    expect(first?.requestMetrics).toBeUndefined();
+    expect(requestLog()).toMatchObject([{ model: 'grok-4', inputTokens: 11, outputTokens: 0, costMicros: null }]);
+
+    const corrected = await stop(20);
+    expect(corrected?.requestMetrics?.pricedRequests).toBe(1);
+    expect(corrected?.requestMetrics?.costMicros).toBeGreaterThan(0);
+    expect(requestLog()).toMatchObject([{ inputTokens: 11, outputTokens: 20, costMicros: corrected?.requestMetrics?.costMicros }]);
+  });
+
   it('logs every request of a Stop with its tool and session, and prices an unknown model once an alias names it', async () => {
     const transcriptPath = path.join(tmpDir, 'gateway.jsonl');
     fs.writeFileSync(transcriptPath, [claudeRequest('msg_1', 'claude-sonnet-5'), claudeRequest('msg_2', 'gateway-model-42')].join('\n') + '\n');
