@@ -525,6 +525,12 @@ export function renderCodexBlock(def: McpServerDef): string {
   const q = (s: string): string => JSON.stringify(s);
   const lines = [`[mcp_servers.${def.name}]`];
 
+  if (def.timeout !== undefined) {
+    const seconds = def.timeout / 1000;
+    lines.push(`startup_timeout_sec = ${Math.ceil(seconds)}`);
+    lines.push(`tool_timeout_sec = ${seconds}`);
+  }
+
   if (def.transport === 'http') {
     const inlineTable = (t: Record<string, string>): string =>
       `{ ${Object.entries(t).map(([k, v]) => `${q(k)} = ${q(v)}`).join(', ')} }`;
@@ -542,19 +548,11 @@ export function renderCodexBlock(def: McpServerDef): string {
       lines.push(`http_headers = ${inlineTable(plan.httpHeaders)}`);
     }
 
-    if (def.timeout !== undefined) {
-      lines.push(`startup_timeout_sec = ${Math.ceil(def.timeout / 1000)}`);
-    }
-
     return lines.join('\n') + '\n';
   }
 
   lines.push(`command = ${q(def.command ?? '')}`);
   lines.push(`args = [${(def.args ?? []).map(q).join(', ')}]`);
-
-  if (def.timeout !== undefined) {
-    lines.push(`startup_timeout_sec = ${Math.ceil(def.timeout / 1000)}`);
-  }
 
   const env = def.env ?? {};
 
