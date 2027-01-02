@@ -39,8 +39,8 @@ export function extractKeywords(text: string): Set<string> {
     }
   }
 
-  // 提取 CJK 字符
-  const cjkChars = text.match(/[\u3400-\u4DBF\u4E00-\u9FFF]/g) ?? [];
+  // 提取 CJK 字符（含扩展 B 及以后的星形面表意文字：一个码点占两个 UTF-16 单元）
+  const cjkChars = text.match(/[\u3400-\u4DBF\u4E00-\u9FFF\u{20000}-\u{2EE5F}\u{30000}-\u{323AF}]/gu) ?? [];
 
   for (const char of cjkChars) {
     if (!CJK_STOPWORDS.has(char)) {
