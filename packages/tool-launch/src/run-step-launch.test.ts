@@ -178,15 +178,20 @@ describe('runStepLaunch', () => {
     expect(stops).toBe(0);
   });
 
-  it('fails usage_limited, in the tool\'s own words, when the tool says it hit its usage limit', async () => {
+  const limit = 'You\'ve hit your limit · resets 3pm (Europe/Madrid)';
+
+  it.each([
+    { subtype: 'success', result: limit },
+    { subtype: 'error_during_execution', errors: [limit] },
+  ])('fails usage_limited in Claude\'s own words when the result subtype is $subtype', async (failure) => {
     const { start } = fakeLauncher([
       JSON.stringify({ type: 'system', subtype: 'init', model: 'claude-sonnet' }),
-      JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: 'You\'ve hit your limit · resets 3pm (Europe/Madrid)' }),
+      JSON.stringify({ type: 'result', is_error: true, ...failure }),
     ], { exitCode: 1 });
 
     const ran = await runStepLaunch({ tool: claude, input: { prompt: 'Fix it.', cwd: os.tmpdir(), resultPath: await resultPathIn(), secrets: {}, expected: 'a summary' }, start, interactive: false, host });
 
-    expect(ran.failure).toEqual({ code: 'usage_limited', message: 'claude hit its usage limit: You\'ve hit your limit · resets 3pm (Europe/Madrid)' });
+    expect(ran.failure).toEqual({ code: 'usage_limited', message: `claude hit its usage limit: ${limit}` });
   });
 
   it('takes the result of a Grok step that writes no result file from its JSON reply', async () => {

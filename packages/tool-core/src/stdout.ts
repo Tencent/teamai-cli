@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { JsonValueSchema, type JsonValue } from '@teamai/shared/json';
 import { isUsageLimitText } from './usage-limit.js';
+import { claudeError } from './launch.js';
 
 export interface TokenUsage {
   input?: number;
@@ -76,6 +77,7 @@ const ClaudeEvent = z.object({
   session_id: Label,
   is_error: z.boolean().optional().catch(undefined),
   result: JsonValueSchema.optional(),
+  errors: JsonValueSchema.optional(),
   usage: JsonValueSchema.optional(),
   total_cost_usd: Count,
 });
@@ -112,7 +114,11 @@ function claudeStdout(stdout: string): ToolReport | null {
   const report: ToolReport = {};
   const result = z.string().safeParse(record.result);
 
-  if (result.success && record.is_error === true) report.error = result.data;
+  if (record.is_error === true) {
+    const error = claudeError(result.data, record.errors);
+
+    if (error !== undefined) report.error = error;
+  }
 
   if (result.success) {
     try {
