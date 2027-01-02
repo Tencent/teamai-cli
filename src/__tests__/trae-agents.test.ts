@@ -4,6 +4,7 @@ import matter from 'gray-matter';
 import os from 'node:os';
 import path from 'node:path';
 import { AgentsHandler } from '../resources/agents.js';
+import { openLedger } from '../resources/delivered-copies.js';
 import { log } from '@teamai/shared/log';
 import { LocalConfigSchema, TeamaiConfigSchema, type LocalConfig, type TeamaiConfig } from '../types.js';
 
@@ -115,6 +116,54 @@ describe('Trae subagents', () => {
     const warnings = vi.mocked(log.warn).mock.calls.map(([message]) => String(message));
     expect(warnings.filter((message) => message.includes(`Skipped ${AGENT} for trae`))).toHaveLength(2);
     expect(warnings.join('\n')).toContain('tool_extras.trae.disallowedTools and tool_extras.trae-cn.disallowedTools');
+  });
+
+  describe('a copy that holds the team version, as push reads it (#2538)', () => {
+    // Each edition's own extras, and one the other edition gives the shared project file.
+    const EXTRAS = `${AGENT_YAML}tool_extras:\n  trae:\n    disallowedTools: Bash\n  trae-cn:\n    model: kimi-k2.5\n    color: blue\n`;
+
+    for (const [label, tools] of [['trae', ['trae']], ['trae-cn', ['trae-cn']], ['both editions', ['trae', 'trae-cn']]] as const) {
+      it(`reads the project render for ${label} as holding the team version`, async () => {
+        await fse.writeFile(item.sourcePath, EXTRAS);
+        const targets = await new AgentsHandler().deliveryTargets(teamConfig, configFor(tools[0], 'project', tools), item);
+
+        expect(targets.map(({ tool }) => tool)).toEqual(tools);
+        expect(targets.filter(({ content, holdsTeamVersion }) => holdsTeamVersion?.(content!) !== true).map(({ tool }) => tool)).toEqual([]);
+      });
+    }
+
+    it('writes the render over a project copy saved with a blank line after its frontmatter', async () => {
+      await fse.writeFile(item.sourcePath, EXTRAS);
+      const config = configFor('trae', 'project', ['trae', 'trae-cn']);
+      const file = path.join(projectRoot, '.trae', 'agents', `${AGENT}.md`);
+      const first = openLedger({});
+      await new AgentsHandler().pullItem(item, teamConfig, config, first);
+      const rendered = await fse.readFile(file, 'utf8');
+      await fse.writeFile(file, rendered.replace(/\n---\n(?!\n)/, '\n---\n\n'));
+
+      const again = openLedger(first.hashes, first.agentModels);
+      await new AgentsHandler().pullItem(item, teamConfig, config, again);
+
+      expect(again.kept).toEqual([]);
+      expect(await fse.readFile(file, 'utf8')).toBe(rendered);
+    });
+
+    it('keeps a project copy whose edit changes what an edition gives', async () => {
+      await fse.writeFile(item.sourcePath, EXTRAS);
+      const config = configFor('trae', 'project', ['trae', 'trae-cn']);
+      const file = path.join(projectRoot, '.trae', 'agents', `${AGENT}.md`);
+      const first = openLedger({});
+      await new AgentsHandler().pullItem(item, teamConfig, config, first);
+      const edited = (await fse.readFile(file, 'utf8')).replace('disallowedTools: Bash', 'disallowedTools: Write');
+      await fse.writeFile(file, edited);
+
+      const again = openLedger(first.hashes, first.agentModels);
+      await new AgentsHandler().pullItem(item, teamConfig, config, again);
+
+      // Kept once for each edition reading the shared file.
+      expect(again.kept.map(({ dest }) => dest)).toEqual([file, file]);
+      expect(await fse.readFile(file, 'utf8')).toBe(edited);
+    });
   });
 
   describe('pushing an edit to a project key the other edition gives', () => {

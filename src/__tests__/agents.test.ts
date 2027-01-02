@@ -30,7 +30,9 @@ vi.mock('../utils/git.js', async () => ({
   getFileContentAtRev: (...args: [string, string, string]) => mockGetFileContentAtRev(...args),
 }));
 
-import { AgentsHandler, ownedAgentDirectories, resolveAgentsForDirectory } from '../resources/agents.js';
+import { AgentsHandler, copyHoldsSpec, ownedAgentDirectories, resolveAgentsForDirectory } from '../resources/agents.js';
+import { loadModelAliases } from '../models/aliases.js';
+import { deliveryPlaceOf } from '../locate.js';
 import { recordDelivery } from './helpers/delivered-checkout.js';
 import { shippedAgentRender } from '../builtin-agents.js';
 import { commitTeamRepo } from './helpers/team-repo-history.js';
@@ -276,6 +278,128 @@ describe('AgentsHandler — Phase 1 push/pull/remove', () => {
     await handler.pullItem(item, teamConfig, localConfig, openLedger({ [copy]: crypto.createHash('sha256').update('# the team copy').digest('hex') }));
 
     expect(await fse.readFile(copy, 'utf8')).toContain('Search docs/adr first.');
+  });
+
+  // ── a member's own edit, merged (#2538) ─────────────────
+
+  describe('a delivered agent copy whose edit the team already holds (#2538)', () => {
+    const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
+    const yaml = (description: string, instructions: string) =>
+      `name: reviewer\ndescription: ${description}\ninstructions: |-\n${instructions.split('\n').map((line) => (line ? `  ${line}` : '')).join('\n')}\n`;
+    let srcPath: string;
+    let copy: string;
+    let item: { name: string; type: 'agents'; sourcePath: string; relativePath: string };
+
+    /** Deliver `reviewer` from the team file as it is now; returns the record that pull left. */
+    const deliver = async (record: Record<string, string> = {}) => {
+      const ledger = openLedger(record);
+      await handler.pullItem(item, teamConfig, localConfig, ledger);
+
+      return ledger;
+    };
+
+    beforeEach(async () => {
+      srcPath = path.join(repoPath, 'agents', 'reviewer.yaml');
+      copy = path.join(homeDir, '.claude/agents/reviewer.md');
+      item = { name: 'reviewer', type: 'agents', sourcePath: srcPath, relativePath: 'agents/reviewer.yaml' };
+      await fse.writeFile(srcPath, yaml('Reviews diffs', 'You review diffs.'));
+    });
+
+    it('takes the team render over a copy whose edit is merged but whose bytes differ, and records it', async () => {
+      const first = await deliver();
+      const delivered = await fse.readFile(copy, 'utf8');
+      expect(delivered).toContain('---\nYou review diffs.');
+      // The member's editor keeps a blank line after the frontmatter; push trims it away.
+      await fse.writeFile(copy, delivered.replace('---\nYou review', '---\n\nYou review') + '\nAlso check tests.\n');
+      // The reviewer merges the branch push made from that edit.
+      await fse.writeFile(srcPath, yaml('Reviews diffs', 'You review diffs.\n\nAlso check tests.'));
+
+      const merged = await deliver(first.hashes);
+
+      expect(merged.kept).toEqual([]);
+      const rendered = await fse.readFile(copy, 'utf8');
+      expect(rendered).toContain('---\nYou review diffs.\n\nAlso check tests.');
+      expect(merged.hashes[copy]).toBe(sha(rendered));
+
+      // A teammate's later edit of the same agent arrives.
+      await fse.writeFile(srcPath, yaml('Reviews diffs', 'You review diffs.\n\nAlso check tests.\n\nFlag missing docs.'));
+      const next = await deliver(merged.hashes);
+
+      expect(next.kept).toEqual([]);
+      expect(await fse.readFile(copy, 'utf8')).toContain('Flag missing docs.');
+    });
+
+    it('judges a copy by the spec it parses to, not its bytes', async () => {
+      const spec = { name: 'reviewer', description: 'Reviews diffs', instructions: 'You review diffs.\n\nAlso check tests.' };
+      const claude = { tool: 'claude', format: 'claude' } as const;
+      const context = {
+        aliases: await loadModelAliases(localConfig), place: deliveryPlaceOf(teamConfig, localConfig),
+        recorded: undefined, files: new Map([['claude', copy]]), relPath: 'agents/reviewer.yaml',
+      };
+      const blankLine = '---\nname: reviewer\ndescription: Reviews diffs\n---\n\nYou review diffs.\n\nAlso check tests.\n';
+
+      expect(copyHoldsSpec(spec, claude, copy, blankLine, context)).toBe(true);
+      expect(copyHoldsSpec(spec, claude, copy, blankLine.replace('Reviews diffs', 'Reviews PRs'), context)).toBe(false);
+      expect(copyHoldsSpec(spec, claude, copy, 'not an agent\n', context)).toBe(false);
+    });
+
+    it('still keeps a copy whose edit the team does not hold', async () => {
+      const first = await deliver();
+      const edited = (await fse.readFile(copy, 'utf8')).replace('You review diffs.', 'You review diffs line by line.');
+      await fse.writeFile(copy, edited);
+
+      const again = await deliver(first.hashes);
+
+      expect(again.kept).toEqual([{ dest: copy, teamRelPath: 'agents/reviewer.yaml', teamChanged: false }]);
+      expect(await fse.readFile(copy, 'utf8')).toBe(edited);
+      expect(again.hashes[copy]).toBe(first.hashes[copy]);
+    });
+
+    it('still keeps a copy that no longer parses as an agent', async () => {
+      const first = await deliver();
+      await fse.writeFile(copy, 'not an agent\n');
+      await fse.writeFile(srcPath, yaml('Reviews diffs', 'You review diffs.\n\nAlso check tests.'));
+
+      const again = await deliver(first.hashes);
+
+      expect(again.kept).toEqual([{ dest: copy, teamRelPath: 'agents/reviewer.yaml', teamChanged: true }]);
+      expect(await fse.readFile(copy, 'utf8')).toBe('not an agent\n');
+    });
+
+    it('writes a merged edit whose bytes already are the render', async () => {
+      const first = await deliver();
+      await fse.appendFile(copy, '\nAlso check tests.\n');
+      await fse.writeFile(srcPath, yaml('Reviews diffs', 'You review diffs.\n\nAlso check tests.'));
+
+      const merged = await deliver(first.hashes);
+
+      expect(merged.kept).toEqual([]);
+      expect(merged.hashes[copy]).toBe(sha(await fse.readFile(copy, 'utf8')));
+    });
+
+    it('leaves a member\'s own file with no delivery record alone, even when it parses to the team spec (#993)', async () => {
+      const own = '---\nname: reviewer\ndescription: Reviews diffs\n---\n\nYou review diffs.\n';
+      await fse.writeFile(copy, own);
+
+      const ledger = await deliver();
+
+      expect(ledger.kept).toEqual([]);
+      expect(ledger.members).toEqual([{ dest: copy, teamRelPath: 'agents/reviewer.yaml' }]);
+      expect(await fse.readFile(copy, 'utf8')).toBe(own);
+      expect(ledger.hashes[copy]).toBeUndefined();
+    });
+
+    it('still keeps a copy the member changed when the team changed it differently', async () => {
+      const first = await deliver();
+      const edited = (await fse.readFile(copy, 'utf8')).replace('Reviews diffs', 'Reviews PRs');
+      await fse.writeFile(copy, edited);
+      await fse.writeFile(srcPath, yaml('Reviews diffs', 'You review diffs.\n\nFlag missing docs.'));
+
+      const again = await deliver(first.hashes);
+
+      expect(again.kept).toEqual([{ dest: copy, teamRelPath: 'agents/reviewer.yaml', teamChanged: true }]);
+      expect(await fse.readFile(copy, 'utf8')).toBe(edited);
+    });
   });
 
   // ── scanLocalForPush ────────────────────────────────────
