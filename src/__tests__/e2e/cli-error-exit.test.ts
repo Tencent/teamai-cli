@@ -74,3 +74,21 @@ describe('an async command action that throws', () => {
     }
   }, 60_000);
 });
+
+describe('a command given nothing to do', () => {
+  it('import without a source prints the hint and exits 1', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-import-nothing-'));
+    const home = path.join(root, 'home');
+    const work = path.join(root, 'work');
+    fs.mkdirSync(home);
+    fs.mkdirSync(work);
+    try {
+      const { code, stdout } = await runCLI(['import'], home, work);
+      expect(code).toBe(1);
+      expect(stdout).toContain('Please specify import source:');
+      expect(stdout).toContain('--from-claude');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
