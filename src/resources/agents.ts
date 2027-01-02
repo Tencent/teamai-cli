@@ -778,6 +778,20 @@ export class AgentsHandler extends ResourceHandler {
           // with no namespace reads as "shared root" to everything that
           // later compares destinations (#649 review).
           if (located?.namespace) merged.namespace = located.namespace;
+
+          // The merge is written as `<stem>.yaml`; the legacy `.md` it was
+          // read from is the same agent, and two canonical files for one stem
+          // stop every pull ("Duplicate agent") and the next push ("Ambiguous
+          // agent"), so the push retires it (#2529). When this machine's
+          // record names that `.md` — whether or not its namespace is active —
+          // the record follows it to the `.yaml`; otherwise the conversion is
+          // no placement.
+          if (hasTeamMd) {
+            merged.supersedes = `${teamDir}/${stem}.md`;
+
+            if (!recorded.some((file) => file.path === located?.path)) merged.convertsLegacy = true;
+          }
+
           items.push(merged);
           continue;
         }
@@ -889,6 +903,7 @@ export class AgentsHandler extends ResourceHandler {
       await ensureDir(path.dirname(dest));
       const yamlContent = serializeAgentYaml(agentItem.mergedSpec);
       await writeFile(dest, yamlContent);
+      await retireSuperseded(agentItem, dest, localConfig);
       log.debug(`Wrote agent ${item.name} → team repo (YAML format)`);
 
       return;
@@ -906,16 +921,7 @@ export class AgentsHandler extends ResourceHandler {
       await copyFile(item.sourcePath, dest);
     }
 
-    // The recorded file under the other extension is the same agent; two
-    // canonical files for one stem is what pull reports as a collision.
-    if (agentItem.supersedes) {
-      const retired = path.resolve(localConfig.repo.localPath, agentItem.supersedes);
-      assertWithinRoot(path.join(localConfig.repo.localPath, 'agents'), retired,
-        `Invalid superseded agent path outside team repo agents directory: ${agentItem.supersedes}`);
-
-      // oxlint-disable-next-line teamai/remove-delivered -- a team-repo file push retires, which pull never records
-      if (retired !== dest) await remove(retired);
-    }
+    await retireSuperseded(agentItem, dest, localConfig);
 
     log.debug(`Copied agent ${item.name} → team repo (${ext} verbatim)`);
   }
@@ -1828,6 +1834,21 @@ export class AgentsHandler extends ResourceHandler {
  * loads afresh.
  */
 const aliasesByLedger = new WeakMap<DeliveryLedger, Promise<ModelAliases>>();
+
+/**
+ * Delete the team-repo file `item.supersedes` names once `dest` holds the
+ * agent: the same agent under the other extension, and two canonical files
+ * for one stem is what pull reports as a collision.
+ */
+async function retireSuperseded(item: AgentResourceItem, dest: string, localConfig: LocalConfig): Promise<void> {
+  if (!item.supersedes) return;
+  const retired = path.resolve(localConfig.repo.localPath, item.supersedes);
+  assertWithinRoot(path.join(localConfig.repo.localPath, 'agents'), retired,
+    `Invalid superseded agent path outside team repo agents directory: ${item.supersedes}`);
+
+  // oxlint-disable-next-line teamai/remove-delivered -- a team-repo file push retires, which pull never records
+  if (retired !== dest) await remove(retired);
+}
 
 function aliasesForPull(localConfig: LocalConfig, ledger: DeliveryLedger | undefined): Promise<ModelAliases> {
   if (!ledger) return loadModelAliases(localConfig);

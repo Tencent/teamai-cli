@@ -35,6 +35,7 @@ import { recordDelivery } from './helpers/delivered-checkout.js';
 import { shippedAgentRender } from '../builtin-agents.js';
 import { commitTeamRepo } from './helpers/team-repo-history.js';
 import { getDataHome, type TeamaiConfig, type LocalConfig } from '../types.js';
+import { isPlacement } from '../utils/pending-push.js';
 
 /**
  * Build a minimal TeamaiConfig with the given toolPaths.
@@ -290,6 +291,65 @@ describe('AgentsHandler — Phase 1 push/pull/remove', () => {
     expect(item!.status).toBe('modified');
   });
 
+  it('pushing an edit of a legacy .md team agent leaves one canonical file for its stem', async () => {
+    const team = '---\nname: shared\ndescription: Shared agent\n---\n\nYou are shared.\n';
+    await fse.writeFile(path.join(repoPath, 'agents', 'shared.md'), team);
+    commitTeamRepo(repoPath);
+    await fse.writeFile(path.join(homeDir, '.claude/agents', 'shared.md'), `${team}\nEdited by a member.\n`);
+
+    const items = await handler.scanLocalForPush(teamConfig, localConfig);
+    const item = items.find((i) => i.name === 'shared');
+    expect(item?.status).toBe('modified');
+    await handler.pushItem(item!, teamConfig, localConfig);
+
+    // Pull refuses a stem with two canonical files ("Duplicate agent ... Agents
+    // were not updated this run"), so the edit must not add agents/shared.yaml
+    // beside the agents/shared.md it edits.
+    const canonical = (await fse.readdir(path.join(repoPath, 'agents'))).filter((file) => /^shared\.(md|yaml)$/.test(file));
+    expect(canonical).toHaveLength(1);
+    expect(await fse.readFile(path.join(repoPath, 'agents', canonical[0]!), 'utf8')).toContain('Edited by a member.');
+  });
+
+  it('scanLocalForPush marks the legacy .md an edit converts to YAML as superseded, without making it a placement', async () => {
+    const team = '---\nname: shared\ndescription: Shared agent\n---\n\nYou are shared.\n';
+    await fse.writeFile(path.join(repoPath, 'agents', 'shared.md'), team);
+    commitTeamRepo(repoPath);
+    await fse.writeFile(path.join(homeDir, '.claude/agents', 'shared.md'), `${team}\nEdited by a member.\n`);
+
+    const item = (await handler.scanLocalForPush(teamConfig, localConfig)).find((i) => i.name === 'shared');
+
+    // push stages `supersedes`, so the branch carries the .md's deletion too.
+    expect(item).toMatchObject({ relativePath: 'agents/shared.yaml', supersedes: 'agents/shared.md' });
+    // No record named this agent, so converting it grants no standing placement.
+    expect(isPlacement(item!)).toBe(false);
+  });
+
+  it('pushing an edit of a namespaced legacy .md team agent converts it in its namespace and retires the .md', async () => {
+    const team = '---\nname: vr\ndescription: Visual review\n---\n\nYou review visuals.\n';
+    await fse.outputFile(path.join(repoPath, 'agents', 'fe', 'vr.md'), team);
+    commitTeamRepo(repoPath);
+    await fse.writeFile(path.join(homeDir, '.claude/agents', 'vr.md'), `${team}\nCheck contrast too.\n`);
+
+    const item = (await handler.scanLocalForPush(teamConfig, localConfig)).find((i) => i.name === 'vr');
+    expect(item).toMatchObject({ status: 'modified', namespace: 'fe',
+      relativePath: 'agents/fe/vr.yaml', supersedes: 'agents/fe/vr.md' });
+    await handler.pushItem(item!, teamConfig, localConfig);
+
+    expect(await fse.readFile(path.join(repoPath, 'agents', 'fe', 'vr.yaml'), 'utf8')).toContain('Check contrast too.');
+    expect(await fse.pathExists(path.join(repoPath, 'agents', 'fe', 'vr.md'))).toBe(false);
+  });
+
+  it('leaves an untouched legacy .md team agent alone on push', async () => {
+    const team = '---\nname: shared\ndescription: Shared agent\n---\n\nYou are shared.\n';
+    await fse.writeFile(path.join(repoPath, 'agents', 'shared.md'), team);
+    commitTeamRepo(repoPath);
+    // What pull delivers for a legacy .md: the file as-is.
+    await fse.writeFile(path.join(homeDir, '.claude/agents', 'shared.md'), team);
+
+    expect((await handler.scanLocalForPush(teamConfig, localConfig)).filter((i) => i.name === 'shared')).toEqual([]);
+    expect(await fse.readdir(path.join(repoPath, 'agents'))).toEqual(['shared.md']);
+  });
+
   it('scanLocalForPush routes a modified namespaced agent back to its namespace', async () => {
     await fse.ensureDir(path.join(repoPath, 'agents', 'frontend'));
     await fse.writeFile(path.join(repoPath, 'agents', 'frontend', 'vr.md'), 'team version');
@@ -411,6 +471,39 @@ projects:
     mockGetFileContentAtRev.mockResolvedValue(Buffer.from('name: reviewer\ndescription: Published\ninstructions: Read it.\n'));
 
     expect(await handler.scanLocalForPush(teamConfig, localConfig)).toEqual([]);
+  });
+
+  it('moves the record of a legacy .md agent reached through it when an edit converts it to YAML', async () => {
+    await nothingActive();
+    const team = '---\nname: vr\ndescription: Visual review\n---\n\nYou review visuals.\n';
+    await fse.outputFile(path.join(repoPath, 'agents/fe/vr.md'), team);
+    await fse.outputJson(path.join(getDataHome(localConfig), 'state.json'), { placedAgents: { vr: 'agents/fe/vr.md' } });
+    await fse.writeFile(path.join(homeDir, '.claude/agents', 'vr.md'), `${team}\nCheck contrast too.\n`);
+
+    const item = (await handler.scanLocalForPush(teamConfig, localConfig)).find((i) => i.name === 'vr');
+
+    // The record names the .md this push deletes, so it has to follow to the .yaml.
+    expect(item).toMatchObject({ relativePath: 'agents/fe/vr.yaml', supersedes: 'agents/fe/vr.md' });
+    expect(isPlacement(item!)).toBe(true);
+  });
+
+  it('moves the record of a legacy .md agent in an active namespace when an edit converts it to YAML', async () => {
+    // The record names the .md while its namespace is also active, so the scan
+    // finds it as an active source rather than through the record; the record
+    // still has to follow the .md to the .yaml, or the next reconcile retires it.
+    await fse.outputFile(path.join(repoPath, 'manifest/projects.yaml'),
+      'version: 1\nprojects:\n  - id: active\n    resources:\n      agents: [fe]\n');
+    localConfig.projects = ['active'];
+    const team = '---\nname: vr\ndescription: Visual review\n---\n\nYou review visuals.\n';
+    await fse.outputFile(path.join(repoPath, 'agents/fe/vr.md'), team);
+    await fse.outputJson(path.join(getDataHome(localConfig), 'state.json'), { placedAgents: { vr: 'agents/fe/vr.md' } });
+    await fse.writeFile(path.join(homeDir, '.claude/agents', 'vr.md'), `${team}\nCheck contrast too.\n`);
+
+    const item = (await handler.scanLocalForPush(teamConfig, localConfig)).find((i) => i.name === 'vr');
+
+    expect(item).toMatchObject({ relativePath: 'agents/fe/vr.yaml', supersedes: 'agents/fe/vr.md' });
+    expect(item?.convertsLegacy).toBeUndefined();
+    expect(isPlacement(item!)).toBe(true);
   });
 
   it('holds a recorded agent that changed on the team since this checkout last synced it', async () => {
