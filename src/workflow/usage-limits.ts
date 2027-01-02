@@ -247,9 +247,19 @@ function open({ capMs = WAIT_CAP_MS, zone = memberZone(), kept = [] }: { capMs?:
       const pending = earlier?.resetsAt;
       // A step already in flight can report a shorter limit or a bare 429 for the same tool.
       const resetsAt = pending !== undefined && pending > now ? Math.max(pending, reported ?? now) : reported;
+
+      const hasFutureReset = resetsAt !== undefined && resetsAt > now;
+
+      // Parallel steps can hit the limit again before the driver gets a chance to retry.
+      if (!hasFutureReset && earlier && earlier.tryAt > now) {
+        earlier.hitAt = now;
+
+        return;
+      }
+
       // A reset already past, as a server still refusing just after it or a clock behind, is spaced as no reset is.
-      const tries = resetsAt !== undefined && resetsAt > now ? 0 : (earlier?.tries ?? -1) + 1;
-      const tryAt = resetsAt !== undefined && resetsAt > now ? resetsAt : now + Math.min(FIRST_TRY_MS * 2 ** tries, LONGEST_TRY_MS);
+      const tries = hasFutureReset ? 0 : (earlier?.tries ?? -1) + 1;
+      const tryAt = hasFutureReset ? resetsAt : now + Math.min(FIRST_TRY_MS * 2 ** tries, LONGEST_TRY_MS);
 
       limits.set(keyOf(tool, on), { tool, on, since: earlier?.since ?? now, hitAt: now, tryAt, tries, isWaitChosen: earlier?.isWaitChosen ?? false, ...(resetsAt !== undefined && { resetsAt }) });
     },
