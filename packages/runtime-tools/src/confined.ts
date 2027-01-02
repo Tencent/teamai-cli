@@ -234,6 +234,19 @@ function codexProfile(dir: string): string {
   });
 }
 
+/** CodeBuddy's JSON output mode wraps its events in an array. Keep accepting JSON lines too. */
+function codeBuddyEventLines(stdout: string): string {
+  if (!stdout.trimStart().startsWith('[')) return stdout;
+
+  try {
+    const events: unknown = JSON.parse(stdout);
+
+    return Array.isArray(events) ? events.map((event) => JSON.stringify(event)).join('\n') : stdout;
+  } catch {
+    return stdout;
+  }
+}
+
 function records(stdout: string): Array<z.infer<typeof RecordSchema>> {
   return stdout.split('\n').flatMap((line) => {
     try { const parsed = RecordSchema.safeParse(JSON.parse(line));
@@ -459,9 +472,10 @@ function reportedError(request: ConfinedRequest, run: HeadlessRun): string {
 }
 
 /** What a finished run gave: the error the tool reported, its exit code, or its reply. */
-async function outcomeOf({ request, tmp }: LaunchContext, launch: Launch, run: HeadlessRun, isolation: ConfinedLevel): Promise<ConfinedEnd> {
+async function outcomeOf({ request, tmp }: LaunchContext, launch: Launch, original: HeadlessRun, isolation: ConfinedLevel): Promise<ConfinedEnd> {
   const { family, tool } = request;
-  const raw = rawOf(run);
+  const raw = rawOf(original);
+  const run = family === 'codebuddy' ? { ...original, stdout: codeBuddyEventLines(original.stdout) } : original;
   const spent = spendOf(request, run.stdout);
   const failure = await launch.failureOf?.(run, spent);
 
