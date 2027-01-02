@@ -373,13 +373,66 @@ describe('push publishes the env files env add leaves in a standalone clone (#88
 
     fs.rmSync(hook);
     process.exitCode = previousExitCode;
-    // A generated name could repeat the failed run's, which is still a local branch.
-    await push({ all: true, branch: 'teamai/retry' });
+    await push({ all: true });
 
     const [branch] = await pushBranches(remote);
     expect(branch).toBeDefined();
     expect(await simpleGit(remote).show([`${branch}:env/env.yaml`])).toContain('value: changed');
   });
+
+  // Nothing else is pending, so only pushGroup can take the clone off the
+  // failed branch: left there, every later pull fails (#2510).
+  it.each([
+    { branch: undefined, kept: [] },
+    { branch: 'review/skill', kept: ['review/skill'] },
+  ])('leaves the clone on the default branch when git push of a resource fails after the commit (--branch $branch)', async ({ branch, kept }) => {
+    const { push } = await import('../push.js');
+    const { pullRepo } = await import('../utils/git.js');
+    const git = simpleGit(teamRepo);
+    const skill = path.join(tmpDir, 'skills', 'my-check');
+    fs.mkdirSync(skill, { recursive: true });
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: my-check\ndescription: my check\n---\n# my-check\n');
+    const hook = path.join(remote, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+    await push({ skill, all: true, branch });
+
+    expect(process.exitCode).toBe(1);
+    expect(stderrOutput()).toContain('Push failed');
+    const local = await git.branchLocal();
+    expect(local.current).toBe('main');
+    expect(local.all.filter((name) => name !== 'main')).toEqual(kept);
+    // A --branch destination keeps its unpushed commit for the next try (#1827).
+    if (branch) expect((await git.raw(['rev-list', '--count', `main..${branch}`])).trim()).toBe('1');
+    fs.rmSync(hook);
+    await expect(pullRepo(teamRepo)).resolves.toBeTypeOf('string');
+  });
+
+  // The second push of the same item to the same --branch reuses the branch the
+  // first one recorded: the destination is still the member's, so it stays (#1827).
+  it('keeps a reused --branch destination when git push of a resource fails after the commit', async () => {
+    const { push } = await import('../push.js');
+    const git = simpleGit(teamRepo);
+    const skill = path.join(tmpDir, 'skills', 'my-check');
+    fs.mkdirSync(skill, { recursive: true });
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: my-check\ndescription: my check\n---\n# my-check\n');
+    await push({ skill, all: true, branch: 'review/skill' });
+    expect(await simpleGit(remote).raw(['for-each-ref', '--format=%(refname:short)', 'refs/heads/review/'])).toContain('review/skill');
+    process.exitCode = previousExitCode;
+
+    fs.appendFileSync(path.join(skill, 'SKILL.md'), '\nSecond pass.\n');
+    const hook = path.join(remote, 'hooks', 'pre-receive');
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+    await push({ skill, all: true, branch: 'review/skill' });
+
+    expect(process.exitCode).toBe(1);
+    expect(stderrOutput()).toContain('Push failed');
+    const local = await git.branchLocal();
+    expect(local.current).toBe('main');
+    expect(local.all).toContain('review/skill');
+    expect(Number((await git.raw(['rev-list', '--count', 'main..review/skill'])).trim())).toBeGreaterThanOrEqual(1);
+  }, 60_000);
 
   it('restores a new env file env add --role created when the push rolls the clone back', async () => {
     const { envAdd } = await import('../env-commands.js');

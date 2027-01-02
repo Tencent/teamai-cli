@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { simpleGit } from 'simple-git';
 
 const reportsMocks = vi.hoisted(() => {
   class EmptyRepoError extends Error {}
@@ -52,13 +56,34 @@ describe('runManifestEdit', () => {
 
   it('pulls and edits the team repo clone directly outside self mode', async () => {
     const fn = vi.fn().mockResolvedValue(undefined);
-    const localConfig = config(undefined, '/team-repo');
+    const repo = os.tmpdir();
+    const localConfig = config(undefined, repo);
 
     await runManifestEdit(localConfig, 'Projects', fn);
 
-    expect(gitMocks.pullRepo).toHaveBeenCalledWith('/team-repo');
-    expect(fn).toHaveBeenCalledWith('/team-repo', localConfig);
+    expect(gitMocks.pullRepo).toHaveBeenCalledWith(repo);
+    expect(fn).toHaveBeenCalledWith(repo, localConfig);
     expect(reportsMocks.withKnowledgeWorktree).not.toHaveBeenCalled();
+  });
+
+  // A branch left behind by a failed push would ride along in the edit's PR (#2510).
+  it('refuses to edit a clone left on a push branch a refused push created', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-manifest-edit-'));
+    try {
+      const git = simpleGit(repo);
+      await git.init(['--initial-branch=main']);
+      await git.raw(['-c', 'user.name=t', '-c', 'user.email=t@t.com', 'commit', '--allow-empty', '-m', 'init']);
+      await git.checkoutLocalBranch('teamai/push/admin/20260305-120000');
+      const fn = vi.fn();
+
+      await runManifestEdit(config(undefined, repo), 'Roles', fn);
+
+      expect(fn).not.toHaveBeenCalled();
+      expect(gitMocks.pullRepo).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   // The pull can reset a clone with unpushed commits, and the worktree is a
@@ -133,13 +158,36 @@ describe('pushManifestChange', () => {
 
   // The manifest is already written locally at this point, so a push that never
   // opened the PR is the one failure a caller must not read as done.
-  it('reports a push that never reached a PR', async () => {
-    gitMocks.pushRepoBranch.mockRejectedValue(new Error('remote rejected'));
+  // Left on the branch, the next pull fails and the next edit carries this commit (#2510).
+  it('reports a push that never reached a PR, back on the default branch', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-manifest-push-'));
+    try {
+      const remote = path.join(root, 'remote.git');
+      const repoPath = path.join(root, 'team-repo');
+      await simpleGit().init(['--bare', '--initial-branch=main', remote]);
+      await simpleGit().clone(remote, repoPath);
+      const git = simpleGit(repoPath);
+      await git.addConfig('user.name', 't');
+      await git.addConfig('user.email', 't@t.com');
+      await git.raw(['checkout', '-b', 'main']);
+      await git.commit('init', [], { '--allow-empty': null });
+      await git.push(['-u', 'origin', 'main']);
+      fs.writeFileSync(path.join(remote, 'hooks', 'pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      fs.mkdirSync(path.join(repoPath, 'manifest'));
+      fs.writeFileSync(path.join(repoPath, 'manifest', 'roles.yaml'), 'version: 1\nroles: []\n');
+      const actual = await vi.importActual<typeof import('../utils/git.js')>('../utils/git.js');
+      gitMocks.pushRepoBranch.mockImplementationOnce(actual.pushRepoBranch);
 
-    await pushManifestChange(change);
+      await pushManifestChange({ ...change, repoPath });
 
-    expect(logMocks.error).toHaveBeenCalledWith('Push failed: remote rejected');
-    expect(process.exitCode).toBe(1);
+      expect(logMocks.error).toHaveBeenCalledWith(expect.stringContaining('Push failed:'));
+      expect(process.exitCode).toBe(1);
+      const local = await git.branchLocal();
+      expect(local.current).toBe('main');
+      expect(local.all).toEqual(['main']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('stays 0 when the branch and the PR go through', async () => {

@@ -37,7 +37,7 @@ export async function rolesInit(options: GlobalOptions): Promise<void> {
         return;
     }
 
-    if (!options.dryRun && localConfig.repo.kind !== 'self') await pullLatest(localConfig.repo.localPath);
+    if (!options.dryRun && localConfig.repo.kind !== 'self' && !await pullLatest(localConfig.repo.localPath)) return;
     await initializeRoles(options, localConfig, teamConfig);
 }
 

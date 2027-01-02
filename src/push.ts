@@ -8,7 +8,7 @@ import { autoDetectInit, loadStateForScope, saveStateForScope } from './config.j
 import { assertNotReadOnly } from './read-only.js';
 import {
   createGit, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName,
-  resetToCleanMaster, isDedicatedRepoRoot, getDefaultBranch, getFileContentAtRev, getHeadCommit, hashObject, prepareExplicitBranch, readFileAtRev,
+  resetToCleanMaster, isDedicatedRepoRoot, getDefaultBranch, getFileContentAtRev, getHeadCommit, hashObject, leaveAndDeletePushBranch, prepareExplicitBranch, readFileAtRev,
 } from './utils/git.js';
 import { reconcilePlacementRecords, dropClosedPendingPushes,
   findPendingForItem, isRecordedItem, partiallySelectedEntries, pendingNamespaceFor, planPushGroups, recordedNamespace,
@@ -1014,12 +1014,17 @@ async function pushGroup(args: {
   const pushSpin = (await spinner('Pushing resources...')).start();
   const pushedFiles: string[] = [];
   let workingTreeDirtied = false;
+  // The branch this group took the clone onto, once it may have left the default branch.
+  let pushBranch: string | undefined;
 
   try {
     // Check the explicit destination out before copying the resources: a
     // checkout afterwards would collide with a version the branch already
     // holds, and with the payload already written onto the default branch.
-    if (branch && !reuse) await prepareExplicitBranch(localConfig.repo.localPath, branch);
+    if (branch && !reuse) {
+      pushBranch = branch;
+      await prepareExplicitBranch(localConfig.repo.localPath, branch);
+    }
 
     for (const item of items) {
       const handler = getHandler(item.type);
@@ -1084,6 +1089,8 @@ async function pushGroup(args: {
       : branch
         ? { reuseBranch: false, explicitBranch: true }
         : { reuseBranch: false };
+
+    pushBranch = branchName;
 
     const hasChanges = await pushRepoBranch(
       localConfig.repo.localPath,
@@ -1194,6 +1201,27 @@ async function pushGroup(args: {
       } catch (cleanupErr) {
         log.warn(
           `Warning: team repo may be in a dirty state. Run \`git -C ${localConfig.repo.localPath} reset --hard && git clean -fd\` manually. (${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)})`,
+        );
+      }
+    }
+
+    // Left on a branch origin never got, every later pull fails looking for it
+    // there (#2510). A --branch destination keeps its unpushed commit (#1827).
+    if (pushBranch !== undefined) {
+      try {
+        const git = createGit(localConfig.repo.localPath);
+        // The member's own destination, whether first named here or reused from
+        // the PR an earlier --branch push recorded; a generated branch goes.
+        const keepsBranch = branch !== undefined && pushBranch === branch;
+
+        if (keepsBranch || (await git.branchLocal()).current !== pushBranch) {
+          await checkoutMaster(localConfig.repo.localPath);
+        } else {
+          await leaveAndDeletePushBranch(git, await getDefaultBranch(localConfig.repo.localPath), pushBranch);
+        }
+      } catch (switchErr) {
+        log.warn(
+          `Warning: team repo may still be on ${pushBranch}. Check out its default branch in ${localConfig.repo.localPath} manually. (${switchErr instanceof Error ? switchErr.message : String(switchErr)})`,
         );
       }
     }
@@ -2997,14 +3025,9 @@ async function pushCore(
       branch: options.branch,
     });
 
-    // A failure can leave the clone on the group's local branch, where an
-    // unpushed commit holds the config and env edits: go back to the default
-    // branch first, where the next run finds them again.
+    // A failed group has already gone back to the default branch, where the
+    // config and env edits its unpushed commit held are put back below.
     const configPending = pendingTeamConfig !== null && groupIndex <= configGroupIndex;
-
-    if (outcome === 'failed' && (configPending || pendingEnvFiles.size > 0)) {
-      await checkoutMaster(localConfig.repo.localPath);
-    }
 
     // A preceding reuse group may take the metadata-only path in
     // pushRepoBranch(), which resets and cleans the clone. Re-apply the
