@@ -5,7 +5,8 @@ import { readRegularFile } from '@teamai/shared/regular-file';
 import type { TokenFormat, TokenReading, TokenRequest, TokenUsage } from '@teamai/tool-core/tokens';
 import { emptyTokenUsage } from '@teamai/tool-core/tokens';
 
-const Count = z.number().finite().catch(0);
+// A missing bucket contributes zero. A negative one leaves the turn unpriced until a later Stop reads valid counts.
+const Count = z.number().finite().catch(0).transform((count) => count < 0 ? undefined : count);
 
 const Counts = z.object({
   inputTokens: Count,
@@ -73,12 +74,14 @@ export const readGrokUsage: TokenFormat = async (source): Promise<TokenReading> 
 
     if (!row.success) continue;
     const recorded = row.data;
+    const counts = [recorded.inputTokens, recorded.outputTokens, recorded.cachedReadTokens, recorded.cacheCreationTokens];
 
     requests.push({
       key: `${source.sessionId}:${recorded.turnNumber ?? index}`,
       timestamp: recorded.endedAt,
       model: recorded.primaryModelId,
       tokens: usageOf(recorded),
+      ...(counts.includes(undefined) && { incompleteUsage: true }),
       speed: 'standard',
     });
   }
