@@ -23,7 +23,7 @@ import { sanitizeSessionId } from './contribute-check.js';
 import { resolveMemberToolRoots } from './config.js';
 import { isRecordedFromTeamSkill, recordedUnchanged, type DeliveredHashes } from './resources/delivered-copies.js';
 import type { SubagentsRead } from '@teamai/tool-core/sessions/base';
-import type { ContentBlock, Message, Session } from '@teamai/tool-core/sessions/ir';
+import type { ContentBlock, Message, Session, ToolResultBlock } from '@teamai/tool-core/sessions/ir';
 import { typedText } from '@teamai/tool-core/sessions/title';
 import { type PromptForm, type SkillLoad } from '@teamai/tool-core/definition';
 import { baseDescriptorOf } from './tool-registry.js';
@@ -475,12 +475,20 @@ export function usedSkills(
   const used = new Set<string>();
 
   for (const session of [found.session, ...subagents]) {
-    const results = new Map(session.messages.flatMap((message) => message.content.flatMap((block) => block.type === 'tool_result' ? [[block.callId, block] as const] : [])));
+    const results = new Map<string, ToolResultBlock>();
     const cwd = session.cwd || found.session.cwd;
 
-    for (const message of session.messages) {
-      for (const block of message.content) {
+    // A later turn can reuse an ID. Walking backwards pairs each result with the nearest preceding call.
+    for (const message of session.messages.toReversed()) {
+      for (const block of message.content.toReversed()) {
+        if (block.type === 'tool_result') {
+          results.set(block.callId, block);
+          continue;
+        }
+
         const result = block.type === 'tool_call' ? results.get(block.callId) : undefined;
+
+        if (result) results.delete(result.callId);
 
         if (result?.isError) continue;
 

@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Session } from '@teamai/tool-core/sessions/ir';
 
 import { createDispatcher, HookStdinSchema, type HookStdin } from '../hook-dispatch.js';
 import { buildHandlerRegistry } from '../hook-handlers.js';
@@ -127,6 +128,21 @@ const TOOL_CALL_CASES: ToolCallCase[] = [
 ];
 
 describe('skill use from a tool call (#1221)', () => {
+  it.each([true, false])('credits only the successful skill when two calls reuse an ID (first failed: %s)', async (firstFailed) => {
+    const { usedSkills } = await import('../skill-use.js');
+    const call = (skill: string, isError: boolean): Session['messages'] => [
+      { role: 'assistant', content: [{ type: 'tool_call', toolName: 'Skill', callId: 'call_0', arguments: { skill } }] },
+      { role: 'user', content: [{ type: 'tool_result', callId: 'call_0', content: isError ? 'denied' : 'loaded', isError }] },
+    ];
+    const session: Session = {
+      sessionId: 's', title: 'Review and deploy', platform: 'claude-code', cwd,
+      createdAt: '2026-10-20T10:00:00Z', updatedAt: '2026-10-20T10:01:00Z',
+      messages: [...call('review', firstFailed), ...call('deploy', !firstFailed)],
+    };
+
+    expect(usedSkills('claude', { session }, () => ({ review: [], deploy: [] }))).toEqual([firstFailed ? 'deploy' : 'review']);
+  });
+
   it.each(TOOL_CALL_CASES)('$fixture credits $tool once', async ({ fixture: name, tool, root, project }) => {
     install(root, { project });
     await toolCall(fixture(name), tool);
