@@ -9,7 +9,7 @@ vi.mock('../config.js', () => ({
     },
     teamConfig: { team: 't', repo: 'https://example.test/team/repo.git', provider: 'git', reviewers: [], toolPaths: {} },
   }),
-  loadStateForScope: vi.fn().mockResolvedValue({ placedAgents: {}, pendingPushes: [] }),
+  loadStateForScope: vi.fn().mockResolvedValue({ placedAgents: {}, pendingPushes: [], pushedSkills: [] }),
   saveStateForScope: (...args: unknown[]) => mockSaveStateForScope(...args),
 }));
 vi.mock('../read-only.js', () => ({ assertNotReadOnly: vi.fn() }));
@@ -19,6 +19,8 @@ const gitMocks = vi.hoisted(() => ({
   checkoutMaster: vi.fn(),
   generateBranchName: vi.fn().mockReturnValue('teamai/push/alice/1'),
   unusedBranchName: vi.fn().mockResolvedValue('teamai/push/alice/1'),
+  discardChanges: vi.fn(),
+  abandonPushBranch: vi.fn(),
 }));
 vi.mock('../utils/git.js', () => gitMocks);
 vi.mock('../utils/pending-push.js', () => ({
@@ -39,7 +41,10 @@ const handler = {
   scanLocalForPush: vi.fn().mockResolvedValue([]),
   publishedNameFor: vi.fn().mockResolvedValue(null),
   removeItem: vi.fn().mockResolvedValue(['agents/fe/vr.yaml', 'agents/be/vr.yaml']),
+  pullItem: vi.fn(),
 };
+const deliveryRecord = vi.hoisted(() => ({ ledger: { hashes: {} }, save: vi.fn() }));
+vi.mock('../pull.js', () => ({ editDeliveryRecord: vi.fn().mockResolvedValue(deliveryRecord) }));
 vi.mock('../resources/index.js', () => ({ getHandler: () => handler }));
 const spinMocks = vi.hoisted(() => ({ succeed: vi.fn(), fail: vi.fn() }));
 vi.mock('@teamai/shared/log', () => ({
@@ -117,6 +122,82 @@ describe('teamai remove agents names one agent, not a stem every namespace share
 
     // Named exactly, so the tombstone is `fe/vr`, not a stem other namespaces share.
     expect(handler.removeItem.mock.calls[0]?.[0]).toBe('fe/vr');
+  });
+});
+
+/**
+ * Skills too can share a name across the root of skills/ and its namespaces,
+ * and the team scan lists every one of them whatever the member's role (#2467).
+ * `<ns>/<name>` names one; a bare name several places share is refused, and a
+ * name the team repo does not hold is not removed: committing only its
+ * tombstone would hide a skill whose source stays.
+ */
+describe('teamai remove skills names a skill the team repo holds', () => {
+  const skill = (name: string, namespace?: string) => ({
+    name, type: 'skills', ...(namespace ? { namespace } : {}), relativePath: namespace ? `skills/${namespace}/${name}` : `skills/${name}`,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.exitCode = undefined;
+    mockSaveStateForScope.mockResolvedValue(undefined);
+    handler.publishedNameFor.mockResolvedValue(null);
+    handler.scanLocalForPush.mockResolvedValue([]);
+    handler.removeItem.mockResolvedValue(['skills/payments/pay-check']);
+  });
+  afterEach(() => {
+    process.exitCode = undefined;
+    handler.scanLocalForPush.mockResolvedValue([]);
+  });
+
+  it('resolves a bare name only one namespace has to that namespaced skill', async () => {
+    handler.scanTeamForPull.mockResolvedValue([skill('pay-check', 'payments')]);
+
+    await remove('skills', ['pay-check'], { force: true });
+
+    expect(handler.removeItem.mock.calls[0]?.[0]).toBe('payments/pay-check');
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('refuses a bare name several namespaces share and the root does not, listing them', async () => {
+    handler.scanTeamForPull.mockResolvedValue([skill('lint', 'fe'), skill('lint', 'be')]);
+
+    await remove('skills', ['lint'], { force: true });
+
+    expect(handler.removeItem).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    const errors = vi.mocked(log.error).mock.calls.flat().join(' ');
+    expect(errors).toContain('skills/fe/lint, skills/be/lint');
+    expect(errors).toContain('teamai remove skills fe/lint');
+  });
+
+  it('takes the root skill for a bare name the root has, as for MCP', async () => {
+    handler.scanTeamForPull.mockResolvedValue([skill('lint'), skill('lint', 'fe')]);
+
+    await remove('skills', ['lint'], { force: true });
+
+    expect(handler.removeItem.mock.calls[0]?.[0]).toBe('lint');
+    expect(vi.mocked(log.info).mock.calls.flat().join(' ')).toContain('fe/lint stays');
+  });
+
+  it('removes exactly the skill a namespaced name gives', async () => {
+    handler.scanTeamForPull.mockResolvedValue([skill('lint'), skill('lint', 'fe')]);
+
+    await remove('skills', ['fe/lint'], { force: true });
+
+    expect(handler.removeItem).toHaveBeenCalledTimes(1);
+    expect(handler.removeItem.mock.calls[0]?.[0]).toBe('fe/lint');
+  });
+
+  it('removes nothing and exits 1 for a skill only this machine has', async () => {
+    handler.scanTeamForPull.mockResolvedValue([skill('other')]);
+    handler.scanLocalForPush.mockResolvedValue([skill('mine')]);
+
+    await remove('skills', ['mine'], { force: true });
+
+    expect(handler.removeItem).not.toHaveBeenCalled();
+    expect(gitMocks.pushRepoBranch).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 });
 
@@ -254,12 +335,23 @@ describe('teamai remove exits 1 when nothing was removed', () => {
     expect(vi.mocked(log.error).mock.calls.flat().join(' ')).toContain('No resource names provided');
   });
 
-  it('exits 1 when the handler removed no file', async () => {
+  // A tombstone the run wrote must not ride along in the next removal's commit (#2467).
+  it('exits 1 and puts the team checkout back when the handler removed no file', async () => {
     handler.removeItem.mockResolvedValue([]);
 
     await remove('agents', ['vr'], { force: true });
 
     expect(process.exitCode).toBe(1);
+    expect(gitMocks.pushRepoBranch).not.toHaveBeenCalled();
+    expect(gitMocks.discardChanges).toHaveBeenCalledWith('/tmp/team-repo', ['agents/', 'rules/', '.codebuddy-plugin/']);
+  });
+
+  it('puts the team checkout back when the handler fails part way', async () => {
+    handler.removeItem.mockRejectedValueOnce(new Error('EACCES'));
+
+    await expect(remove('agents', ['vr'], { force: true })).rejects.toThrow('EACCES');
+
+    expect(gitMocks.discardChanges).toHaveBeenCalledWith('/tmp/team-repo', ['agents/', 'rules/', '.codebuddy-plugin/']);
   });
 
   // The branch carries the removal, but nothing reviews it: it is not delivered.
@@ -289,6 +381,46 @@ describe('teamai remove exits 1 when nothing was removed', () => {
 
     expect(process.exitCode).toBe(1);
     expect(vi.mocked(spinMocks.fail).mock.calls.flat().join(' ')).toContain('Git push failed');
+    expect(gitMocks.discardChanges).toHaveBeenCalledWith('/tmp/team-repo', ['agents/', 'rules/', '.codebuddy-plugin/']);
+  });
+
+  // The removal was committed on its push branch before origin refused it: left there, the next pull looks for that
+  // branch on origin and the member's copy is gone though nothing reached the team (#2467).
+  it('leaves the push branch for the default branch, and delivers again the copies it deleted, when the push fails', async () => {
+    const item = { name: 'vr', type: 'agents', sourcePath: '/tmp/team-repo/agents/vr.yaml', relativePath: 'agents/vr.yaml' };
+    handler.scanTeamForPull.mockResolvedValue([item, { name: 'other', type: 'agents' }]);
+    handler.removeItem.mockResolvedValueOnce(['/tmp/team-repo/agents/vr.yaml', '/home/alice/.claude/agents/vr.md']);
+    gitMocks.pushRepoBranch.mockRejectedValueOnce(new Error('remote rejected'));
+
+    await remove('agents', ['vr'], { force: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(gitMocks.abandonPushBranch).toHaveBeenCalledWith('/tmp/team-repo', 'teamai/push/alice/1');
+    expect(vi.mocked(gitMocks.abandonPushBranch).mock.invocationCallOrder[0])
+      .toBeGreaterThan(vi.mocked(gitMocks.discardChanges).mock.invocationCallOrder[0] ?? Infinity);
+    expect(handler.pullItem).toHaveBeenCalledTimes(1);
+    expect(handler.pullItem).toHaveBeenCalledWith(item, expect.anything(), expect.anything(), deliveryRecord.ledger);
+    expect(deliveryRecord.save).toHaveBeenCalled();
+  });
+
+  it('delivers nothing again when the failed removal deleted only team repo files', async () => {
+    handler.scanTeamForPull.mockResolvedValue([{ name: 'vr', type: 'agents' }]);
+    handler.removeItem.mockResolvedValueOnce(['/tmp/team-repo/agents/vr.yaml']);
+    gitMocks.pushRepoBranch.mockRejectedValueOnce(new Error('remote rejected'));
+
+    await remove('agents', ['vr'], { force: true });
+
+    expect(gitMocks.abandonPushBranch).toHaveBeenCalledWith('/tmp/team-repo', 'teamai/push/alice/1');
+    expect(handler.pullItem).not.toHaveBeenCalled();
+  });
+
+  it('keeps the removal when the push went through', async () => {
+    handler.removeItem.mockResolvedValueOnce(['/tmp/team-repo/agents/vr.yaml', '/home/alice/.claude/agents/vr.md']);
+
+    await remove('agents', ['vr'], { force: true });
+
+    expect(gitMocks.abandonPushBranch).not.toHaveBeenCalled();
+    expect(handler.pullItem).not.toHaveBeenCalled();
   });
 
   // Two removals in one second generate one name, and the first leaves its branch behind, so the second's
