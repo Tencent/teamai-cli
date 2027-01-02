@@ -25,6 +25,12 @@ export const MAX_TOKENIZE_CHARS = 50_000;
 
 const sharedSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 
+/** One CJK ideograph: the BMP blocks and the astral extensions (one code point, two UTF-16 units). */
+const CJK_IDEOGRAPH = /^(?:[\u3400-\u4DBF\u4E00-\u9FFF]|[\u{20000}-\u{2EE5F}]|[\u{30000}-\u{323AF}])$/u;
+
+/** A run of CJK ideographs, as a word-segment regex. */
+const CJK_IDEOGRAPHS = /^(?:[\u3400-\u4DBF\u4E00-\u9FFF]|[\u{20000}-\u{2EE5F}]|[\u{30000}-\u{323AF}])+$/u;
+
 export function tokenize(text: string): string[] {
   if (!text) return [];
 
@@ -72,8 +78,8 @@ export function tokenize(text: string): string[] {
       }
     }
 
-    // Only single-char CJK segments feed the bigram run; anything else ends it.
-    if (word.length === 1 && /[\u3400-\u4DBF\u4E00-\u9FFF]/.test(word)) {
+    // Only one-ideograph CJK segments feed the bigram run; anything else ends it.
+    if (CJK_IDEOGRAPH.test(word)) {
       cjkRun.push(word);
     } else {
       flushCjkRun();
@@ -165,14 +171,14 @@ export function wordSegments(text: string): string[] {
       continue;
     }
 
-    if (seg.segment.length === 1 && /[\u3400-\u4DBF\u4E00-\u9FFF]/.test(seg.segment)) {
+    if (CJK_IDEOGRAPH.test(seg.segment)) {
       run.push(seg.segment);
       continue;
     }
 
     flushRun();
     words.push(seg.segment);
-    lastWasCjkWord = /^[\u3400-\u4DBF\u4E00-\u9FFF]+$/.test(seg.segment);
+    lastWasCjkWord = CJK_IDEOGRAPHS.test(seg.segment);
   }
 
   flushRun();

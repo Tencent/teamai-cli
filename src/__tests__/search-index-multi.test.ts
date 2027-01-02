@@ -304,3 +304,32 @@ describe('search — type field surfaces on results', () => {
     expect(types).toContain('learnings');
   });
 });
+describe('search — CJK Extension B', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await fse.mkdtemp(path.join(os.tmpdir(), 'teamai-index-ext-b-'));
+  });
+
+  afterEach(async () => {
+    await fse.remove(tmpDir);
+  });
+
+  it('finds a learning indexed under astral CJK ideographs', async () => {
+    const learningsDir = path.join(tmpDir, 'learnings');
+    await fse.ensureDir(learningsDir);
+    await fse.writeFile(
+      path.join(learningsDir, 'rare.md'),
+      '---\ntitle: rare 𠀀𠀁 word\ntags: [rare]\n---\nThe 𠀀𠀁 term appears here.\n',
+    );
+
+    const indexPath = path.join(tmpDir, 'idx.json');
+    await buildIndex({ learningsDir, indexPath });
+    const index = await loadIndex(indexPath);
+
+    const entry = index!.entries.find((candidate) => candidate.filename === 'rare.md');
+    expect(entry?.tokens).toContain('𠀀𠀁');
+    const results = search('𠀀𠀁', index!);
+    expect(results.some((result) => result.entry.filename === 'rare.md')).toBe(true);
+  });
+});
