@@ -191,7 +191,8 @@ describe('runStepLaunch', () => {
 
   it('takes the result of a Grok step that writes no result file from its JSON reply', async () => {
     const grok = { name: 'grok', family: 'grok', step: BUILT_IN_TOOLS.grok.launch.grok.step, executable: '/usr/bin/grok' } as const;
-    const { start } = fakeLauncher([JSON.stringify({ text: '{"output":{"answer":"yes"}}', stopReason: 'end_turn', sessionId: 's1', usage: { inputTokens: 5, outputTokens: 2 } })]);
+    // grok 1.0.116 prints one indented JSON object across several lines.
+    const { start } = fakeLauncher([JSON.stringify({ text: '{"output":{"answer":"yes"}}', stopReason: 'end_turn', sessionId: 's1', usage: { inputTokens: 5, outputTokens: 2 } }, null, 2)]);
 
     const ran = await runStepLaunch({ tool: grok, input: { prompt: 'Answer.', cwd: os.tmpdir(), resultPath: await resultPathIn(), secrets: {}, expected: 'an answer' }, start, interactive: false, host });
 

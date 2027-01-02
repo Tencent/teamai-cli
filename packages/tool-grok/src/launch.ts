@@ -1,63 +1,20 @@
-import { z } from 'zod';
 import { answered, failed, type CallOutput, type CallReading, type LaunchAdapter, type StepArgsHow, type StepArgsInput } from '@teamai/tool-core/launch';
-import type { TokenUsage } from '@teamai/tool-core/tokens';
-import { parseJson } from '@teamai/shared/json';
+import { grokReply } from '@teamai/tool-core/stdout';
 
 const HEADLESS = ['--output-format', 'json', '--no-auto-update'] as const;
 const UNATTENDED = ['--always-approve'] as const;
 
-const Count = z.number().optional().catch(undefined);
-
-const Usage = z.object({
-  inputTokens: Count,
-  input_tokens: Count,
-  outputTokens: Count,
-  output_tokens: Count,
-  cachedReadTokens: Count,
-  cache_read_input_tokens: Count,
-  cacheCreationTokens: Count,
-  cache_creation_input_tokens: Count,
-});
-
-const Reply = z.object({
-  text: z.string().optional().catch(undefined),
-  stopReason: z.string().optional().catch(undefined),
-  error: z.string().optional().catch(undefined),
-  sessionId: z.string().optional().catch(undefined),
-  usage: Usage.optional().catch(undefined),
-});
-
-function usageOf(usage: z.infer<typeof Usage> | undefined): TokenUsage | undefined {
-  if (usage === undefined) return undefined;
-
-  return {
-    input: usage.inputTokens || usage.input_tokens || 0,
-    output: usage.outputTokens || usage.output_tokens || 0,
-    cacheRead: usage.cachedReadTokens || usage.cache_read_input_tokens || 0,
-    cacheCreation: usage.cacheCreationTokens || usage.cache_creation_input_tokens || 0,
-  };
-}
-
-/** One JSON object on stdout: `text`, `stopReason`, `sessionId`, `usage`. */
 function readGrok({ stdout }: CallOutput): CallReading {
-  let stored: ReturnType<typeof parseJson>;
+  const reply = grokReply(stdout);
 
-  try {
-    stored = parseJson(stdout.trim());
-  } catch {
-    return { ok: false };
-  }
-
-  const parsed = Reply.safeParse(stored);
-
-  if (!parsed.success) return { ok: false };
-  const { text, stopReason, error, sessionId, usage } = parsed.data;
+  if (!reply) return { ok: false };
+  const { text, stopReason, error, sessionId, usage } = reply;
   const answer = text?.trim() ?? '';
   const stop = stopReason ?? '';
 
   if (!answer || (stop !== '' && stop !== 'end_turn' && stop !== 'stop')) return failed(error);
 
-  return answered(answer, usageOf(usage), sessionId);
+  return answered(answer, usage, sessionId);
 }
 
 function stepArgs(input: StepArgsInput, { interactive }: StepArgsHow): string[] {
