@@ -1163,13 +1163,15 @@ export class AgentsHandler extends ResourceHandler {
       }
     }
 
-    // Self mode: the canonical source lives in the repo's own
-    // .teamai/agents/, and the scan picks it up directly. Leaving it behind
-    // republishes the agent on the next push, and a bare-stem tombstone cannot
-    // stop that without suppressing the same stem in every other namespace,
-    // because agents deploy flattened (#649 review).
+    // Self mode: the canonical source lives in the repo's own .teamai/agents/,
+    // and the scan picks it up directly (#649 review). Delete it in the checkout
+    // this removal commits from: <projectRoot>/.teamai outside a worktree, the
+    // knowledge worktree's own .teamai inside one. The member's tracked copy is
+    // not the review branch's to change; it goes when the merge is pulled, and
+    // until then the tombstone, read from a freshly fetched base, keeps the
+    // scan from republishing it (#2517).
     if (isSelfMode(localConfig) && localConfig.projectRoot) {
-      const activeAgentsDir = path.join(localConfig.projectRoot, '.teamai', 'agents');
+      const activeAgentsDir = path.join(localConfig.repo.localPath, 'agents');
       const activeFiles = await findTeamAgentFiles(activeAgentsDir, name);
 
       const activeFolders = (await listTeamAgentFolders(activeAgentsDir))
