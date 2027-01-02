@@ -39,10 +39,12 @@ function fixture(edit?: (records: object[], make: Records) => object[]): { adapt
     record('runtime.session', { kind: 'run', run_id: 'child', event: { kind: 'started', prompt: 'subagent noise' } }, 'child-stream'),
     run({ kind: 'reasoning_committed', message_id: 'a1', text: 'Inspect first' }),
     run({ kind: 'assistant_tool_calls_committed', message_id: 'a1', tool_calls: [
+      { call_id: 'broken', args: {} },
       { id: 'tool-1', call_id: 'call-1', name: 'read_file', args: JSON.stringify({ path: 'a.ts' }) },
     ] }),
     run({ kind: 'tool_result_batch_committed', batch_id: 'batch-1', results: [
-      { tool_call_index: 0, tool_call_id: 'call-1', text: 'source' },
+      { tool_call_index: 0, tool_call_id: 'broken', text: null },
+      { tool_call_index: 1, tool_call_id: 'call-1', text: 'source' },
     ] }),
     run({ kind: 'assistant_message_committed', message_id: 'a2', text: 'Done' }),
     run({ kind: 'model_completed', model: 'muse-spark-2', usage: {} }),
