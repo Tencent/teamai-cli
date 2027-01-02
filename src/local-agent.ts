@@ -42,6 +42,7 @@ import { getsRulesFromExtension, getsRulesFromSessionHook, ruleStemFromFilename 
 import { inlineRulesLocationOf, unreadableConfigOf } from './resources/rules.js';
 import { resolveCliEntry, resolveTeamaiEntryScript } from './builtin-hooks.js';
 import { assertSafeResourceName } from './utils/path-safety.js';
+import { extractSafeZipToDir, MAX_ZIP_BYTES } from './utils/safe-zip.js';
 import { grokModelOf, isGrokModelKey, readGrokConfig, setGrokDefault, spliceGrokModel, type GrokConfig, type GrokModel } from './grok-models.js';
 import {
   supportsTransport,
@@ -4369,40 +4370,56 @@ async function downloadResource(downloadUrl: string): Promise<string> {
   const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'teamai-local-agent-'));
   const filePath = path.join(tmpDir, 'resource');
 
-  let current = assertHttpUrl(downloadUrl);
-  let response: Response;
-  const maxRedirects = 5;
-  // One timeout budget for the whole download (all redirect hops combined), so a
-  // chain of slow redirects cannot exceed the intended bound.
-  const signal = AbortSignal.timeout(activeFetchTimeoutMs);
+  try {
+    let current = assertHttpUrl(downloadUrl);
+    let response: Response;
+    const maxRedirects = 5;
+    // One timeout budget for the whole download (all redirect hops combined), so a
+    // chain of slow redirects cannot exceed the intended bound.
+    const signal = AbortSignal.timeout(activeFetchTimeoutMs);
 
-  for (let hop = 0; ; hop++) {
-    response = await fetch(current, { redirect: 'manual', signal });
+    for (let hop = 0; ; hop++) {
+      response = await fetch(current, { redirect: 'manual', signal });
 
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
 
-      if (!location) break;
+        if (!location) break;
 
-      if (hop >= maxRedirects) {
-        throw new Error(`Download failed: too many redirects (${downloadUrl})`);
+        if (hop >= maxRedirects) {
+          throw new Error(`Download failed: too many redirects (${downloadUrl})`);
+        }
+
+        current = assertHttpUrl(new URL(location, current).toString());
+        continue;
       }
 
-      current = assertHttpUrl(new URL(location, current).toString());
-      continue;
+      break;
     }
 
-    break;
+    if (!response.ok) {
+      throw new Error(`Download failed: ${response.status} ${response.statusText}`);
+    }
+
+    const declaredLength = Number(response.headers.get('content-length'));
+
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_ZIP_BYTES) {
+      throw new Error(`Download failed: package too large (${declaredLength} bytes)`);
+    }
+
+    const buffer = Buffer.from(await response.arrayBuffer());
+
+    if (buffer.byteLength > MAX_ZIP_BYTES) {
+      throw new Error(`Download failed: package too large (${buffer.byteLength} bytes)`);
+    }
+
+    await fs.promises.writeFile(filePath, buffer);
+
+    return filePath;
+  } catch (error) {
+    await remove(tmpDir).catch(() => undefined);
+    throw error;
   }
-
-  if (!response.ok) {
-    throw new Error(`Download failed: ${response.status} ${response.statusText}`);
-  }
-
-  const buffer = Buffer.from(await response.arrayBuffer());
-  await fs.promises.writeFile(filePath, buffer);
-
-  return filePath;
 }
 
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -4432,10 +4449,20 @@ async function resolveMarkdownFromDownload(downloadedPath: string, slug: string)
 
 async function extractZip(zipPath: string): Promise<string> {
   const extractDir = path.join(path.dirname(zipPath), 'extracted');
-  await ensureDir(extractDir);
-  await execFileAsync('unzip', ['-q', zipPath, '-d', extractDir]);
+  const zipBytes = await readRegularFile(zipPath);
+  await extractSafeZipToDir(zipBytes, extractDir);
 
   return extractDir;
+}
+
+async function isRegularFileNoLink(filePath: string): Promise<boolean> {
+  try {
+    const stats = await fs.promises.lstat(filePath);
+
+    return stats.isFile();
+  } catch {
+    return false;
+  }
 }
 
 async function findFirst(
@@ -4445,9 +4472,10 @@ async function findFirst(
   const entries = await fs.promises.readdir(dir, { withFileTypes: true });
 
   for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue;
     const absolute = path.join(dir, entry.name);
 
-    if (await predicate(absolute, entry.name)) return absolute;
+    if (entry.isFile() && await predicate(absolute, entry.name)) return absolute;
 
     if (entry.isDirectory()) {
       const nested = await findFirst(absolute, predicate);
@@ -4460,8 +4488,8 @@ async function findFirst(
 }
 
 async function findSkillRoot(extractDir: string): Promise<string> {
-  if (await pathExists(path.join(extractDir, 'SKILL.md'))) return extractDir;
-  const skillMd = await findFirst(extractDir, async (absolute, name) => name === 'SKILL.md' && (await pathExists(absolute)));
+  if (await isRegularFileNoLink(path.join(extractDir, 'SKILL.md'))) return extractDir;
+  const skillMd = await findFirst(extractDir, async (absolute, name) => name === 'SKILL.md' && (await isRegularFileNoLink(absolute)));
 
   if (!skillMd) throw new Error('Downloaded skill package does not contain SKILL.md');
 
