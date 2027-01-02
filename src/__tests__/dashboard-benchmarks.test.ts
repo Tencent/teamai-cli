@@ -174,7 +174,7 @@ describe('benchmarkHistory team revisions', () => {
 
   it('names each team revision the runs installed from the team clone, in commit order, with the resource files each changed', async () => {
     const first = commitTeam({ 'skills/auth/SKILL.md': 'Refresh tokens.\n', 'benchmarks/fix/suite.yaml': 'v1\n' }, 'Add the auth skill', '2026-10-01T09:00:00Z');
-    const second = commitTeam({ 'skills/auth/SKILL.md': 'Refresh tokens.\nReject expired ones.\n', 'rules/testing.md': 'Run the tests.\n', 'benchmarks/fix/suite.yaml': 'v2\n' }, 'Tighten the auth skill', '2026-10-07T09:00:00Z');
+    const second = commitTeam({ 'skills/auth/SKILL.md': 'Refresh tokens.\nReject expired ones.\n', 'rules/测试.md': 'Run the tests.\n', 'benchmarks/fix/suite.yaml': 'v2\n' }, 'Tighten the auth skill', '2026-10-07T09:00:00Z');
     // The newer revision ran first, so only the commit dates put them in order.
     publish('rb0b00001', { team: second, startedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString() });
     publish('rb0b00002', { team: first, startedAt: YESTERDAY, result: 'failed' });
@@ -187,7 +187,7 @@ describe('benchmarkHistory team revisions', () => {
       [second]: { committedAt: '2026-10-07T09:00:00.000Z', subject: 'Tighten the auth skill' },
     });
     expect(view.teamDiffs).toEqual({
-      [`${first}..${second}`]: { files: [{ path: 'rules/testing.md', added: 1, removed: 0 }, { path: 'skills/auth/SKILL.md', added: 1, removed: 0 }], more: 0 },
+      [`${first}..${second}`]: { files: [{ path: 'rules/测试.md', added: 1, removed: 0 }, { path: 'skills/auth/SKILL.md', added: 1, removed: 0 }], more: 0 },
     });
   });
 
