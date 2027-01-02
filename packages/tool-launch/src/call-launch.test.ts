@@ -144,11 +144,23 @@ describe('callLaunch', () => {
     expect(end).toEqual({ kind: 'stopped', limit: 'timeout', message: 'AI call timed out after 0s (tool: claude)' });
   });
 
-  it('fails usage_limited, in the tool\'s words, when the tool says it hit its usage limit', async () => {
-    const record = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: 'You\'ve hit your limit · resets 3pm (Europe/Madrid)' });
+  const limit = 'You\'ve hit your limit · resets 3pm (Europe/Madrid)';
+
+  it.each([
+    { subtype: 'success', result: limit },
+    { subtype: 'error_during_execution', errors: [' ', limit] },
+  ])('fails usage_limited in Claude\'s own words when the result subtype is $subtype', async (failure) => {
+    const record = JSON.stringify({ type: 'result', is_error: true, ...failure });
 
     const end = await callLaunch({ tool: claude, prompt: 'Review it.', timeoutMs: 10_000, host, start: () => fakeProcess(`${record}\n`, 1) });
 
-    expect(end).toEqual({ kind: 'failed', code: 'usage_limited', message: 'claude hit its usage limit: You\'ve hit your limit · resets 3pm (Europe/Madrid)' });
+    expect(end).toEqual({ kind: 'failed', code: 'usage_limited', message: `claude hit its usage limit: ${limit}` });
+  });
+
+  it('keeps the explicit error result ahead of other diagnostics', async () => {
+    const record = JSON.stringify({ type: 'result', is_error: true, result: 'Unknown model', errors: [limit] });
+    const end = await callLaunch({ tool: claude, prompt: 'Review it.', timeoutMs: 10_000, host, start: () => fakeProcess(record, 1) });
+
+    expect(end).toEqual({ kind: 'failed', code: 'call_failed', message: 'AI call failed (tool: claude): Unknown model' });
   });
 });
