@@ -31,7 +31,7 @@ export interface ToolReport {
   reachedMaxTurns?: boolean;
   /** Whether stdout ended before the tool's final result, so it holds only what the tool said as it started. */
   unfinished?: boolean;
-  /** What the tool said went wrong, when its final result is an error: Claude's `result` text with `is_error`, Codex's and OpenCode's last `error`. */
+  /** What the tool said went wrong, such as agy's `result.error` or Claude's `result` text with `is_error`. */
   error?: string;
   /**
    * The kind of `error`, when the tool names one, which then decides whether it stopped on a usage limit: OpenCode's
@@ -345,11 +345,20 @@ export function agyRun(stdout: string): AgyRun {
   return run;
 }
 
+/** agy reports a spent quota directly or wraps the model API's 429 in an executor error. */
+const AGY_LIMIT = /^(?:you have reached your quota for\b|agent executor error: generating and executing: error 429\b)/i;
+
 function agyStdout(stdout: string): ToolReport | null {
   const { model, result, tokens } = agyRun(stdout);
 
   if (!result) return null;
   const report: ToolReport = {};
+
+  if (result.status !== 'SUCCESS' && result.error) {
+    report.error = result.error;
+
+    if (AGY_LIMIT.test(result.error.trim())) report.errorKind = 'usage_limit';
+  }
 
   try {
     const output: unknown = result.response === undefined ? undefined : JSON.parse(result.response);

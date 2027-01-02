@@ -2026,7 +2026,7 @@ $ teamai workflow resume r48201aa5c3e9d10b --driver local
 
 ### 工具达到用量上限时
 
-teamai 自己启动的工具（在 `tools` 运行时上，或通过运行时的 `exec`）达到用量上限时，teamai 从 Claude、Codex 或 OpenCode 自己的错误中识别额度上限，并保留原文，包括重置时间。模型 API 返回的速率限制，例如 Claude 的 `API Error: Request rejected (429)`，也算一次。answer 步骤的调用也一样，它用 `ai.tool` 指定的工具。[自己启动智能体的运行时](runtime-protocol.md#自己启动智能体的运行时)自己以 `usage_limited` 结束这样的提示。
+teamai 自己启动的工具（在 `tools` 运行时上，或通过运行时的 `exec`）达到用量上限时，teamai 从 Claude、Codex、OpenCode 或 Antigravity 自己的错误中识别额度上限，并保留原文，包括重置时间。模型 API 返回的速率限制，例如 Claude 的 `API Error: Request rejected (429)`，也算一次。answer 步骤的调用也一样，它用 `ai.tool` 指定的工具。[自己启动智能体的运行时](runtime-protocol.md#自己启动智能体的运行时)自己以 `usage_limited` 结束这样的提示。
 
 本地驱动不会让这样的步骤失败。它交还该步骤，在额度重置前不再在驱动的任何运行时上用这个工具启动步骤；重置后在同一个工作区里再运行该步骤，工具停止前在那里做的改动都还在。用其他工具的步骤照常运行，有自己 home 的实例有自己的额度。fleet 成员也是如此，它用自己的账号登录：它遇到的额度只在 fleet 上挡住该工具，这期间本机的运行时可以运行该步骤。剩下的步骤只被额度挡住时，驱动等待重置，无人值守时最多等 6 小时。超过这个时间，或重置在它之后，驱动的 fleet 条目可以接手该步骤；否则运行会在 teamai-reports 上交出，就像只有人能处理的步骤那样。在终端里，驱动会改为询问：
 
