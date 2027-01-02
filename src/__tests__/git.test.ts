@@ -861,6 +861,42 @@ describe('pullRepo', () => {
     expect(result).toBe('2 file(s) changed');
   });
 
+  // A refused push leaves the clone on a `teamai/push/` branch origin never got:
+  // `pull --ff-only` cannot resolve it, and the fetch fallback asks origin for
+  // that same missing branch. Switch back to the default branch first (#2510).
+  it('switches a clone stranded on a push branch back to the default branch', async () => {
+    const stranded = 'teamai/push/alice/20261214-030000';
+    mockGit.revparse.mockImplementation(async (args: any) => {
+      const a = Array.isArray(args) ? args : [args];
+      if (a[0] === '--abbrev-ref' && a[1] === 'HEAD') return stranded;
+      return '';
+    });
+    mockGit.branchLocal.mockResolvedValue({ all: ['main', stranded, 'remotes/origin/main'], current: stranded, branches: {} });
+    mockGit.pull.mockResolvedValue({ summary: { changes: 1, insertions: 1, deletions: 0 } });
+
+    const result = await pullRepo('/tmp/stranded');
+
+    expect(mockGit.checkout).toHaveBeenCalledWith('main');
+    expect(result).toBe('1 file(s) changed');
+  });
+
+  // A push branch origin does hold is a normal checkout: nothing to recover.
+  it('leaves a push branch origin holds alone', async () => {
+    const pushed = 'teamai/push/alice/20261214-040000';
+    mockGit.revparse.mockImplementation(async (args: any) => {
+      const a = Array.isArray(args) ? args : [args];
+      if (a[0] === '--abbrev-ref' && a[1] === 'HEAD') return pushed;
+      return '';
+    });
+    mockGit.branchLocal.mockResolvedValue({ all: ['main', pushed, 'remotes/origin/main', `remotes/origin/${pushed}`], current: pushed, branches: {} });
+    mockGit.pull.mockResolvedValue({ summary: { changes: 0, insertions: 0, deletions: 0 } });
+
+    const result = await pullRepo('/tmp/pushed-branch');
+
+    expect(mockGit.checkout).not.toHaveBeenCalled();
+    expect(result).toBe('already up to date');
+  });
+
   it('falls back to hard reset when pull rejects (diverged)', async () => {
     mockGit.pull.mockRejectedValue(new Error('Not possible to fast-forward, aborting.'));
     const result = await pullRepo('/tmp/x');
