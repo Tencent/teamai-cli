@@ -52,6 +52,7 @@ export const WINDOWS_TESTS = [
   'src/__tests__/qoder-cn.test.ts',
   'src/__tests__/role-assignments-cache.test.ts',
   'src/__tests__/rule-folder-paths.test.ts',
+  'src/__tests__/search-index.test.ts',
   'src/__tests__/shell-command.test.ts',
   'src/__tests__/skill-use.test.ts',
   'src/__tests__/tool-launch-windows-argv.test.ts',
