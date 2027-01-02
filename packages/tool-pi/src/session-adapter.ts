@@ -111,12 +111,11 @@ function parseFile(filePath: string): ParsedFile | undefined {
 
 /** Pi's active branch: follow parentId from the recorded leaf rather than including abandoned branches. */
 function activeEntries(entries: PiRecord[]): PiRecord[] {
-  if (entries.length === 0) return [];
+  const last = entries.findLast((entry) => entry.activeLeafId === null || entry.activeLeafId || entry.id);
+
+  if (!last || last.activeLeafId === null) return [];
+
   const byId = new Map(entries.flatMap((entry) => entry.id !== undefined ? [[entry.id, entry] as const] : []));
-  const last = entries.at(-1)!;
-
-  if (last.activeLeafId === null) return [];
-
   const leaf = last.activeLeafId ?? last.id;
 
   const follow = (start: string | undefined): PiRecord[] => {
