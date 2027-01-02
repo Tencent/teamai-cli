@@ -262,6 +262,15 @@ describe('teamai skill get / path against the shipped package', () => {
     expect(stderr).toContain('No skill name provided');
   });
 
+  it('refuses --all together with names instead of dropping them', async () => {
+    const [first] = await listServableSkills();
+    await skillGet([first.name], { all: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(stdout).toBe('');
+    expect(stderr).toContain(`--all prints every skill. Drop the name(s): ${first.name}`);
+  });
+
   it('separates multiple skills and serves them all with --all', async () => {
     // The recall gate applies to --all too (covered in skill-recall-gate.test);
     // this run's team config decides whether share is in the dump.
