@@ -13,7 +13,7 @@ import { ImportInputError } from './import-from-repo.js';
 import type { Install } from './locate.js';
 import type { JsonValue } from '@teamai/shared/json';
 import type { ShortcutEnd } from './workflow-commands.js';
-import { listFilesRecursive, readFileSafe, writeFile, ensureDir } from './utils/fs.js';
+import { errnoCode, listFilesRecursive, readFileSafe, ensureDir } from './utils/fs.js';
 import { log } from '@teamai/shared/log';
 import { assertSafePath, defaultAllowedRoots } from './utils/path-safety.js';
 
@@ -260,12 +260,22 @@ async function writeLearnings(flags: { classified: string; reviewed: string; tar
 
     let destPath = path.join(destDir, buildFilename(title));
 
-    // Two items of one title on one day, or one imported earlier today, keep their own files.
-    for (let n = 2; written.includes(destPath) || fs.existsSync(destPath); n += 1) destPath = path.join(destDir, buildFilename(title, n));
-
     try {
       await ensureDir(destDir);
-      await writeFile(destPath, buildMarkdown({ ...outputs, title }));
+      const content = buildMarkdown({ ...outputs, title });
+
+      // Reserve the name at creation time so another import cannot claim it
+      // between an existence check and the write.
+      for (let n = 2; ; n += 1) {
+        try {
+          await fs.promises.writeFile(destPath, content, { encoding: 'utf8', flag: 'wx' });
+          break;
+        } catch (error) {
+          if (errnoCode(error) !== 'EEXIST') throw error;
+          destPath = path.join(destDir, buildFilename(title, n));
+        }
+      }
+
       log.info(`Wrote: ${destPath}`);
       written.push(destPath);
     } catch (err: unknown) {
