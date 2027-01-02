@@ -1,13 +1,13 @@
 import { defineRule } from '@oxlint/plugins';
-import { inProductionSource, inTestSupport, isOneOf, lintedPath, stringLiteralValue } from '../utils.js';
+import { inProductionSource, inTestSupport, isOneOf, repositoryPath, stringLiteralValue } from '../utils.js';
 
 const LAUNCH_CONTEXT = 'Import RUN_MODE_ENV, LAUNCHED_BY_ENV or ATTEMPT_ENV from launch-context.ts instead of repeating launch variable names.';
 const RUNTIME_PROTOCOL = 'Import RUN_DIR_ENV from @teamai/runtime-protocol instead of repeating launch variable names.';
 const RUNTIME_PROTOCOL_FOLDER = 'Import WORKFLOW_DIR_ENV from @teamai/runtime-protocol, or from launch-context.ts, instead of repeating launch variable names.';
 const RUNTIME_PACKAGE = 'A runtime package spells no TEAMAI_ variable: import the name from @teamai/runtime-protocol, and export it there first if it is new.';
 
-/** A step runtime's own package: any but the protocol's, which owns the names runtimes may read. */
-const RUNTIME_SOURCE = /\/packages\/runtime-(?!protocol\/)[^/]+\/src\//;
+/** A step runtime's own package: any but the protocol's, which owns the names runtimes may read. Relative to the workspace root, so a checkout below such a path is not mistaken for one. */
+const RUNTIME_SOURCE = /^packages\/runtime-(?!protocol\/)[^/]+\/src\//;
 const TEAMAI_VARIABLE = /^TEAMAI_[A-Z0-9_]+$/;
 
 /** Each launch variable, with the one file that spells it and what the others import instead. */
@@ -25,7 +25,7 @@ export default defineRule({
     // Test support builds the env a test launches with, as a test does.
     if (!inProductionSource(context) || inTestSupport(context)) return {};
     // A runtime package fails closed: it reads every teamai variable through the protocol, so a new one is caught too.
-    const inRuntime = RUNTIME_SOURCE.test(lintedPath(context));
+    const inRuntime = RUNTIME_SOURCE.test(repositoryPath(context).relative);
 
     /** @param {import('@oxlint/plugins').ESTree.Node} node @param {string} value */
     const check = (node, value) => {
