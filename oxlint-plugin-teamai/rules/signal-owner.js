@@ -34,6 +34,7 @@ export const SCRIPT_TEXT = scopedFiles([
  */
 export const NOT_A_CHILD = new Map([
   ['packages/runtime-sandbox/src/providers/vercel.ts', 'command'],
+  ['packages/runtime-sandbox/src/providers/e2b.ts', 'remote'],
   ['packages/runtime-paseo/src/testing/suite.ts', 'runtime'],
 ]);
 
