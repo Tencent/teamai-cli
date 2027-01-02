@@ -6,6 +6,7 @@ import fs from 'fs-extra';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+    getCacheRoot,
     getCacheStatus,
     loadCacheIndex,
     saveCacheIndex,
@@ -97,6 +98,16 @@ describe('cache-index', () => {
     // ─── touchCacheEntry ────────────────────────────────
 
     describe('touchCacheEntry', () => {
+        it('keeps every entry when imports update the index concurrently', async () => {
+            const repos = ['one', 'two', 'three', 'four'];
+            await Promise.all(repos.map(async (repo) => fs.ensureDir(path.join(getCacheRoot(), 'github', 'myorg', repo))));
+
+            await Promise.all(repos.map(async (repo) => touchCacheEntry({ provider: 'github', owner: 'myorg', repo })));
+
+            const index = await loadCacheIndex();
+            expect(index.entries.map((entry) => entry.key).sort()).toEqual(repos.map((repo) => `github/myorg/${repo}`).sort());
+        });
+
         it('新增条目 + 计算 size_bytes', async () => {
             // 创建真实目录 + 文件
             const repoDir = path.join(tmpDir, 'github', 'myorg', 'myrepo');

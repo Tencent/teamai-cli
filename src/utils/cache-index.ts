@@ -1,9 +1,11 @@
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import fs from 'fs-extra';
 import { z } from 'zod';
 
-import { errnoCode } from './fs.js';
+import { errnoCode, writeJsonAtomic } from './fs.js';
+import { acquireLock, releaseLock } from '../update.js';
 import { getUserHome } from '@teamai/shared/home';
 import { log } from '@teamai/shared/log';
 import { readRegularFile } from '@teamai/shared/regular-file';
@@ -159,7 +161,26 @@ export async function saveCacheIndex(idx: CacheIndex): Promise<void> {
     await fs.ensureDir(root);
     const indexPath = path.join(root, INDEX_FILENAME);
     const updated: CacheIndex = { ...idx, updated_at: new Date().toISOString() };
-    await fs.writeFile(indexPath, JSON.stringify(updated, null, 2), 'utf8');
+    await writeJsonAtomic(indexPath, updated);
+}
+
+/** Serialize read/modify/write transactions across CLI processes sharing the cache. */
+async function withIndexLock<T>(action: () => Promise<T>): Promise<T> {
+    const lockPath = path.join(getCacheRoot(), '.cache-index.lock');
+
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+        if (await acquireLock(lockPath)) {
+            try {
+                return await action();
+            } finally {
+                await releaseLock(lockPath);
+            }
+        }
+
+        await delay(100);
+    }
+
+    throw new Error('Cache index is busy; retry the command.');
 }
 
 function emptyIndex(): CacheIndex {
@@ -259,6 +280,10 @@ export async function touchCacheEntry(args: {
 
     const sizeBytes = await statDirSize(absPath);
 
+    await withIndexLock(async () => updateEntry(key, sizeBytes, lastSyncedSha));
+}
+
+async function updateEntry(key: string, sizeBytes: number, lastSyncedSha?: string): Promise<void> {
     const idx = await loadCacheIndex();
     const existingIdx = idx.entries.findIndex((e) => e.key === key);
 
@@ -301,6 +326,10 @@ export async function touchCacheEntry(args: {
  * @returns GcResult 含前后对比 + 被删 / 被跳过列表
  */
 export async function gcCache(opts?: GcOptions): Promise<GcResult> {
+    return opts?.dryRun ? runGc(opts) : withIndexLock(async () => runGc(opts));
+}
+
+async function runGc(opts?: GcOptions): Promise<GcResult> {
     const {
         targetRatio = DEFAULT_TARGET_RATIO,
         dryRun = false,
@@ -439,6 +468,10 @@ export async function getCacheStatus(): Promise<{
     entryCount: number;
     entries: CacheIndexEntry[];
 }> {
+    return withIndexLock(readCacheStatus);
+}
+
+async function readCacheStatus() {
     const root = getCacheRoot();
     const idx = await loadCacheIndex();
 
