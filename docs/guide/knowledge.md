@@ -84,7 +84,7 @@ teamai recall "API timeout"
 teamai recall --check "API timeout"
 ```
 
-`--check` answers only `RELEVANT` or `NOT_RELEVANT`. A codebase hit may add a `Source freshness:` line. The statuses are in [Codebase Knowledge Graph](#codebase-knowledge-graph) below.
+`--check` reports `RELEVANT` or `NOT_RELEVANT`. If a search index fails to rebuild and the remaining sources give no relevant result, `--check` exits with status 1 and emits no verdict. A full recall can add a `Source freshness:` line to a codebase hit. The statuses are in [Codebase Knowledge Graph](#codebase-knowledge-graph) below.
 
 ### Relations between resources
 
